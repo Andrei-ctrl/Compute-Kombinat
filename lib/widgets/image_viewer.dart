@@ -1,12 +1,10 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import 'package:gal/gal.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../core/ui.dart';
+import '../platform/gallery_save.dart';
+import '../platform/share_image.dart';
 
 class ImageViewer extends StatefulWidget {
   final String base64Image;
@@ -41,20 +39,13 @@ class _ImageViewerState extends State<ImageViewer> {
   Future<void> _download() async {
     setState(() => _isSaving = true);
     try {
-      // Request permission if needed
-      final hasAccess = await Gal.hasAccess();
-      if (!hasAccess) {
-        await Gal.requestAccess();
-      }
-      await Gal.putImageBytes(_bytes);
-      if (mounted) {
+      final error = await saveImageBytes([_bytes]);
+      if (!mounted) return;
+      if (error != null) {
+        showToast('Not saved', error, tone: ToastTone.error);
+      } else {
         showToast('Saved', 'Image saved to gallery',
             tone: ToastTone.success, duration: const Duration(seconds: 2));
-      }
-    } on GalException catch (e) {
-      if (mounted) {
-        showToast('Not saved', 'Failed to save image: ${e.type.message}',
-            tone: ToastTone.error);
       }
     } catch (e) {
       if (mounted) {
@@ -68,14 +59,7 @@ class _ImageViewerState extends State<ImageViewer> {
   Future<void> _share() async {
     setState(() => _isSharing = true);
     try {
-      final tempDir = await getTemporaryDirectory();
-      final fileName = 'privatelm_${DateTime.now().millisecondsSinceEpoch}.png';
-      final file = File('${tempDir.path}/$fileName');
-      await file.writeAsBytes(_bytes);
-      await Share.shareXFiles(
-        [XFile(file.path)],
-        text: 'Generated with PrivateLM',
-      );
+      await sharePng(_bytes);
     } catch (e) {
       if (mounted) {
         showToast('Not shared', 'Error sharing image: $e',

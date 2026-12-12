@@ -24,6 +24,15 @@ from xml.etree import ElementTree
 
 HOST = "127.0.0.1"
 PORT = 8787
+MAX_BODY_BYTES = 8 * 1024 * 1024
+MAX_ATTACHMENT_BYTES = 6 * 1024 * 1024
+MAX_DECOMPRESSED_BYTES = 16 * 1024 * 1024
+MAX_EXTRACT_SECONDS = 5
+MAX_CONCURRENT_JOBS = 2
+_work_slots = threading.BoundedSemaphore(MAX_CONCURRENT_JOBS)
+MAX_MESSAGES = 40
+MAX_MESSAGE_CHARS = 100_000
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 ROOT = Path(__file__).resolve().parent
 MUSIC_DIR = ROOT.parent / "music"
 _AUDIO_TYPES = {
@@ -47,7 +56,7 @@ def music_file() -> Path | None:
 
 sys.path.insert(0, str(ROOT))
 from envfile import env  # noqa: E402
-from layer_split import SERVER_HOSTS, with_shares  # noqa: E402
+from layer_split import SERVER_HOSTS, InsufficientCapacity, with_shares  # noqa: E402
 OLLAMA = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
 TAILSCALE = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe"
 SSH_HOST = env("SSH_HOST")
@@ -544,7 +553,11 @@ def build_state() -> dict:
     for dev in rpc:
         by_endpoint.setdefault(dev["endpoint"], []).append(dev)
     split_by_endpoint: dict[str, list[dict]] = {}
-    for dev in with_shares(rpc, SPLIT_MODEL_MIB):
+    try:
+        shared = with_shares(rpc, SPLIT_MODEL_MIB)
+    except InsufficientCapacity:
+        shared = []
+    for dev in shared:
         split_by_endpoint.setdefault(dev["endpoint"], []).append(dev)
 
     with _lock:
@@ -670,12 +683,30 @@ def build_state() -> dict:
     }
 
 
-def docx_text(data: bytes) -> str:
+def _past_deadline(deadline: float) -> None:
+    if time.monotonic() > deadline:
+        raise TimeoutError("Extraction took too long.")
+
+
+def docx_text(data: bytes, deadline: float | None = None) -> str:
+    if len(data) > MAX_ATTACHMENT_BYTES:
+        raise ValueError("Attachment is too large.")
+    limit = time.monotonic() + MAX_EXTRACT_SECONDS if deadline is None else deadline
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        infos = archive.infolist()
+        if len(infos) > 64:
+            raise ValueError("Attachment has too many entries.")
+        declared = sum(info.file_size for info in infos)
+        if declared > MAX_DECOMPRESSED_BYTES:
+            raise ValueError("Attachment expands too far.")
+        _past_deadline(limit)
         xml = archive.read("word/document.xml")
+        if len(xml) > MAX_DECOMPRESSED_BYTES:
+            raise ValueError("Attachment expands too far.")
     root = ElementTree.fromstring(xml)
     paragraphs = []
     for paragraph in root.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p"):
+        _past_deadline(limit)
         words = [
             node.text or ""
             for node in paragraph.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t")
@@ -693,13 +724,16 @@ def clean_extracted(text: str) -> str:
     return text.strip()
 
 
-def pdf_text(data: bytes) -> str:
+def pdf_text(data: bytes, deadline: float | None = None) -> str:
     """Read the PDF text layer. Scans without embedded text stay empty."""
     try:
         import PyPDF2
     except ImportError:
         PyPDF2 = None
     pages: list[str] = []
+    limit = time.monotonic() + MAX_EXTRACT_SECONDS if deadline is None else deadline
+    if len(data) > MAX_ATTACHMENT_BYTES:
+        raise ValueError("Attachment is too large.")
     if PyPDF2 is not None:
         try:
             reader = PyPDF2.PdfReader(io.BytesIO(data))
@@ -707,6 +741,9 @@ def pdf_text(data: bytes) -> str:
             reader = None
         if reader is not None:
             for index, page in enumerate(reader.pages, start=1):
+                _past_deadline(limit)
+                if index > 200:
+                    break
                 try:
                     page_text = clean_extracted(page.extract_text() or "")
                 except Exception:  # noqa: BLE001
@@ -728,12 +765,16 @@ def readable_text(text: str) -> bool:
 
 
 def extract_attachment(name: str, data: bytes) -> str:
+    if len(data) > MAX_ATTACHMENT_BYTES:
+        raise ValueError("Attachment is too large.")
+    deadline = time.monotonic() + MAX_EXTRACT_SECONDS
     lower = name.lower()
     if lower.endswith(".docx"):
-        text = docx_text(data)
+        text = docx_text(data, deadline)
     elif lower.endswith(".pdf"):
-        text = pdf_text(data)
+        text = pdf_text(data, deadline)
     else:
+        _past_deadline(deadline)
         text = data.decode("utf-8", errors="replace")[:100000]
     if not readable_text(text):
         raise ValueError(
@@ -759,13 +800,42 @@ def current_state() -> dict:
         _state_lock.release()
 
 
+def ollama_bind(environ: dict | None = None) -> str:
+    """Loopback unless a single interface is named and remote access is explicit.
+
+    OLLAMA_BIND=192.168.1.20:11434 and OLLAMA_ALLOW_REMOTE=1 listens on that
+    address. 0.0.0.0 and :: are refused. The default is 127.0.0.1:11434,
+    which is also Ollama's own default.
+    """
+    source = os.environ if environ is None else environ
+    raw = (source.get("OLLAMA_BIND") or "127.0.0.1:11434").strip() or "127.0.0.1:11434"
+    host, sep, port = raw.rpartition(":")
+    if not sep or not host or not port.isdigit():
+        raise RuntimeError("OLLAMA_BIND must look like 127.0.0.1:11434.")
+    if host in {"0.0.0.0", "::"}:
+        raise RuntimeError(
+            "Refusing to bind Ollama on every interface. Set OLLAMA_BIND to one address."
+        )
+    if host not in _LOOPBACK_HOSTS and source.get("OLLAMA_ALLOW_REMOTE") != "1":
+        raise RuntimeError(
+            "Ollama stays on loopback unless OLLAMA_BIND names one interface "
+            "and OLLAMA_ALLOW_REMOTE=1."
+        )
+    return f"{host}:{port}"
+
+
 def start_ollama() -> str:
-    if port_open("127.0.0.1", 11434, timeout=0.6):
-        return "Ollama is already running on port 11434."
+    bind = ollama_bind()
+    host, _, port_text = bind.rpartition(":")
+    port = int(port_text)
+    if port_open("127.0.0.1", port, timeout=0.6) or (
+        host not in _LOOPBACK_HOSTS and port_open(host, port, timeout=0.6)
+    ):
+        return f"Ollama is already running on port {port}."
     if not OLLAMA.exists():
         raise FileNotFoundError(f"Ollama was not found at {OLLAMA}")
     env = os.environ.copy()
-    env["OLLAMA_HOST"] = "0.0.0.0:11434"
+    env["OLLAMA_HOST"] = bind
     subprocess.Popen(
         [str(OLLAMA), "serve"],
         env=env,
@@ -774,11 +844,12 @@ def start_ollama() -> str:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+    probe = "127.0.0.1" if host in _LOOPBACK_HOSTS else host
     for _ in range(20):
-        if port_open("127.0.0.1", 11434, timeout=0.4):
-            return "Ollama is up on port 11434."
+        if port_open(probe, port, timeout=0.4):
+            return f"Ollama is up on {bind}."
         time.sleep(0.4)
-    return "Ollama was started, but port 11434 is not open yet."
+    return f"Ollama was started, but {bind} is not open yet."
 
 
 def load_model(name: str) -> str:
@@ -808,6 +879,53 @@ def run_job(action: str, model: str = "") -> None:
     except Exception as exc:  # noqa: BLE001 - surface the failure in the dashboard
         with _lock:
             _job.update(running=False, ok=False, message=str(exc))
+
+
+def reset_work_limits_for_tests() -> None:
+    global _work_slots
+    _work_slots = threading.BoundedSemaphore(MAX_CONCURRENT_JOBS)
+
+
+def try_acquire_work() -> bool:
+    return _work_slots.acquire(blocking=False)
+
+
+def release_work() -> None:
+    _work_slots.release()
+
+
+def origin_allowed(origin: str | None, host: str | None) -> bool:
+    """Browsers send Origin. Missing Origin is a non-browser client on loopback."""
+    if not origin:
+        return True
+    expected_host = (host or f"{HOST}:{PORT}").strip()
+    allowed = {
+        f"http://{expected_host}",
+        f"http://127.0.0.1:{PORT}",
+        f"http://localhost:{PORT}",
+    }
+    return origin.rstrip("/") in allowed
+
+
+def parse_json_object(raw: bytes) -> dict:
+    data = json.loads(raw.decode() or "{}")
+    if not isinstance(data, dict):
+        raise ValueError("JSON object required.")
+    return data
+
+
+def validate_chat_messages(messages: object) -> None:
+    if not isinstance(messages, list) or not messages or len(messages) > MAX_MESSAGES:
+        raise ValueError("Choose a loaded model and send a message.")
+    for msg in messages:
+        if not isinstance(msg, dict):
+            raise ValueError("Each message must be an object.")
+        role = msg.get("role")
+        content = msg.get("content")
+        if role not in {"system", "user", "assistant"} or not isinstance(content, str):
+            raise ValueError("Each message needs a role and text content.")
+        if len(content) > MAX_MESSAGE_CHARS:
+            raise ValueError("A message is too long.")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -890,37 +1008,75 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send(404, {"error": "not found"}, "application/json")
 
+    def _with_slot(self, action) -> None:
+        if not try_acquire_work():
+            self._send(
+                429,
+                {"error": "Too many requests in progress."},
+                "application/json",
+            )
+            return
+        try:
+            action()
+        finally:
+            release_work()
+
     def do_POST(self) -> None:  # noqa: N802
-        length = int(self.headers.get("Content-Length") or 0)
+        if not origin_allowed(self.headers.get("Origin"), self.headers.get("Host")):
+            self._send(403, {"error": "Cross-origin request refused."}, "application/json")
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._send(400, {"error": "bad content length"}, "application/json")
+            return
+        if length < 0 or length > MAX_BODY_BYTES:
+            self._send(413, {"error": "Request is too large."}, "application/json")
+            return
         raw = self.rfile.read(length) if length else b"{}"
         try:
-            data = json.loads(raw.decode() or "{}")
-        except json.JSONDecodeError:
-            self._send(400, {"error": "bad json"}, "application/json")
+            data = parse_json_object(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+            self._send(400, {"error": "JSON object required."}, "application/json")
             return
         if self.path == "/api/layers/rebalance":
-            self._rebalance()
+            self._with_slot(self._rebalance)
             return
         if self.path == "/api/tailnet/scan":
-            self._scan_tailnet()
+            self._with_slot(self._scan_tailnet)
             return
         if self.path == "/api/extract":
-            self._extract(data)
+            self._with_slot(lambda: self._extract(data))
             return
         if self.path == "/api/chat":
-            self._proxy_chat(data)
+            self._with_slot(lambda: self._proxy_chat(data))
             return
         if self.path not in ("/api/ollama/start", "/api/ollama/load"):
             self._send(404, {"error": "not found"}, "application/json")
             return
+        if not try_acquire_work():
+            self._send(429, {"error": "Too many requests in progress."}, "application/json")
+            return
         with _lock:
             if _job["running"]:
+                release_work()
                 self._send(409, {"error": "Something is already running.", "job": dict(_job)}, "application/json")
                 return
             action = "start" if self.path.endswith("start") else "load"
-            model = str(data.get("model") or "")
+            model = data.get("model") or ""
+            if not isinstance(model, str) or len(model) > 200:
+                release_work()
+                self._send(400, {"error": "Choose a model first."}, "application/json")
+                return
             _job.update(running=True, action=action, ok=None, message="Working…", model=model)
-        threading.Thread(target=run_job, args=(action, model), daemon=True).start()
+
+        def _run() -> None:
+            try:
+                run_job(action, model)
+            finally:
+                release_work()
+
+        threading.Thread(target=_run, daemon=True).start()
         self._send(202, {"ok": True, "message": "Started."}, "application/json")
 
     def _scan_tailnet(self) -> None:
@@ -986,23 +1142,32 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def _extract(self, data: dict) -> None:
-        name = str(data.get("name") or "file")
+        name = data.get("name") or "file"
         raw = data.get("data") or ""
+        if not isinstance(name, str) or not name or len(name) > 255:
+            self._send(400, {"error": "Attach a file first."}, "application/json")
+            return
         if not isinstance(raw, str) or not raw:
             self._send(400, {"error": "Attach a file first."}, "application/json")
             return
         try:
-            text = extract_attachment(name, base64.b64decode(raw))
+            decoded = base64.b64decode(raw, validate=True)
+            text = extract_attachment(name, decoded)
         except Exception as exc:  # noqa: BLE001
             self._send(400, {"error": str(exc)}, "application/json")
             return
         self._send(200, {"text": text}, "application/json")
 
     def _proxy_chat(self, data: dict) -> None:
-        model = str(data.get("model") or "")
-        messages = data.get("messages") or []
-        if not model or not isinstance(messages, list):
+        model = data.get("model") or ""
+        messages = data.get("messages")
+        if not isinstance(model, str) or not model or len(model) > 200:
             self._send(400, {"error": "Choose a loaded model and send a message."}, "application/json")
+            return
+        try:
+            validate_chat_messages(messages)
+        except ValueError as exc:
+            self._send(400, {"error": str(exc)}, "application/json")
             return
         today = datetime.now().strftime("%A, %d %B %Y")
         note = (

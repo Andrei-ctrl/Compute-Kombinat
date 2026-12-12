@@ -1,6 +1,6 @@
 import 'package:get/get.dart';
 
-import 'device_info_native.dart' if (dart.library.html) 'device_info_web.dart'
+import 'device_info_web.dart' if (dart.library.io) 'device_info_native.dart'
     as platform_info;
 
 /// Device capability detection — reads RAM to set safe inference limits.

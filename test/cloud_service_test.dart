@@ -7,6 +7,8 @@ import 'package:hive/hive.dart';
 import 'package:privatelm/core/constants.dart';
 import 'package:privatelm/services/app_log_service.dart';
 import 'package:privatelm/services/cloud_service.dart';
+import 'package:privatelm/services/credential_backend.dart';
+import 'package:privatelm/services/credential_store.dart';
 import 'package:privatelm/services/hive_service.dart';
 
 String _chunk(String token, {String? finish}) => 'data: ${jsonEncode({
@@ -43,8 +45,10 @@ void main() {
     await hive.setSetting(AppConstants.keyCloudProvider, 'custom');
     await hive.setSetting(
         AppConstants.keyCustomCloudBaseUrl, 'http://127.0.0.1:${server.port}');
-    await hive.setSetting(AppConstants.keyCustomCloudKey, 'test-key');
     await hive.setSetting(AppConstants.keyCustomCloudModel, 'test-model');
+    final secrets = CredentialStore(backend: MemoryCredentialBackend());
+    await secrets.write(AppConstants.keyCustomCloudKey, 'test-key');
+    Get.put(secrets);
     cloud = CloudService();
   });
 
@@ -125,6 +129,35 @@ void main() {
     final result = await send([]).timeout(const Duration(seconds: 3));
     expect(result, startsWith('ERROR:'));
     expect(result, contains("didn't respond in time"));
+  });
+
+  test('an error body that never finishes is bounded', () async {
+    CloudService.streamIdleTimeout = const Duration(milliseconds: 300);
+    respond = (res) async {
+      res.statusCode = 500;
+      res.write('nope');
+      await res.flush();
+      await Future.delayed(const Duration(seconds: 5));
+    };
+    final result = await send([]).timeout(const Duration(seconds: 3));
+    expect(result, startsWith('ERROR:'));
+  });
+
+  test('cancel() aborts a request that is not streaming', () async {
+    respond = (res) async {
+      await Future.delayed(const Duration(seconds: 5));
+      res.write('{"choices":[{"message":{"content":"late"}}]}');
+      await res.close();
+    };
+    final pending = cloud.sendMessage(
+      messages: [
+        {'role': 'user', 'content': 'hi'}
+      ],
+    );
+    await Future.delayed(const Duration(milliseconds: 100));
+    cloud.cancel();
+    expect(await pending.timeout(const Duration(seconds: 2)),
+        startsWith('ERROR:'));
   });
 
   test('cancel() aborts the stream in progress', () async {

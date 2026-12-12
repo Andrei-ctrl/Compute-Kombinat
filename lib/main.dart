@@ -14,7 +14,10 @@ import 'controllers/model_controller.dart';
 import 'core/theme.dart';
 //////
 import 'core/routes.dart';
+import 'services/credential_store.dart';
 import 'services/hive_service.dart';
+import 'startup/startup_failure_app.dart';
+import 'startup/storage_startup.dart';
 import 'services/inference_service.dart';
 import 'services/cluster_service.dart';
 import 'services/cloud_service.dart';
@@ -31,11 +34,13 @@ void main() {
   final appLogBuffer = <String>[];
 
   runZonedGuarded(() async {
+    Future<void> boot() async {
     WidgetsFlutterBinding.ensureInitialized();
 
     // Register logger first so everything routes to it
-    final appLog = AppLogService();
-    Get.put(appLog);
+    final appLog = Get.isRegistered<AppLogService>()
+        ? Get.find<AppLogService>()
+        : Get.put(AppLogService());
 
     // Flush buffered prints
     for (final line in appLogBuffer) {
@@ -63,17 +68,30 @@ void main() {
       ]);
     }
 
-    // Initialize Hive
+    // Initialize Hive. Register it only after the boxes are open. A timeout
+    // used to publish a second, uninitialized service whose late fields
+    // crashed startup.
     await Hive.initFlutter();
-
-    // Register global services
-    await Get.putAsync(() => HiveService().init().timeout(
-          const Duration(seconds: 10),
-          onTimeout: () {
-            appLog.error('HiveService.init timed out');
-            return HiveService();
-          },
-        ));
+    final HiveService hive;
+    try {
+      hive = await openStorageOrFail(open: () => HiveService().init());
+    } on StorageStartupFailure catch (failure) {
+      appLog.error(failure.message, details: failure.cause);
+      runApp(StartupFailureApp(message: failure.message, onRetry: boot));
+      return;
+    }
+    if (!Get.isRegistered<HiveService>()) {
+      Get.put<HiveService>(hive, permanent: true);
+    }
+    if (!Get.isRegistered<CredentialStore>()) {
+      final credentials = CredentialStore();
+      try {
+        await credentials.hydrate(hive);
+      } catch (error) {
+        appLog.error('Credential migration failed', details: error);
+      }
+      Get.put<CredentialStore>(credentials, permanent: true);
+    }
     await Get.putAsync(() => DeviceInfoService().init().timeout(
           const Duration(seconds: 10),
           onTimeout: () {
@@ -139,6 +157,9 @@ void main() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       settingsController.setThemeMode(settingsController.themeMode.value);
     });
+    }
+
+    await boot();
   }, (error, stack) async {
     if (Get.isRegistered<AppLogService>()) {
       Get.find<AppLogService>().error(

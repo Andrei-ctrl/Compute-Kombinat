@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import '../platform/gallery_save.dart';
+import '../platform/io_facade.dart';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show compute, kIsWeb;
 import 'package:flutter/material.dart';
@@ -11,13 +12,12 @@ import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'package:uuid/uuid.dart';
-import 'package:gal/gal.dart';
 import '../controllers/settings_controller.dart';
 import '../core/constants.dart';
 import '../core/ui.dart';
 import '../models/chat_message.dart';
 import '../models/chat_session.dart';
-import '../ffi/sd_ffi_bindings.dart';
+import '../platform/sd_types.dart';
 import '../services/hive_service.dart';
 import '../services/inference_service.dart';
 import '../services/cloud_service.dart';
@@ -544,18 +544,11 @@ class ChatController extends GetxController {
   Future<void> downloadLastBatch() async {
     if (lastBatchImagesBase64.isEmpty) return;
     try {
-      final hasAccess = await Gal.hasAccess();
-      if (!hasAccess) {
-        final granted = await Gal.requestAccess();
-        if (!granted) {
-          showToast(
-              'Permission Denied', 'Cannot save images without gallery access.',
-              tone: ToastTone.error);
-          return;
-        }
-      }
-      for (final base64 in lastBatchImagesBase64) {
-        await Gal.putImageBytes(base64Decode(base64));
+      final images = lastBatchImagesBase64.map(base64Decode).toList();
+      final error = await saveImageBytes(images);
+      if (error != null) {
+        showToast('Not saved', error, tone: ToastTone.error);
+        return;
       }
       showToast(
           'Success', 'Saved ${lastBatchImagesBase64.length} images to gallery.',

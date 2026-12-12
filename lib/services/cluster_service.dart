@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io' show File, InternetAddressType, NetworkInterface, Platform;
 import 'dart:math' as math;
 
 import 'package:device_info_plus/device_info_plus.dart';
@@ -11,6 +10,8 @@ import 'package:llama_flutter_android/llama_flutter_android.dart';
 
 import '../core/constants.dart';
 import '../core/ui.dart';
+import '../platform/io_facade.dart';
+import '../platform/wifi_address.dart';
 import 'app_log_service.dart';
 import 'hive_service.dart';
 
@@ -222,11 +223,7 @@ class ClusterService extends GetxService {
   /// iOS), if any.
   Future<void> refreshWifiAddress() async {
     try {
-      final interfaces = await NetworkInterface.list(type: InternetAddressType.IPv4);
-      final wifi = interfaces.where((i) => i.name.startsWith('wlan') || i.name == 'en0');
-      wifiAddress.value = wifi.isEmpty || wifi.first.addresses.isEmpty
-          ? null
-          : wifi.first.addresses.first.address;
+      wifiAddress.value = await localWifiAddress();
     } catch (_) {
       wifiAddress.value = null;
     }

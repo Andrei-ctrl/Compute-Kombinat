@@ -31,6 +31,28 @@ GPU_KINDS = {"gpu", "server-gpu", "phone", "extra-gpu"}
 # A GPU's free memory is worth more than the same amount of CPU memory,
 # otherwise a 16 GB CPU would take almost every layer from a 2 GB card.
 GPU_BOOST = 3
+# Headroom so a device that reports a little free memory is not filled to the
+# last page. This is subtracted from free memory, never from total memory.
+MEMORY_OVERHEAD_MIB = 512
+
+
+class InsufficientCapacity(Exception):
+    """The model does not fit in the free memory devices actually have."""
+
+    def __init__(self, need_mib: float, have_mib: float):
+        self.need_mib = need_mib
+        self.have_mib = have_mib
+        super().__init__(
+            f"Need {need_mib:.0f} MiB but only {have_mib:.0f} MiB is free after overhead."
+        )
+
+
+def usable_mib(free_mib: int, total_mib: int) -> int:
+    """Free memory minus overhead. Zero free stays zero; total is not a fallback."""
+    del total_mib
+    if free_mib <= 0:
+        return 0
+    return max(0, free_mib - MEMORY_OVERHEAD_MIB)
 
 
 def ssh(remote: str, timeout: float = 120) -> subprocess.CompletedProcess:
@@ -67,12 +89,12 @@ def classify(endpoint: str, total_mib: int, seen_pc: int) -> tuple[str, int]:
 
 
 def resource_weight(kind: str, free_mib: int, total_mib: int) -> int:
-    """Free memory is the resource. Empty devices fall back to their total."""
-    usable = free_mib if free_mib > 0 else max(total_mib, 0)
+    """Share weight from current free memory. An exhausted device weighs nothing."""
+    usable = usable_mib(free_mib, total_mib)
     if usable <= 0:
         return 0
     if kind in GPU_KINDS:
-        usable *= GPU_BOOST
+        return usable * GPU_BOOST
     return usable
 
 
@@ -85,16 +107,21 @@ def with_shares(raw: list[dict], size_mib: float) -> list[dict]:
         total = int(dev["total_mib"])
         free = int(dev["free_mib"])
         kind, seen_pc = classify(endpoint, total, seen_pc)
+        usable = usable_mib(free, total)
         devices.append(
             {
                 "id": dev.get("id") or "",
                 "endpoint": endpoint,
                 "total_mib": total,
                 "free_mib": free,
+                "usable_mib": usable,
                 "kind": kind,
                 "weight": resource_weight(kind, free, total),
             }
         )
+    have = sum(device["usable_mib"] for device in devices)
+    if size_mib > have + 1e-6:
+        raise InsufficientCapacity(size_mib, float(have))
     devices = [device for device in devices if device["weight"] > 0]
     if devices:
         assign(devices, size_mib)
@@ -136,7 +163,9 @@ def model_mib() -> float:
 def assign(devices: list[dict], size_mib: float) -> list[int]:
     """Return relative tensor-split integers, one per device, in list order."""
     weights = [d["weight"] for d in devices]
-    caps = [min(1.0, d["total_mib"] / size_mib) if size_mib > 0 else 1.0 for d in devices]
+    caps = [
+        min(1.0, d["usable_mib"] / size_mib) if size_mib > 0 else 1.0 for d in devices
+    ]
     total_w = sum(weights)
     fractions = [w / total_w for w in weights]
     for _ in range(len(devices) + 1):
@@ -165,7 +194,11 @@ def assign(devices: list[dict], size_mib: float) -> list[int]:
 
 def main() -> None:
     size = model_mib()
-    devices = with_shares(list_devices(), size)
+    try:
+        devices = with_shares(list_devices(), size)
+    except InsufficientCapacity as exc:
+        print(exc, file=sys.stderr)
+        raise SystemExit(1) from exc
     parts = [device["split"] for device in devices]
     print(f"model {size:.1f} MiB")
     for device in devices:

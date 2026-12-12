@@ -47,7 +47,7 @@ _Generated on pixel 6 with 20 step_
 - **Local Inference on Android** — Download and run GGUF models directly on your phone using GPU-accelerated inference (Vulkan). No internet required after download.
 - **Cloud API Fallback** — Seamlessly switch to OpenAI, Anthropic, Google Gemini, or Kimi (Moonshot AI) when you need more power or are on unsupported platforms.
 - **Multimodal Chat** — Send text and images in conversations. Vision support works with both local models (Qwen2-VL) and cloud providers.
-- **Persistent Sessions** — All chats and settings are stored locally via Hive. Nothing leaves your device unless you explicitly choose cloud mode.
+- **Persistent Sessions** — Chats and settings are stored locally via Hive. Provider API keys are kept in the operating system keystore on native builds, and only in memory for the current tab on the web. Nothing else leaves your device unless you explicitly choose cloud mode or turn on **Send diagnostics** in Settings. Diagnostics are off by default, and reports are redacted before they are sent.
 - **Background Services** — Firebase Cloud Messaging integration for push updates and background task handling.
 - **Smart Auto-Configuration** — On first launch, the app detects your device's RAM and recommends optimal context size and token limits automatically.
 - **Task Management (in development)** — A task view for structured, multi-step AI workflows is being built. It is not available in the app yet.

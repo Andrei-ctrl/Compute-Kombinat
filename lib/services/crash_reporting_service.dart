@@ -1,4 +1,4 @@
-import 'dart:io' show Platform;
+import '../platform/io_facade.dart';
 
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -9,9 +9,11 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import '../controllers/chat_controller.dart';
 import '../controllers/settings_controller.dart';
+import '../core/constants.dart';
 import '../core/redact.dart';
-import '../ffi/sd_ffi_bindings.dart';
+import '../platform/sd_types.dart';
 import 'app_log_service.dart';
+import 'hive_service.dart';
 import 'device_info_service.dart';
 import 'inference_service.dart';
 import 'local_image_service.dart';
@@ -24,7 +26,19 @@ class CrashReportingService extends GetxService {
 
   bool get isEnabled => _enabled;
 
+  bool get _allowedByPreference {
+    if (!Get.isRegistered<HiveService>()) return false;
+    return Get.find<HiveService>()
+            .getSetting<bool>(AppConstants.keyDiagnosticsEnabled) ??
+        false;
+  }
+
   Future<CrashReportingService> init() async {
+    if (!_allowedByPreference) {
+      _enabled = false;
+      await _setCollectionEnabled(false);
+      return this;
+    }
     try {
       if (Firebase.apps.isEmpty) {
         await Firebase.initializeApp();
@@ -33,24 +47,53 @@ class CrashReportingService extends GetxService {
       if (Platform.isAndroid) {
         _androidInfo = await DeviceInfoPlugin().androidInfo;
       }
-      await FirebaseCrashlytics.instance.setCrashlyticsCollectionEnabled(true);
+      await _setCollectionEnabled(true);
       _enabled = true;
       await updateContext(reason: 'startup');
       log('Crash reporting initialized');
     } catch (e) {
       _enabled = false;
+      await _setCollectionEnabled(false);
       // Firebase config is intentionally allowed to be absent in local/dev builds.
-      // Once google-services.json is added, this starts reporting automatically.
+      // Collection stays off until the diagnostics preference is on and Firebase
+      // is configured.
       // ignore: avoid_print
       print('[CrashReporting] Disabled: $e');
     }
     return this;
   }
 
+  /// Turns collection on or off when the user changes the diagnostics switch.
+  Future<void> applyPreference(bool enabled) async {
+    if (!enabled) {
+      _enabled = false;
+      await _setCollectionEnabled(false);
+      return;
+    }
+    await init();
+  }
+
+  Future<void> _setCollectionEnabled(bool enabled) async {
+    try {
+      if (Firebase.apps.isEmpty) return;
+      await FirebaseCrashlytics.instance
+          .setCrashlyticsCollectionEnabled(enabled);
+    } catch (_) {}
+  }
+
   Future<void> recordFlutterFatal(FlutterErrorDetails details) async {
     if (!_enabled) return;
     await updateContext(reason: 'flutter_fatal');
-    await FirebaseCrashlytics.instance.recordFlutterFatalError(details);
+    final redacted = _redactError(details.exception);
+    await FirebaseCrashlytics.instance.recordFlutterFatalError(
+      FlutterErrorDetails(
+        exception: redacted,
+        stack: details.stack,
+        library: details.library,
+        context: details.context,
+        silent: details.silent,
+      ),
+    );
   }
 
   Future<void> recordFatal(Object error, StackTrace stack,

@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io';
+import '../platform/io_facade.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -8,7 +8,7 @@ import '../controllers/model_controller.dart';
 import '../core/ui.dart';
 import 'update_service.dart';
 
-import 'download_native.dart' if (dart.library.html) 'download_web.dart'
+import 'download_web.dart' if (dart.library.io) 'download_native.dart'
     as platform_dl;
 
 /// State for an individual download.

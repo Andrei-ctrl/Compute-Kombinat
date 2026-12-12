@@ -47,6 +47,7 @@ class InferenceEngine {
     String? modelRuntime,
     required int contextSize,
     required String deviceTier,
+    bool isTensorSoC = false,
     String liteRtPerformanceMode = 'cpu_safe',
     bool forceLiteRtCpu = true,
     bool clearLiteRtCache = false,
@@ -78,6 +79,8 @@ class InferenceEngine {
   }) async {
     return 'ERROR: Local inference is not available on this platform. Use Cloud mode.';
   }
+
+  Future<void> resetConversation() async {}
 
   Future<void> stop() async {}
   Future<dynamic> getContextInfo() async => null;

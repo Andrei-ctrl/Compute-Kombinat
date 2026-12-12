@@ -9,9 +9,10 @@ import '../services/hive_service.dart';
 import '../services/local_image_service.dart';
 import '../services/update_service.dart';
 import '../services/device_info_service.dart';
-import '../services/device_info_native.dart' as platform_info;
-import '../ffi/sd_ffi_bindings.dart';
+import '../platform/sd_types.dart';
+import '../services/device_soc.dart';
 import '../services/cluster_service.dart';
+import '../services/credential_store.dart';
 import 'cluster_view.dart';
 import 'log_view.dart';
 import '../core/haptics.dart';
@@ -55,6 +56,12 @@ class SettingsView extends GetView<SettingsController> {
                     .setHapticsEnabled(!controller.hapticsEnabled.value),
               ),
             ]),
+            if (Get.isRegistered<CredentialStore>() &&
+                !Get.find<CredentialStore>().persists)
+              const Padding(
+                padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
+                child: AppNotice(CredentialStore.browserPolicy),
+              ),
             const SectionHeader('Chat'),
             AppGroup(dividerIndent: 60, children: [
               _navRow(
@@ -137,6 +144,18 @@ class SettingsView extends GetView<SettingsController> {
                 value: '${device.totalRamGB.value.toStringAsFixed(1)} GB RAM',
                 builder: (ctx) => AppGroup(children: [_buildDeviceCard(ctx)]),
                 reactive: false,
+              ),
+              AppRow(
+                icon: Icons.health_and_safety_outlined,
+                title: 'Send diagnostics',
+                subtitle:
+                    'Off by default. Crash reports are redacted and leave the device only when this is on.',
+                trailing: Switch(
+                  value: controller.diagnosticsEnabled.value,
+                  onChanged: controller.setDiagnosticsEnabled,
+                ),
+                onTap: () => controller.setDiagnosticsEnabled(
+                    !controller.diagnosticsEnabled.value),
               ),
               AppRow(
                 icon: Icons.article_outlined,
@@ -589,7 +608,7 @@ class SettingsView extends GetView<SettingsController> {
               '${device.availableRamGB.value.toStringAsFixed(1)} GB'),
           kv('Recommended context', '${device.recommendedContextSize}'),
           kv('Recommended max tokens', '${device.recommendedMaxTokens}'),
-          if (soc != platform_info.SocFamily.unknown) ...[
+          if (soc != SocFamily.unknown) ...[
             kv('Chipset', soc.displayName),
             kv('Recommended quant', soc.recommendedQuant,
                 color: quantWarning != null ? t.orange : null),

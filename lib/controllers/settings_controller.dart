@@ -8,14 +8,19 @@ import 'package:package_info_plus/package_info_plus.dart';
 import '../core/constants.dart';
 import '../core/haptics.dart';
 import '../core/ui.dart';
+import '../services/credential_store.dart';
+import '../services/crash_reporting_service.dart';
 import '../services/hive_service.dart';
 import '../services/app_log_service.dart';
 import '../services/local_image_service.dart';
-import '../ffi/sd_ffi_bindings.dart';
+import '../platform/sd_backend_web.dart'
+    if (dart.library.io) '../platform/sd_backend_io.dart';
+import '../platform/sd_types.dart';
 import 'package:sd_flutter_android/sd_flutter_android.dart';
 
 class SettingsController extends GetxController {
   final HiveService _hive = Get.find<HiveService>();
+  CredentialStore get _secrets => Get.find<CredentialStore>();
 
   // Observable settings
   final themeMode = ThemeMode.system.obs;
@@ -61,6 +66,7 @@ class SettingsController extends GetxController {
   final imageGenSize = AppConstants.defaultImageGenSize.obs;
   final fontScale = AppConstants.defaultFontScale.obs;
   final hapticsEnabled = true.obs;
+  final diagnosticsEnabled = false.obs;
   final appVersion = ''.obs;
 
   // Persistent text controllers for settings fields
@@ -148,21 +154,20 @@ class SettingsController extends GetxController {
     cloudProvider.value = _hive.getSetting(AppConstants.keyCloudProvider,
             defaultValue: 'openrouter') ??
         'openrouter';
-    openaiKey.value = _hive.getSetting(AppConstants.keyOpenaiKey) ?? '';
-    anthropicKey.value = _hive.getSetting(AppConstants.keyAnthropicKey) ?? '';
-    googleKey.value = _hive.getSetting(AppConstants.keyGoogleKey) ?? '';
-    kimiKey.value = _hive.getSetting(AppConstants.keyKimiKey) ?? '';
-    stabilityKey.value = _hive.getSetting(AppConstants.keyStabilityKey) ?? '';
-    nvidiaKey.value = _hive.getSetting(AppConstants.keyNvidiaKey) ?? '';
-    openRouterKey.value = _hive.getSetting(AppConstants.keyOpenRouterKey) ?? '';
-    deepSeekKey.value = _hive.getSetting(AppConstants.keyDeepSeekKey) ?? '';
+    openaiKey.value = _secrets.read(AppConstants.keyOpenaiKey);
+    anthropicKey.value = _secrets.read(AppConstants.keyAnthropicKey);
+    googleKey.value = _secrets.read(AppConstants.keyGoogleKey);
+    kimiKey.value = _secrets.read(AppConstants.keyKimiKey);
+    stabilityKey.value = _secrets.read(AppConstants.keyStabilityKey);
+    nvidiaKey.value = _secrets.read(AppConstants.keyNvidiaKey);
+    openRouterKey.value = _secrets.read(AppConstants.keyOpenRouterKey);
+    deepSeekKey.value = _secrets.read(AppConstants.keyDeepSeekKey);
     customCloudName.value = _hive.getSetting(AppConstants.keyCustomCloudName,
             defaultValue: 'Custom API') ??
         'Custom API';
     customCloudBaseUrl.value =
         _hive.getSetting(AppConstants.keyCustomCloudBaseUrl) ?? '';
-    customCloudKey.value =
-        _hive.getSetting(AppConstants.keyCustomCloudKey) ?? '';
+    customCloudKey.value = _secrets.read(AppConstants.keyCustomCloudKey);
     openaiModel.value = _hive.getSetting(AppConstants.keyOpenaiModel,
             defaultValue: 'gpt-5.2') ??
         'gpt-5.2';
@@ -244,6 +249,10 @@ class SettingsController extends GetxController {
             AppConstants.keyHapticsEnabled,
             defaultValue: true) ??
         true;
+    diagnosticsEnabled.value = _hive.getSetting<bool>(
+            AppConstants.keyDiagnosticsEnabled,
+            defaultValue: false) ??
+        false;
     Haptics.enabled = hapticsEnabled.value;
 
     // Sync controllers with loaded values
@@ -360,51 +369,70 @@ class SettingsController extends GetxController {
     final trimmed = key.trim();
     switch (provider) {
       case 'openai':
-        openaiKey.value = trimmed;
-        openaiKeyController.text = trimmed;
-        await _hive.setSetting(AppConstants.keyOpenaiKey, trimmed);
+        await _rememberKey(openaiKey, openaiKeyController,
+            AppConstants.keyOpenaiKey, trimmed);
         break;
       case 'anthropic':
-        anthropicKey.value = trimmed;
-        anthropicKeyController.text = trimmed;
-        await _hive.setSetting(AppConstants.keyAnthropicKey, trimmed);
+        await _rememberKey(anthropicKey, anthropicKeyController,
+            AppConstants.keyAnthropicKey, trimmed);
         break;
       case 'google':
-        googleKey.value = trimmed;
-        googleKeyController.text = trimmed;
-        await _hive.setSetting(AppConstants.keyGoogleKey, trimmed);
+        await _rememberKey(googleKey, googleKeyController,
+            AppConstants.keyGoogleKey, trimmed);
         break;
       case 'kimi':
-        kimiKey.value = trimmed;
-        kimiKeyController.text = trimmed;
-        await _hive.setSetting(AppConstants.keyKimiKey, trimmed);
+        await _rememberKey(
+            kimiKey, kimiKeyController, AppConstants.keyKimiKey, trimmed);
         break;
       case 'stability':
-        stabilityKey.value = trimmed;
-        stabilityKeyController.text = trimmed;
-        await _hive.setSetting(AppConstants.keyStabilityKey, trimmed);
+        await _rememberKey(stabilityKey, stabilityKeyController,
+            AppConstants.keyStabilityKey, trimmed);
         break;
       case 'nvidia':
-        nvidiaKey.value = trimmed;
-        nvidiaKeyController.text = trimmed;
-        await _hive.setSetting(AppConstants.keyNvidiaKey, trimmed);
+        await _rememberKey(nvidiaKey, nvidiaKeyController,
+            AppConstants.keyNvidiaKey, trimmed);
         await refreshNvidiaModels();
         break;
       case 'openrouter':
-        openRouterKey.value = trimmed;
-        openRouterKeyController.text = trimmed;
-        await _hive.setSetting(AppConstants.keyOpenRouterKey, trimmed);
+        await _rememberKey(openRouterKey, openRouterKeyController,
+            AppConstants.keyOpenRouterKey, trimmed);
         break;
       case 'deepseek':
-        deepSeekKey.value = trimmed;
-        deepSeekKeyController.text = trimmed;
-        await _hive.setSetting(AppConstants.keyDeepSeekKey, trimmed);
+        await _rememberKey(deepSeekKey, deepSeekKeyController,
+            AppConstants.keyDeepSeekKey, trimmed);
         break;
       case 'custom':
         customCloudKey.value = trimmed;
         customCloudKeyController.text = trimmed;
-        await _hive.setSetting(AppConstants.keyCustomCloudKey, trimmed);
+        await _secrets.write(AppConstants.keyCustomCloudKey, trimmed);
+        final index = customCloudProfileIndex.value;
+        if (index >= 0 && index < customCloudProfiles.length) {
+          final profile = Map<String, String>.from(customCloudProfiles[index]);
+          profile['apiKey'] = trimmed;
+          customCloudProfiles[index] = profile;
+          customCloudProfiles.refresh();
+          await _saveCustomCloudProfiles();
+        }
         break;
+    }
+  }
+
+  Future<void> _rememberKey(
+    RxString target,
+    TextEditingController controller,
+    String storageKey,
+    String value,
+  ) async {
+    target.value = value;
+    controller.text = value;
+    await _secrets.write(storageKey, value);
+  }
+
+  Future<void> setDiagnosticsEnabled(bool value) async {
+    diagnosticsEnabled.value = value;
+    await _hive.setSetting(AppConstants.keyDiagnosticsEnabled, value);
+    if (Get.isRegistered<CrashReportingService>()) {
+      await Get.find<CrashReportingService>().applyPreference(value);
     }
   }
 
@@ -507,8 +535,6 @@ class SettingsController extends GetxController {
     await _hive.setSetting(
         AppConstants.keyCustomCloudBaseUrl, customCloudBaseUrl.value);
     await _hive.setSetting(
-        AppConstants.keyCustomCloudKey, customCloudKey.value);
-    await _hive.setSetting(
         AppConstants.keyCustomCloudModel, customCloudModel.value);
     await _saveCustomCloudProfiles();
   }
@@ -536,7 +562,7 @@ class SettingsController extends GetxController {
     await _hive.setSetting(
         AppConstants.keyCustomCloudName, customCloudName.value);
     await _hive.setSetting(AppConstants.keyCustomCloudBaseUrl, '');
-    await _hive.setSetting(AppConstants.keyCustomCloudKey, '');
+    await _secrets.write(AppConstants.keyCustomCloudKey, '');
     await _hive.setSetting(AppConstants.keyCustomCloudModel, '');
     customCloudProfileIndex.value = -1;
     await _saveCustomCloudProfiles();
@@ -571,10 +597,9 @@ class SettingsController extends GetxController {
     await _hive.setSetting(
         AppConstants.keyCustomCloudBaseUrl, customCloudBaseUrl.value);
     await _hive.setSetting(
-        AppConstants.keyCustomCloudKey, customCloudKey.value);
-    await _hive.setSetting(
         AppConstants.keyCustomCloudModel, customCloudModel.value);
     await _hive.setSetting(AppConstants.keyCustomCloudProfileIndex, index);
+    await _secrets.write(AppConstants.keyCustomCloudKey, customCloudKey.value);
   }
 
   void _loadCustomCloudProfiles() {
@@ -583,6 +608,14 @@ class SettingsController extends GetxController {
       customCloudProfiles.assignAll(raw.whereType<Map>().map((profile) =>
           profile.map((key, value) =>
               MapEntry(key.toString(), value?.toString() ?? ''))));
+    }
+    final secrets = _secrets.profileSecrets();
+    if (secrets.isNotEmpty) {
+      for (var i = 0; i < customCloudProfiles.length; i++) {
+        final profile = Map<String, String>.from(customCloudProfiles[i]);
+        profile['apiKey'] = i < secrets.length ? secrets[i] : '';
+        customCloudProfiles[i] = profile;
+      }
     }
     if (customCloudProfiles.isEmpty && customCloudBaseUrl.value.isNotEmpty) {
       customCloudProfiles.add({
@@ -607,10 +640,21 @@ class SettingsController extends GetxController {
   }
 
   Future<void> _saveCustomCloudProfiles() async {
-    await _hive.setSetting(
-        AppConstants.keyCustomCloudProfiles, customCloudProfiles.toList());
+    final secrets = customCloudProfiles
+        .map((profile) => profile['apiKey'] ?? '')
+        .toList();
+    final stored = customCloudProfiles
+        .map((profile) => {
+              'name': profile['name'] ?? '',
+              'baseUrl': profile['baseUrl'] ?? '',
+              'model': profile['model'] ?? '',
+            })
+        .toList();
+    await _hive.setSetting(AppConstants.keyCustomCloudProfiles, stored);
     await _hive.setSetting(
         AppConstants.keyCustomCloudProfileIndex, customCloudProfileIndex.value);
+    await _secrets.writeProfileSecrets(secrets);
+    await _secrets.write(AppConstants.keyCustomCloudKey, customCloudKey.value);
   }
 
   /// One stop sequence per line. Escapes like `\n` are allowed so a stop
