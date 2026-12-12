@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:get/get.dart';
 import 'package:http/http.dart' as http;
 import '../core/constants.dart';
+import 'credential_store.dart';
 import 'hive_service.dart';
 import 'app_log_service.dart';
 
@@ -15,25 +16,29 @@ class CloudService extends GetxService {
       'openrouter';
 
   String get _apiKey {
+    final secrets = Get.isRegistered<CredentialStore>()
+        ? Get.find<CredentialStore>()
+        : null;
+    String read(String key) => secrets?.read(key) ?? '';
     switch (_provider) {
       case 'anthropic':
-        return _hive.getSetting(AppConstants.keyAnthropicKey) ?? '';
+        return read(AppConstants.keyAnthropicKey);
       case 'google':
-        return _hive.getSetting(AppConstants.keyGoogleKey) ?? '';
+        return read(AppConstants.keyGoogleKey);
       case 'kimi':
-        return _hive.getSetting(AppConstants.keyKimiKey) ?? '';
+        return read(AppConstants.keyKimiKey);
       case 'stability':
-        return _hive.getSetting(AppConstants.keyStabilityKey) ?? '';
+        return read(AppConstants.keyStabilityKey);
       case 'nvidia':
-        return _hive.getSetting(AppConstants.keyNvidiaKey) ?? '';
+        return read(AppConstants.keyNvidiaKey);
       case 'openrouter':
-        return _hive.getSetting(AppConstants.keyOpenRouterKey) ?? '';
+        return read(AppConstants.keyOpenRouterKey);
       case 'deepseek':
-        return _hive.getSetting(AppConstants.keyDeepSeekKey) ?? '';
+        return read(AppConstants.keyDeepSeekKey);
       case 'custom':
-        return _hive.getSetting(AppConstants.keyCustomCloudKey) ?? '';
+        return read(AppConstants.keyCustomCloudKey);
       default:
-        return _hive.getSetting(AppConstants.keyOpenaiKey) ?? '';
+        return read(AppConstants.keyOpenaiKey);
     }
   }
 
@@ -75,24 +80,51 @@ class CloudService extends GetxService {
     return _apiKey.isNotEmpty;
   }
 
-  http.Client? _activeStreamClient;
+  http.Client? _activeClient;
 
   // Without timeouts a stalled connection (captive Wi-Fi, a hung custom
   // endpoint) leaves the chat loading forever.
   static const _connectTimeout = Duration(seconds: 30);
   static const _responseTimeout = Duration(seconds: 120);
-  /// Max gap between streamed chunks. Not const so tests can shorten it.
+  /// Max gap between streamed chunks or a response body. Not const so tests
+  /// can shorten it.
   static Duration streamIdleTimeout = const Duration(seconds: 60);
 
-  Future<http.Response> _post(Uri url,
-          {Map<String, String>? headers, Object? body}) =>
-      http.post(url, headers: headers, body: body).timeout(_responseTimeout);
+  http.Client _trackClient() {
+    final client = http.Client();
+    final previous = _activeClient;
+    _activeClient = client;
+    if (previous != null) previous.close();
+    return client;
+  }
 
-  /// Aborts the streaming response in progress, if any. Closing the client
-  /// drops the connection, so the provider stops generating (and billing).
+  void _releaseClient(http.Client client) {
+    if (!identical(_activeClient, client)) return;
+    _activeClient = null;
+    client.close();
+  }
+
+  Future<http.Response> _post(Uri url,
+      {Map<String, String>? headers, Object? body}) async {
+    final client = _trackClient();
+    try {
+      return await client
+          .post(url, headers: headers, body: body)
+          .timeout(_responseTimeout);
+    } finally {
+      _releaseClient(client);
+    }
+  }
+
+  Future<String> _readBody(http.ByteStream stream) =>
+      stream.bytesToString().timeout(streamIdleTimeout);
+
+  /// Aborts the request in progress. Closing the client drops the connection,
+  /// so the provider stops generating (and billing) for streaming and
+  /// non-streaming calls.
   void cancel() {
-    final client = _activeStreamClient;
-    _activeStreamClient = null;
+    final client = _activeClient;
+    _activeClient = null;
     client?.close();
   }
 
@@ -600,12 +632,11 @@ class CloudService extends GetxService {
       'stream': true,
     });
 
-    final client = http.Client();
-    _activeStreamClient = client;
+    final client = _trackClient();
     try {
       final response = await client.send(request).timeout(_connectTimeout);
       if (response.statusCode != 200) {
-        final body = await response.stream.bytesToString();
+        final body = await _readBody(response.stream);
         return 'ERROR: $providerLabel returned ${response.statusCode} — $body';
       }
 
@@ -675,8 +706,7 @@ class CloudService extends GetxService {
       }
       return text;
     } finally {
-      if (identical(_activeStreamClient, client)) _activeStreamClient = null;
-      client.close();
+      _releaseClient(client);
     }
   }
 
@@ -733,20 +763,24 @@ class CloudService extends GetxService {
     request.fields['model'] = _model;
     request.fields['output_format'] = 'jpeg';
 
-    final response = await request.send().timeout(_responseTimeout);
-    final responseBody =
-        await response.stream.bytesToString().timeout(_responseTimeout);
+    final client = _trackClient();
+    try {
+      final response = await client.send(request).timeout(_responseTimeout);
+      final responseBody = await _readBody(response.stream);
 
-    if (response.statusCode != 200) {
-      return 'ERROR: Stability AI returned ${response.statusCode} — $responseBody';
+      if (response.statusCode != 200) {
+        return 'ERROR: Stability AI returned ${response.statusCode} — $responseBody';
+      }
+
+      final data = jsonDecode(responseBody);
+      final base64Image = data['image'];
+      if (base64Image != null) {
+        return '[IMAGE_BASE64]$base64Image';
+      }
+
+      return 'ERROR: No image generated.';
+    } finally {
+      _releaseClient(client);
     }
-
-    final data = jsonDecode(responseBody);
-    final base64Image = data['image'];
-    if (base64Image != null) {
-      return '[IMAGE_BASE64]$base64Image';
-    }
-
-    return 'ERROR: No image generated.';
   }
 }

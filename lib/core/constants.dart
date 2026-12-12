@@ -61,6 +61,7 @@ class AppConstants {
   /// 0 = automatic. A positive value is n_threads for the next GGUF load.
   static const String keyCpuThreads = 'cpu_threads';
   static const String keyHapticsEnabled = 'haptics_enabled';
+  static const String keyDiagnosticsEnabled = 'diagnostics_enabled';
   static const String keyAutoUpdateCheck = 'auto_update_check';
   static const String keyLastUpdateCheck = 'last_update_check';
   static const String keyLastUpdatePrompt = 'last_update_prompt';

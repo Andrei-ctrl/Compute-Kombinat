@@ -8,7 +8,7 @@ import 'cluster_service.dart';
 import 'stop_sequence_filter.dart';
 
 // Conditionally import llama_flutter_android — only on Android
-import 'inference_android.dart' if (dart.library.html) 'inference_stub.dart'
+import 'inference_stub.dart' if (dart.library.io) 'inference_android.dart'
     as platform;
 
 /// Cross-platform inference service.

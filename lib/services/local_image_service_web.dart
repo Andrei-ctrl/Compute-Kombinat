@@ -5,8 +5,7 @@ import 'dart:typed_data';
 import 'package:get/get.dart';
 import 'package:web/web.dart' as web;
 import '../core/constants.dart';
-import '../ffi/sd_ffi_bindings.dart'
-    if (dart.library.html) '../ffi/sd_ffi_bindings_web.dart';
+import '../platform/sd_types.dart';
 import 'hive_service.dart';
 
 // ── JS interop types for the WebGPU engine ──
@@ -45,6 +44,8 @@ class LocalImageService extends GetxService {
   final gpuVendor = 'webgpu'.obs;
   final isUsingGpu = true.obs;
   final latestLog = ''.obs;
+  final loadingModelName = ''.obs;
+  String? lastFailureReason;
   final currentBackend = Backend.cpu.obs;
   final currentQuantization = QuantizationType.q4_0.obs;
 
@@ -92,6 +93,7 @@ class LocalImageService extends GetxService {
       final r = ready.dartify() == true;
       isModelLoaded.value = r;
       isLoadingModel.value = false;
+      loadingModelName.value = '';
       if (r) {
         loadedModelName.value = 'dreamshaper-8-lcm (WebGPU)';
         gpuVendor.value = 'webgpu';
@@ -133,6 +135,8 @@ class LocalImageService extends GetxService {
       final msg = error.dartify()?.toString() ?? '';
       print('[WebGPU Image] Error: $msg');
       latestLog.value = msg;
+      lastFailureReason = msg;
+      loadingModelName.value = '';
       _loadCompleter?.complete('ERROR: $msg');
       _loadCompleter = null;
       _generateCompleter?.complete(null);
@@ -152,6 +156,8 @@ class LocalImageService extends GetxService {
     if (isModelLoaded.value) return 'WebGPU engine already ready.';
 
     isLoadingModel.value = true;
+    loadingModelName.value = modelName ?? modelPath.split('/').last;
+    lastFailureReason = null;
     progress.value = 0.0;
     _loadCompleter = Completer<String>();
 
@@ -164,6 +170,8 @@ class LocalImageService extends GetxService {
     _initTimeout = Timer(const Duration(seconds: 120), () {
       if (!isModelLoaded.value && isLoadingModel.value) {
         isLoadingModel.value = false;
+        loadingModelName.value = '';
+        lastFailureReason = 'WebGPU engine init timed out.';
         _loadCompleter?.complete('ERROR: WebGPU engine init timed out.');
         _loadCompleter = null;
       }
