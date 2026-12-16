@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Named launch profiles for Compute Kombinat distributed inference.
+
+The default **core** profile is PC + andruserver only. Discovered phones stay
+outside the launch set unless an explicit non-core profile is selected later.
+Addresses resolve from configuration (PC_ENDPOINT / SERVER_ENDPOINT) with
+stable defaults when unset.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Iterable
+
+from envfile import env
+
+CORE_PROFILE_NAME = "core"
+
+# Stable defaults when .env omits endpoints (plan §1).
+DEFAULT_PC_ENDPOINT = "127.0.0.1:50052"
+DEFAULT_SERVER_ENDPOINT = "100.119.147.60:50053"
+
+PC_MEMBER = "pc"
+SERVER_MEMBER = "andruserver"
+
+
+@dataclass(frozen=True)
+class LaunchProfile:
+    """Ordered membership for one launch / reuse fingerprint."""
+
+    name: str
+    endpoints: tuple[str, ...]
+    members: tuple[str, ...] = field(default_factory=tuple)
+
+    def rpc_csv(self) -> str:
+        return ",".join(self.endpoints)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "endpoints": list(self.endpoints),
+            "members": list(self.members),
+        }
+
+
+def normalize_endpoint(endpoint: str) -> str:
+    """Canonical host:port form for comparison (lowercase host, strip brackets)."""
+    raw = (endpoint or "").strip()
+    if not raw:
+        return ""
+    host, sep, port = raw.rpartition(":")
+    if not sep or not port.isdigit():
+        return raw.lower()
+    host = host.strip().strip("[]").lower()
+    if host == "localhost":
+        host = "127.0.0.1"
+    return f"{host}:{int(port)}"
+
+
+def endpoint_host(endpoint: str) -> str:
+    normalized = normalize_endpoint(endpoint)
+    if not normalized:
+        return ""
+    return normalized.rsplit(":", 1)[0]
+
+
+def resolve_pc_endpoint(override: str | None = None) -> str:
+    value = (override if override is not None else env("PC_ENDPOINT") or DEFAULT_PC_ENDPOINT).strip()
+    return normalize_endpoint(value) or DEFAULT_PC_ENDPOINT
+
+
+def resolve_server_endpoint(override: str | None = None) -> str:
+    value = (
+        override if override is not None else env("SERVER_ENDPOINT") or DEFAULT_SERVER_ENDPOINT
+    ).strip()
+    return normalize_endpoint(value) or DEFAULT_SERVER_ENDPOINT
+
+
+def core_endpoints(
+    *,
+    pc_endpoint: str | None = None,
+    server_endpoint: str | None = None,
+) -> list[str]:
+    """Ordered core launch endpoints: PC then andruserver. Phones never included."""
+    pc = resolve_pc_endpoint(pc_endpoint)
+    server = resolve_server_endpoint(server_endpoint)
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for endpoint in (pc, server):
+        if not endpoint or endpoint in seen:
+            continue
+        seen.add(endpoint)
+        ordered.append(endpoint)
+    return ordered
+
+
+def get_core_profile(
+    *,
+    pc_endpoint: str | None = None,
+    server_endpoint: str | None = None,
+) -> LaunchProfile:
+    endpoints = tuple(core_endpoints(pc_endpoint=pc_endpoint, server_endpoint=server_endpoint))
+    return LaunchProfile(
+        name=CORE_PROFILE_NAME,
+        endpoints=endpoints,
+        members=(PC_MEMBER, SERVER_MEMBER),
+    )
+
+
+def is_core_endpoint(
+    endpoint: str,
+    core: Iterable[str] | LaunchProfile | None = None,
+) -> bool:
+    """True when the normalized host:port belongs to the core launch set."""
+    if core is None:
+        allowed = core_endpoints()
+    elif isinstance(core, LaunchProfile):
+        allowed = list(core.endpoints)
+    else:
+        allowed = list(core)
+    target = normalize_endpoint(endpoint)
+    if not target:
+        return False
+    allowed_norm = {normalize_endpoint(e) for e in allowed if e}
+    return target in allowed_norm
+
+
+def filter_to_core_devices(
+    devices: Iterable[dict],
+    core: Iterable[str] | LaunchProfile | None = None,
+) -> list[dict]:
+    """Keep devices whose endpoint is in the core set; drop phones / extras."""
+    if core is None:
+        profile = get_core_profile()
+        allowed = list(profile.endpoints)
+    elif isinstance(core, LaunchProfile):
+        allowed = list(core.endpoints)
+    else:
+        allowed = list(core)
+    kept: list[dict] = []
+    for raw in devices:
+        row = dict(raw)
+        endpoint = str(row.get("endpoint") or "")
+        if row.get("mobile") or row.get("phone"):
+            continue
+        if not is_core_endpoint(endpoint, allowed):
+            continue
+        kept.append(row)
+    return kept
+
+
+def order_devices_by_endpoints(
+    devices: Iterable[dict],
+    endpoints: Iterable[str],
+) -> list[dict]:
+    """Reorder devices to match the frozen endpoint list; one device per endpoint."""
+    by_endpoint: dict[str, list[dict]] = {}
+    for raw in devices:
+        row = dict(raw)
+        endpoint = normalize_endpoint(str(row.get("endpoint") or ""))
+        if not endpoint:
+            continue
+        by_endpoint.setdefault(endpoint, []).append(row)
+
+    ordered: list[dict] = []
+    seen_ids: set[str] = set()
+    for endpoint in endpoints:
+        key = normalize_endpoint(endpoint)
+        for row in by_endpoint.get(key, []):
+            rid = str(row.get("id") or "")
+            if rid and rid in seen_ids:
+                continue
+            if rid:
+                seen_ids.add(rid)
+            copy = dict(row)
+            copy["endpoint"] = key or str(row.get("endpoint") or "")
+            ordered.append(copy)
+    return ordered
+
+
+def missing_required_endpoints(
+    devices: Iterable[dict],
+    required: Iterable[str],
+) -> list[str]:
+    """Required endpoints with no matching device in the probe result."""
+    present_endpoints = {
+        normalize_endpoint(str(d.get("endpoint") or ""))
+        for d in devices
+        if d.get("endpoint")
+    }
+    missing: list[str] = []
+    for endpoint in required:
+        key = normalize_endpoint(endpoint)
+        if not key:
+            continue
+        if key in present_endpoints:
+            continue
+        missing.append(key)
+    return missing

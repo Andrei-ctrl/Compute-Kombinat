@@ -1,0 +1,2350 @@
+#!/usr/bin/env python3
+"""Distributed GGUF inference via local llama-server and ggml RPC."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from copy import deepcopy
+from dataclasses import dataclass
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator
+
+from envfile import env
+from layer_split import schedule_layers
+
+if TYPE_CHECKING:
+    from core_profile import LaunchProfile as LaunchProfileAnnotation
+    from server_diagnostics import DiagnosticsSession as DiagnosticsSessionAnnotation
+else:
+    LaunchProfileAnnotation = Any
+    DiagnosticsSessionAnnotation = Any
+
+try:
+    from core_profile import (
+        CORE_PROFILE_NAME,
+        LaunchProfile,
+        filter_to_core_devices,
+        get_core_profile,
+        missing_required_endpoints,
+        normalize_endpoint,
+        order_devices_by_endpoints,
+    )
+except ImportError:  # optional during partial checkouts
+    CORE_PROFILE_NAME = "core"
+    LaunchProfile = None  # type: ignore[misc, assignment]
+    filter_to_core_devices = None  # type: ignore[assignment]
+    get_core_profile = None  # type: ignore[assignment]
+    missing_required_endpoints = None  # type: ignore[assignment]
+    normalize_endpoint = lambda e: (e or "").strip().lower()  # type: ignore[misc, assignment]
+    order_devices_by_endpoints = None  # type: ignore[assignment]
+
+try:
+    from model_profile import profile_gguf as _profile_gguf
+except ImportError:  # optional; may appear later
+    _profile_gguf = None
+
+try:
+    from device_profiles import get_layer_ms_map as _get_layer_ms_map
+    from device_profiles import get_rtt_map as _get_rtt_map
+except ImportError:
+    _get_layer_ms_map = None
+    _get_rtt_map = None
+
+try:
+    from benchmark_db import record_run as _record_run
+except ImportError:
+    _record_run = None
+
+try:
+    from server_diagnostics import (
+        begin_session as _begin_diag_session,
+        diagnostics_root as _diagnostics_root,
+        llama_debug_verbose_args,
+    )
+except ImportError:
+    _begin_diag_session = None
+    _diagnostics_root = None
+    llama_debug_verbose_args = lambda: []  # type: ignore[misc, assignment]
+
+MODELS_DIR = Path(env("MODELS_DIR", r"D:\models"))
+_LOCAL_LLAMA_DEFAULT = r"C:\Users\andru\llama-b11200-win-cuda\llama-server.exe"
+LOCAL_LLAMA_SERVER = Path(env("LOCAL_LLAMA_SERVER", _LOCAL_LLAMA_DEFAULT))
+LLAMA_SERVER_HOST = env("LLAMA_SERVER_HOST", "127.0.0.1")
+LLAMA_SERVER_PORT = int(env("LLAMA_SERVER_PORT", "8080") or "8080")
+
+# Extra headroom on top of layer_split.MEMORY_OVERHEAD_MIB when fitting weights + KV.
+PLACEMENT_MARGIN_MIB = float(env("PLACEMENT_MARGIN_MIB", "256") or "256")
+SCHEDULE_MODE = (env("SCHEDULE_MODE", "fastest") or "fastest").strip().lower()
+LOAD_RETRIES = max(0, int(env("LOAD_RETRIES", "1") or "1"))
+
+READINESS_RE = re.compile(
+    r"listening|HTTP server is listening|server listening|listening on",
+    re.IGNORECASE,
+)
+ALLOCATION_RE = re.compile(
+    r"split|tensor|RPC\d|offload|assigned|layer|device",
+    re.IGNORECASE,
+)
+# Best-effort actual placement from llama-server / ggml logs.
+TENSOR_SPLIT_LOG_RE = re.compile(
+    r"(?:tensor[_\s-]?split|tsplit)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?(?:\s*,\s*[0-9]+(?:\.[0-9]+)?)+)",
+    re.IGNORECASE,
+)
+DEVICE_LAYERS_RE = re.compile(
+    r"(RPC\d+|CUDA\d+|GPU\d+|CPU)\s*[:=].*?(?:layers?\s*[:=]?\s*|offload(?:ing|ed)?\s+)(\d+)",
+    re.IGNORECASE,
+)
+LAYER_RANGE_RE = re.compile(
+    r"(?:layers?|assign(?:ing|ed)?)\s+(\d+)\s*[-–]\s*(\d+)\s+(?:to|on|→|->)\s+(RPC\d+|CUDA\d+|GPU\d+|CPU)",
+    re.IGNORECASE,
+)
+VALID_SCHEDULE_MODES = frozenset({"fastest", "max_capacity", "balanced", "all_workers"})
+
+KNOWN_MODELS: list[dict] = [
+    {
+        "id": "stories15M-q4_0",
+        "name": "stories15M Q4_0",
+        "filename": "stories15M-q4_0.gguf",
+        "url": "",
+        "approx_params": 15_000_000,
+        "quant": "Q4_0",
+        "size_bytes": int(18.2 * 1024 * 1024),
+    },
+    {
+        "id": "qwen2.5-14b-instruct-q4_k_m",
+        "name": "Qwen2.5 14B Instruct Q4_K_M",
+        "filename": "Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+        "url": (
+            "https://huggingface.co/bartowski/Qwen2.5-14B-Instruct-GGUF/"
+            "resolve/main/Qwen2.5-14B-Instruct-Q4_K_M.gguf"
+        ),
+        "approx_params": 14_000_000_000,
+        "quant": "Q4_K_M",
+        "size_bytes": 8_988_110_976,
+    },
+    {
+        "id": "qwen2.5-32b-instruct-q4_k_m",
+        "name": "Qwen2.5 32B Instruct Q4_K_M",
+        "filename": "Qwen2.5-32B-Instruct-Q4_K_M.gguf",
+        "url": (
+            "https://huggingface.co/bartowski/Qwen2.5-32B-Instruct-GGUF/"
+            "resolve/main/Qwen2.5-32B-Instruct-Q4_K_M.gguf"
+        ),
+        "approx_params": 32_000_000_000,
+        "quant": "Q4_K_M",
+        "size_bytes": 19_851_336_576,
+    },
+]
+
+_lock = threading.Lock()
+_proc: subprocess.Popen | None = None
+_log_thread: threading.Thread | None = None
+_log_lines: list[str] = []
+_allocation_lines: list[str] = []
+_ready = False
+_error: str | None = None
+_loaded: dict | None = None
+_placement: dict | None = None
+_actual_allocation: dict | None = None
+_tensor_split: str | None = None
+_rpc_used: str | None = None
+_schedule_mode: str | None = None
+_launch_membership: dict | None = None
+_diag_session: DiagnosticsSessionAnnotation | None = None
+_refresh_rpc_cb: Callable[..., list[dict]] | None = None
+
+_download_lock = threading.Lock()
+_download = {"running": False, "model": "", "ok": None, "message": "", "bytes": 0}
+
+MAX_RESTART_ATTEMPTS = max(1, int(env("LLAMA_RESTART_MAX", "3") or "3"))
+RESTART_BACKOFF_BASE = float(env("LLAMA_RESTART_BACKOFF", "2") or "2")
+# Conservative cap: auto-reload only for tiny smoke models (no 14B/30B).
+AUTO_RELOAD_MAX_BYTES = int(env("LLAMA_AUTO_RELOAD_MAX_BYTES", str(64 * 1024 * 1024)) or str(64 * 1024 * 1024))
+
+_deployment_lock = threading.Lock()
+_deployment: dict[str, Any] = {
+    "state": "HEALTHY",
+    "last_error": None,
+    "restart_attempts": 0,
+    "max_restart_attempts": MAX_RESTART_ATTEMPTS,
+    "circuit_open": False,
+    "next_restart_at": 0.0,
+    "last_failure_at": 0.0,
+    "backoff_sec": 0.0,
+}
+_inference_active = 0
+_last_exit_noted: int | None = None
+_joint_list_devices_cb: Callable[[str], list[dict]] | None = None
+
+
+LOAD_FAILURE_OBSERVATION_SOURCE = "individual_tcp_rpc_probe"
+
+
+@dataclass(frozen=True)
+class LoadFailureObservation:
+    """Endpoint-scoped diagnostics; never used to define inference membership."""
+
+    source: str
+    core_endpoints: tuple[str, ...]
+    endpoint_reachability: tuple[tuple[str, bool | None], ...]
+
+
+@dataclass(frozen=True)
+class LastKnownGoodSnapshot:
+    """Validated deployment state captured before a candidate load can unload it."""
+
+    path: str
+    model_id: str
+    ctx: int
+    profile: dict[str, Any]
+    loaded: dict[str, Any]
+    placement: dict[str, Any]
+    actual_allocation: dict[str, Any]
+
+
+class LoadRecoveryError(RuntimeError):
+    """Candidate load failed after a bounded attempt to restore the prior model."""
+
+    def __init__(
+        self,
+        load_error: str,
+        recovery_result: dict[str, Any],
+    ) -> None:
+        self.load_error = load_error
+        self.recovery_result = recovery_result
+        if recovery_result.get("accepting_requests"):
+            outcome = "last-known-good model was restored; requested load was not applied"
+        else:
+            outcome = (
+                "last-known-good recovery stopped: "
+                f"{recovery_result.get('reason') or 'recovery failed'}"
+            )
+        super().__init__(f"{load_error}; {outcome}")
+
+
+def llama_base_url() -> str:
+    return f"http://{LLAMA_SERVER_HOST}:{LLAMA_SERVER_PORT}"
+
+
+def catalog_by_id() -> dict[str, dict]:
+    return {row["id"]: row for row in KNOWN_MODELS}
+
+
+def scan_local_ggufs(directory: Path | None = None) -> list[dict]:
+    root = directory or MODELS_DIR
+    if not root.is_dir():
+        return []
+    by_name = {row["filename"]: row for row in KNOWN_MODELS}
+    found: list[dict] = []
+    for path in sorted(root.glob("*.gguf")):
+        if not path.is_file():
+            continue
+        known = by_name.get(path.name)
+        size = path.stat().st_size
+        if known:
+            found.append(
+                {
+                    "id": known["id"],
+                    "name": known["name"],
+                    "filename": path.name,
+                    "path": str(path),
+                    "size_bytes": size,
+                    "approx_params": known.get("approx_params"),
+                    "quant": known.get("quant"),
+                    "catalog": True,
+                }
+            )
+        else:
+            found.append(
+                {
+                    "id": path.stem,
+                    "name": path.stem,
+                    "filename": path.name,
+                    "path": str(path),
+                    "size_bytes": size,
+                    "approx_params": None,
+                    "quant": None,
+                    "catalog": False,
+                }
+            )
+    return found
+
+
+def list_gguf_models() -> list[dict]:
+    """Catalog entries merged with files present under MODELS_DIR."""
+    local = {row["filename"]: row for row in scan_local_ggufs()}
+    merged: list[dict] = []
+    seen: set[str] = set()
+    for row in KNOWN_MODELS:
+        filename = row["filename"]
+        seen.add(filename)
+        on_disk = local.get(filename)
+        merged.append(
+            {
+                **row,
+                "path": on_disk["path"] if on_disk else None,
+                "present": on_disk is not None,
+                "size_bytes": on_disk["size_bytes"] if on_disk else row.get("size_bytes"),
+            }
+        )
+    for filename, row in local.items():
+        if filename in seen:
+            continue
+        merged.append({**row, "present": True})
+    return merged
+
+
+def resolve_model_path(spec: str) -> tuple[Path, dict]:
+    text = (spec or "").strip()
+    if not text:
+        raise ValueError("Choose a model first.")
+    path = Path(text)
+    if path.is_file():
+        meta = _meta_for_path(path)
+        return path, meta
+    for row in KNOWN_MODELS:
+        if text == row["id"] or text == row["filename"] or text == row["name"]:
+            candidate = MODELS_DIR / row["filename"]
+            if not candidate.is_file():
+                raise FileNotFoundError(f"{row['filename']} is not in {MODELS_DIR}.")
+            return candidate, row
+    candidate = MODELS_DIR / text
+    if candidate.is_file():
+        return candidate, _meta_for_path(candidate)
+    if not text.lower().endswith(".gguf"):
+        candidate = MODELS_DIR / f"{text}.gguf"
+        if candidate.is_file():
+            return candidate, _meta_for_path(candidate)
+    raise FileNotFoundError(f"Model {text!r} was not found.")
+
+
+def _meta_for_path(path: Path) -> dict:
+    for row in KNOWN_MODELS:
+        if row["filename"] == path.name:
+            return row
+    return {
+        "id": path.stem,
+        "name": path.stem,
+        "filename": path.name,
+        "approx_params": None,
+        "quant": None,
+        "size_bytes": path.stat().st_size,
+    }
+
+
+def model_file_mib(path: Path) -> float:
+    return path.stat().st_size / (1024 * 1024)
+
+
+def estimate_kv_mib(ctx: int, approx_params: int | None) -> float:
+    """Rough KV cache footprint for placement (not exact)."""
+    params = approx_params or 1_000_000_000
+    scale = max(0.02, params / 1_000_000_000)
+    return (ctx / 2048.0) * 64.0 * scale
+
+
+def resolve_schedule_mode(mode: str | None = None) -> str:
+    text = (mode or SCHEDULE_MODE or "fastest").strip().lower()
+    if text not in VALID_SCHEDULE_MODES:
+        return "fastest"
+    return text
+
+
+def heuristic_n_layers(weight_mib: float) -> int:
+    """Block count when GGUF profile is unavailable (matches layer_split.with_shares)."""
+    if weight_mib <= 0:
+        return 1
+    return max(1, int(round(weight_mib / 80.0)))
+
+
+def _device_is_online(dev: dict, online_endpoints: set[str] | None) -> bool:
+    if dev.get("online") is False or dev.get("worker") == "down":
+        return False
+    if online_endpoints is None:
+        return True
+    endpoint = str(dev.get("endpoint") or "")
+    host = endpoint.rsplit(":", 1)[0] if endpoint else ""
+    online_hosts = {e.rsplit(":", 1)[0] for e in online_endpoints}
+    return endpoint in online_endpoints or (host and host in online_hosts)
+
+
+def partition_rpc_devices(
+    rpc_devices: list[dict],
+    online_endpoints: set[str] | None = None,
+) -> tuple[list[dict], list[dict]]:
+    """Split into online devices (for scheduling) and explicitly marked offline."""
+    online: list[dict] = []
+    offline: list[dict] = []
+    for raw in rpc_devices:
+        row = dict(raw)
+        if _device_is_online(row, online_endpoints):
+            row["online"] = True
+            online.append(row)
+        else:
+            row["online"] = False
+            if "worker" not in row or row.get("worker") is None:
+                row["worker"] = "down"
+            offline.append(row)
+    return online, offline
+
+
+def load_model_profile(path: Path | None) -> dict[str, Any] | None:
+    if path is None or _profile_gguf is None:
+        return None
+    try:
+        profile = _profile_gguf(path)
+    except Exception:  # noqa: BLE001 — defensive optional helper
+        return None
+    if not isinstance(profile, dict):
+        return None
+    return profile
+
+
+def optional_layer_ms_map(_endpoints: Iterable[str] | None = None) -> dict[str, float] | None:
+    """Load measured layer_ms map when device_profiles is available.
+
+    Current device_profiles.get_layer_ms_map() takes an optional store path and
+    returns all known endpoints; ``_endpoints`` is reserved for future filtering.
+    """
+    del _endpoints
+    if _get_layer_ms_map is None:
+        return None
+    try:
+        mapping = _get_layer_ms_map()
+    except TypeError:
+        try:
+            mapping = _get_layer_ms_map(None)
+        except Exception:  # noqa: BLE001
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    return mapping if isinstance(mapping, dict) else None
+
+
+def optional_rtt_map(_endpoints: Iterable[str] | None = None) -> dict[str, float] | None:
+    del _endpoints
+    if _get_rtt_map is None:
+        return None
+    try:
+        mapping = _get_rtt_map()
+    except TypeError:
+        try:
+            mapping = _get_rtt_map(None)
+        except Exception:  # noqa: BLE001
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    return mapping if isinstance(mapping, dict) else None
+
+
+def estimate_placement(
+    rpc_devices: list[dict],
+    model_mib: float,
+    ctx: int,
+    approx_params: int | None,
+    phone_hosts: set[str] | None,
+    *,
+    mode: str | None = None,
+    n_layers: int | None = None,
+    layer_sizes_mib: list[float] | None = None,
+    online_endpoints: set[str] | None = None,
+    model_path: Path | str | None = None,
+    kv_mib: float | None = None,
+    min_devices: int = 2,
+) -> dict:
+    """Predict layer placement via Adaptive Layer Scheduler (schedule_layers)."""
+    schedule_mode = resolve_schedule_mode(mode)
+    path = Path(model_path) if model_path else None
+    profile = load_model_profile(path)
+
+    weight_mib = float(model_mib)
+    layers = n_layers
+    sizes = layer_sizes_mib
+    if profile:
+        if profile.get("weight_mib") is not None:
+            weight_mib = float(profile["weight_mib"])
+        elif profile.get("size_mib") is not None:
+            weight_mib = float(profile["size_mib"])
+        if layers is None and profile.get("n_layers") is not None:
+            layers = int(profile["n_layers"])
+        if sizes is None and profile.get("layer_sizes_mib"):
+            sizes = list(profile["layer_sizes_mib"])
+
+    if layers is None:
+        layers = heuristic_n_layers(weight_mib)
+
+    if kv_mib is None:
+        if profile and profile.get("kv_mib") is not None:
+            kv_mib = float(profile["kv_mib"])
+        else:
+            kv_mib = estimate_kv_mib(ctx, approx_params)
+
+    online_devs, offline_devs = partition_rpc_devices(rpc_devices, online_endpoints)
+    # Mark offline explicitly so schedule_layers / build_budgets exclude them.
+    for row in offline_devs:
+        row["online"] = False
+        row["worker"] = row.get("worker") or "down"
+
+    # Pass only online devices into the scheduler; attach offline as excluded later.
+    endpoints = [str(d["endpoint"]) for d in online_devs if d.get("endpoint")]
+    layer_ms = optional_layer_ms_map(endpoints)
+    rtt = optional_rtt_map(endpoints)
+
+    # When ≥2 online workers, distributed placement is mandatory (min_devices≥2).
+    effective_min = min_devices
+    if len(online_devs) >= 2:
+        effective_min = max(2, min_devices)
+
+    plan = schedule_layers(
+        online_devs,
+        model_mib=weight_mib,
+        n_layers=int(layers),
+        layer_sizes_mib=sizes,
+        mode=schedule_mode,  # type: ignore[arg-type]
+        ctx=ctx,
+        kv_mib=float(kv_mib),
+        phone_hosts=phone_hosts,
+        online_endpoints=None,  # already filtered to online
+        layer_ms_by_endpoint=layer_ms,
+        rtt_by_endpoint=rtt,
+        min_devices=effective_min,
+    )
+    payload = plan.as_dict()
+    predicted = list(payload.get("devices") or [])
+    excluded = list(payload.get("excluded") or [])
+    for row in offline_devs:
+        excluded.append(
+            {
+                "endpoint": str(row.get("endpoint") or ""),
+                "kind": str(row.get("kind") or ""),
+                "reason": "RPC worker offline",
+                "id": str(row.get("id") or ""),
+            }
+        )
+
+    need_mib = weight_mib + float(kv_mib) + PLACEMENT_MARGIN_MIB
+    result = {
+        "ok": bool(payload.get("ok")),
+        "mode": schedule_mode,
+        "tensor_split": payload.get("tensor_split") or "",
+        "predicted_devices": predicted,
+        "devices": predicted,  # compat alias
+        "excluded": excluded,
+        "n_layers": payload.get("n_layers") or layers,
+        "estimated_time_ms": payload.get("estimated_time_ms"),
+        "rpc_overhead_ms": payload.get("rpc_overhead_ms"),
+        "need_mib": payload.get("need_mib") if payload.get("need_mib") else need_mib,
+        "weight_mib": weight_mib,
+        "kv_mib": float(kv_mib),
+        "margin_mib": PLACEMENT_MARGIN_MIB,
+        "have_mib": payload.get("have_mib"),
+        "min_devices": effective_min,
+        "error": payload.get("error") or "",
+        "predicted": True,
+    }
+    if not result["ok"] and not result["error"]:
+        result["error"] = "Model does not fit the cluster under the current schedule."
+    return result
+
+
+def _server_binary() -> Path:
+    if LOCAL_LLAMA_SERVER.is_file():
+        return LOCAL_LLAMA_SERVER
+    for sub in ("llama-b11200-win-cuda", "llama-b11200-win-vulkan", "llama-b11200-win"):
+        candidate = Path.home() / sub / "llama-server.exe"
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError(f"llama-server was not found at {LOCAL_LLAMA_SERVER}.")
+
+
+def _rpc_has_loopback(rpc: str) -> bool:
+    for part in (rpc or "").split(","):
+        host = part.strip().rsplit(":", 1)[0].strip().strip("[]").lower()
+        if host in {"127.0.0.1", "localhost", "::1"}:
+            return True
+    return False
+
+
+def validate_device_ids(devices: list[dict]) -> list[str]:
+    """Return ordered RPC device ids; reject missing or duplicate ids."""
+    ids: list[str] = []
+    seen: set[str] = set()
+    for index, raw in enumerate(devices):
+        rid = str(raw.get("id") or "").strip()
+        if not rid:
+            raise ValueError(f"RPC device at index {index} is missing an id.")
+        key = rid.upper()
+        if key in seen:
+            raise ValueError(f"Duplicate RPC device id {rid!r}.")
+        seen.add(key)
+        ids.append(rid)
+    return ids
+
+
+def offload_device_csv(rpc: str, devices: list[dict] | None) -> str | None:
+    """Build --device from known ordered RPC ids only.
+
+    Never invents RPC0..RPC3 placeholders. When identities are unknown, omit
+    --device rather than guessing a four-slot mapping.
+    """
+    del rpc  # rpc order is applied by the caller via the same snapshot
+    if not devices:
+        return None
+    ids = validate_device_ids(devices)
+    rpc_ids = [rid for rid in ids if rid.upper().startswith("RPC")]
+    if not rpc_ids:
+        return None
+    return ",".join(rpc_ids)
+
+
+def runtime_flags_fingerprint(ctx: int) -> dict[str, Any]:
+    """Stable runtime flags baked into llama-server argv (reuse / diagnostics)."""
+    return {
+        "ctx": int(ctx),
+        "batch": 128,
+        "ubatch": 64,
+        "parallel": 1,
+        "ngl": 999,
+        "split_mode": "layer",
+        "jinja": True,
+    }
+
+
+def _profile_name_and_endpoints(
+    profile: LaunchProfileAnnotation | dict | None,
+) -> tuple[str, list[str]]:
+    if profile is None and get_core_profile is not None:
+        profile = get_core_profile()
+    if isinstance(profile, dict):
+        name = str(profile.get("name") or CORE_PROFILE_NAME)
+        endpoints = [normalize_endpoint(str(e)) for e in (profile.get("endpoints") or []) if e]
+        return name, endpoints
+    if profile is not None and hasattr(profile, "endpoints"):
+        name = str(getattr(profile, "name", CORE_PROFILE_NAME))
+        endpoints = [normalize_endpoint(str(e)) for e in profile.endpoints if e]
+        return name, endpoints
+    return CORE_PROFILE_NAME, []
+
+
+def freeze_launch_membership(
+    devices: list[dict],
+    *,
+    profile: LaunchProfileAnnotation | dict | None = None,
+    joint_ok: bool = True,
+    require_all: bool = True,
+) -> dict[str, Any]:
+    """Freeze an ordered endpoint/device snapshot for one launch.
+
+    Joint probe must succeed for inference membership. Per-peer list-devices
+    results are diagnostic only — callers must not pass ``joint_ok=True`` for them.
+    """
+    if not joint_ok:
+        raise RuntimeError(
+            "Joint --list-devices probe failed for the launch endpoint list. "
+            "Per-peer answers are diagnostic only and cannot define inference membership."
+        )
+    profile_name, endpoints = _profile_name_and_endpoints(profile)
+
+    if filter_to_core_devices is not None and profile_name == CORE_PROFILE_NAME:
+        scoped = filter_to_core_devices(devices, endpoints or None)
+    else:
+        scoped = [dict(d) for d in devices]
+
+    if order_devices_by_endpoints is not None and endpoints:
+        ordered = order_devices_by_endpoints(scoped, endpoints)
+    else:
+        ordered = scoped
+
+    if require_all and endpoints and missing_required_endpoints is not None:
+        missing = missing_required_endpoints(ordered, endpoints)
+        if missing:
+            raise RuntimeError(
+                "Required launch endpoints missing from joint probe: " + ", ".join(missing)
+            )
+
+    if not ordered:
+        raise RuntimeError("No RPC devices in the frozen launch membership.")
+
+    device_ids = validate_device_ids(ordered)
+    launch_endpoints: list[str] = []
+    seen_endpoints: set[str] = set()
+    for device in ordered:
+        endpoint = normalize_endpoint(str(device.get("endpoint") or "")) or str(
+            device.get("endpoint") or ""
+        )
+        if endpoint and endpoint not in seen_endpoints:
+            seen_endpoints.add(endpoint)
+            launch_endpoints.append(endpoint)
+    rpc = ",".join(launch_endpoints)
+    device_csv = offload_device_csv(rpc, ordered)
+    return {
+        "profile": profile_name,
+        "endpoints": list(launch_endpoints),
+        "device_ids": device_ids,
+        "devices": ordered,
+        "rpc": rpc,
+        "device_csv": device_csv,
+    }
+
+
+def actual_placement_fingerprint(actual: dict | None) -> dict[str, Any] | None:
+    if not actual:
+        return None
+    devices = actual.get("devices") or []
+    return {
+        "tensor_split": (actual.get("tensor_split") or "").replace(" ", ""),
+        "device_ids": [str(d.get("id") or "") for d in devices],
+        "layers": [_device_layer_count(d) for d in devices],
+    }
+
+
+def reuse_fingerprint(
+    *,
+    path: str | Path,
+    ctx: int,
+    schedule_mode: str,
+    membership: dict[str, Any],
+    tensor_split: str | None,
+    actual: dict | None = None,
+) -> dict[str, Any]:
+    """Identity for model reuse: workers, order, split, flags, placement."""
+    return {
+        "path": str(path),
+        "ctx": int(ctx),
+        "schedule_mode": schedule_mode,
+        "profile": membership.get("profile") or CORE_PROFILE_NAME,
+        "endpoints": list(membership.get("endpoints") or []),
+        "device_ids": list(membership.get("device_ids") or []),
+        "tensor_split": (tensor_split or "").replace(" ", ""),
+        "runtime_flags": runtime_flags_fingerprint(ctx),
+        "actual_placement": actual_placement_fingerprint(actual),
+    }
+
+
+def model_reuse_compatible(
+    loaded: dict | None,
+    candidate: dict[str, Any],
+    *,
+    ready: bool,
+) -> bool:
+    """True when the running server matches the candidate reuse fingerprint."""
+    if not ready or not loaded:
+        return False
+    keys = (
+        "path",
+        "ctx",
+        "schedule_mode",
+        "profile",
+        "endpoints",
+        "device_ids",
+        "tensor_split",
+        "runtime_flags",
+    )
+    for key in keys:
+        if loaded.get(key) != candidate.get(key):
+            return False
+    # When both sides have verified placement, require it to match too.
+    left = loaded.get("actual_placement")
+    right = candidate.get("actual_placement")
+    if left is not None and right is not None and left != right:
+        return False
+    return True
+
+
+def _capture_last_known_good() -> LastKnownGoodSnapshot | None:
+    """Snapshot only a ready, owned deployment with verified actual placement."""
+    with _lock:
+        proc = _proc
+        if proc is None or proc.poll() is not None or not _ready:
+            return None
+        loaded = deepcopy(_loaded) if _loaded else None
+        profile = deepcopy(_launch_membership) if _launch_membership else None
+        placement = deepcopy(_placement) if _placement else None
+        actual = deepcopy(_actual_allocation) if _actual_allocation else None
+
+    if not loaded or not profile or not placement or not actual:
+        return None
+    path = str(loaded.get("path") or "")
+    model_id = str(loaded.get("id") or "")
+    try:
+        ctx = int(loaded.get("ctx"))
+    except (TypeError, ValueError):
+        return None
+    profile_name, endpoints = _profile_name_and_endpoints(profile)
+    if (
+        not path
+        or not model_id
+        or ctx < 64
+        or profile_name != CORE_PROFILE_NAME
+        or str(profile.get("profile") or "") != CORE_PROFILE_NAME
+        or not endpoints
+        or len(endpoints) != len(set(endpoints))
+        or placement_match(placement, actual) is not True
+        or loaded.get("actual_placement") != actual_placement_fingerprint(actual)
+    ):
+        return None
+    return LastKnownGoodSnapshot(
+        path=path,
+        model_id=model_id,
+        ctx=ctx,
+        profile=profile,
+        loaded=loaded,
+        placement=placement,
+        actual_allocation=actual,
+    )
+
+
+def build_server_command(
+    model_path: Path,
+    rpc: str,
+    ctx: int,
+    tensor_split: str | None,
+    devices: list[dict] | None = None,
+    *,
+    renumber_devices: bool = False,
+    preserve_rpc: bool = False,
+) -> list[str]:
+    """Build llama-server argv from one ordered device snapshot.
+
+    ``rpc``, ``--device``, and ``--tensor-split`` all derive from the same
+    frozen membership (no independent reordering).
+    """
+    exe = _server_binary()
+    ordered = [dict(device) for device in (devices or [])]
+    if renumber_devices and ordered:
+        # A scheduler may select a subset of a larger joint probe. The
+        # coordinator's --rpc list then starts at RPC0 again, so preserve the
+        # selected order while remapping global probe ids to local ids.
+        for index, device in enumerate(ordered):
+            device["id"] = f"RPC{index}"
+    if ordered and not preserve_rpc:
+        # Helper mode derives a unique endpoint list from the snapshot.
+        # Live joint launches preserve the full list so global RPC IDs remain
+        # valid when placement selects only a subset of devices.
+        endpoints: list[str] = []
+        seen_endpoints: set[str] = set()
+        for device in ordered:
+            endpoint = normalize_endpoint(str(device.get("endpoint") or "")) or str(
+                device.get("endpoint") or ""
+            )
+            if endpoint and endpoint not in seen_endpoints:
+                seen_endpoints.add(endpoint)
+                endpoints.append(endpoint)
+        rpc = ",".join(endpoints) or rpc
+    args = [
+        str(exe),
+        "-m",
+        str(model_path),
+        "--rpc",
+        rpc,
+        "--split-mode",
+        "layer",
+        "-ngl",
+        "999",
+        "-c",
+        str(ctx),
+        "-b",
+        "128",
+        "-ub",
+        "64",
+        "-np",
+        "1",
+        "--host",
+        LLAMA_SERVER_HOST,
+        "--port",
+        str(LLAMA_SERVER_PORT),
+        "--jinja",
+    ]
+    device_csv = offload_device_csv(rpc, ordered or None)
+    if device_csv:
+        args.extend(["--device", device_csv])
+    if tensor_split:
+        args.extend(["--tensor-split", tensor_split])
+    args.extend(llama_debug_verbose_args())
+    return args
+
+
+def parse_actual_allocation(lines: Iterable[str]) -> dict | None:
+    """Best-effort parse of runtime layer / tensor-split allocation from logs."""
+    tensor_split: str | None = None
+    by_device: dict[str, dict[str, Any]] = {}
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        split_match = TENSOR_SPLIT_LOG_RE.search(line)
+        if split_match:
+            parts = [p.strip() for p in split_match.group(1).split(",") if p.strip()]
+            if parts:
+                tensor_split = ",".join(parts)
+        for match in DEVICE_LAYERS_RE.finditer(line):
+            device_id = match.group(1)
+            layers = int(match.group(2))
+            entry = by_device.setdefault(device_id, {"id": device_id, "layers": 0})
+            entry["layers"] = layers
+        range_match = LAYER_RANGE_RE.search(line)
+        if range_match:
+            start = int(range_match.group(1))
+            end = int(range_match.group(2))
+            device_id = range_match.group(3)
+            # Treat logged ranges as inclusive endpoints.
+            layers = max(0, end - start + 1)
+            entry = by_device.setdefault(device_id, {"id": device_id})
+            entry["layers"] = layers
+            entry["layer_range"] = [start, end + 1]
+    if not tensor_split and not by_device:
+        return None
+    devices = list(by_device.values())
+    if tensor_split and not devices:
+        # Relative weights only — synthesize device stubs from split parts.
+        parts = [p.strip() for p in tensor_split.split(",") if p.strip()]
+        devices = [{"id": f"RPC{i}", "split": _coerce_split_part(p)} for i, p in enumerate(parts)]
+    elif tensor_split and devices:
+        parts = [p.strip() for p in tensor_split.split(",") if p.strip()]
+        for i, device in enumerate(devices):
+            if i < len(parts) and "split" not in device:
+                device["split"] = _coerce_split_part(parts[i])
+    return {
+        "tensor_split": tensor_split,
+        "devices": devices,
+        "source": "log",
+    }
+
+
+def _coerce_split_part(value: str) -> float | int:
+    try:
+        number = float(value)
+    except ValueError:
+        return value  # type: ignore[return-value]
+    if number.is_integer():
+        return int(number)
+    return number
+
+
+def placement_match(predicted: dict | None, actual: dict | None) -> bool | None:
+    """Compare predicted vs actual tensor_split / layer counts. None if incomparable."""
+    if not predicted or not actual:
+        return None
+    pred_split = (predicted.get("tensor_split") or "").replace(" ", "")
+    actual_split = (actual.get("tensor_split") or "").replace(" ", "")
+    if pred_split and actual_split:
+        return _splits_equivalent(pred_split, actual_split)
+    pred_devices = predicted.get("predicted_devices") or predicted.get("devices") or []
+    actual_devices = actual.get("devices") or []
+    if not pred_devices or not actual_devices:
+        return None
+    pred_layers = [_device_layer_count(d) for d in pred_devices]
+    actual_layers = [_device_layer_count(d) for d in actual_devices]
+    if None in pred_layers or None in actual_layers:
+        return None
+    if len(pred_layers) != len(actual_layers):
+        return False
+    return pred_layers == actual_layers
+
+
+def _device_layer_count(device: dict) -> int | None:
+    if device.get("layers") is not None:
+        return int(device["layers"])
+    if device.get("split") is not None:
+        try:
+            return int(float(device["split"]))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _splits_equivalent(left: str, right: str) -> bool:
+    """True when relative tensor-split weights match (scale-invariant)."""
+    try:
+        a = [float(x) for x in left.split(",") if x]
+        b = [float(x) for x in right.split(",") if x]
+    except ValueError:
+        return left == right
+    if len(a) != len(b) or not a:
+        return False
+    sa, sb = sum(a), sum(b)
+    if sa <= 0 or sb <= 0:
+        return a == b
+    return all(abs(x / sa - y / sb) < 1e-3 for x, y in zip(a, b))
+
+
+def refresh_actual_allocation() -> dict | None:
+    """Re-parse allocation logs into _actual_allocation (call under or outside lock)."""
+    global _actual_allocation
+    with _lock:
+        lines = list(_allocation_lines) + list(_log_lines)
+    parsed = parse_actual_allocation(lines)
+    with _lock:
+        _actual_allocation = parsed
+    return parsed
+
+
+def _finalize_diag_session(
+    exit_code: int | None,
+    *,
+    reason: str = "exit",
+    rpc_devices: list[dict] | None = None,
+) -> None:
+    global _diag_session
+    session = _diag_session
+    if session is None:
+        return
+    devices = rpc_devices
+    if devices is None and _refresh_rpc_cb is not None:
+        try:
+            devices = _refresh_rpc_cb(force=True)
+        except Exception:  # noqa: BLE001
+            devices = None
+    try:
+        session.finalize(exit_code, log_tail(200), rpc_devices=devices, reason=reason)
+    except OSError:
+        pass
+    _diag_session = None
+
+
+def _append_log(line: str) -> None:
+    global _ready, _actual_allocation
+    stripped = line.rstrip()
+    if not stripped:
+        return
+    diag = _diag_session
+    if diag is not None:
+        try:
+            diag.append_log_line(stripped)
+        except OSError:
+            pass
+    with _lock:
+        _log_lines.append(stripped)
+        if len(_log_lines) > 200:
+            _log_lines[:] = _log_lines[-200:]
+        if ALLOCATION_RE.search(stripped):
+            _allocation_lines.append(stripped)
+            if len(_allocation_lines) > 80:
+                _allocation_lines[:] = _allocation_lines[-80:]
+            # Incremental best-effort refresh when allocation-ish lines appear.
+            parsed = parse_actual_allocation(_allocation_lines)
+            if parsed:
+                _actual_allocation = parsed
+        if READINESS_RE.search(stripped):
+            _ready = True
+
+
+def _log_reader(stream) -> None:
+    try:
+        for raw in iter(stream.readline, ""):
+            _append_log(raw)
+    except OSError:
+        return
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
+def _poll_health(timeout: float) -> bool:
+    global _ready
+    deadline = time.monotonic() + timeout
+    url = f"{llama_base_url()}/health"
+    while time.monotonic() < deadline:
+        with _lock:
+            if _ready:
+                return True
+        try:
+            with urllib.request.urlopen(url, timeout=2) as resp:
+                if resp.status == 200:
+                    with _lock:
+                        _ready = True
+                    return True
+        except (urllib.error.URLError, TimeoutError, OSError):
+            pass
+        with _lock:
+            proc = _proc
+            if proc is None or proc.poll() is not None:
+                return False
+        time.sleep(0.4)
+    return False
+
+
+def server_healthy() -> bool:
+    try:
+        with urllib.request.urlopen(f"{llama_base_url()}/health", timeout=2) as resp:
+            return resp.status == 200
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return False
+
+
+def reset_deployment_for_tests() -> None:
+    global _inference_active, _last_exit_noted, _joint_list_devices_cb
+    with _deployment_lock:
+        _deployment.clear()
+        _deployment.update(
+            {
+                "state": "HEALTHY",
+                "last_error": None,
+                "restart_attempts": 0,
+                "max_restart_attempts": MAX_RESTART_ATTEMPTS,
+                "circuit_open": False,
+                "next_restart_at": 0.0,
+                "last_failure_at": 0.0,
+                "backoff_sec": 0.0,
+            }
+        )
+    _inference_active = 0
+    _last_exit_noted = None
+    _joint_list_devices_cb = None
+
+
+def _reset_deployment_healthy() -> None:
+    with _deployment_lock:
+        _deployment["state"] = "HEALTHY"
+        _deployment["last_error"] = None
+        _deployment["restart_attempts"] = 0
+        _deployment["circuit_open"] = False
+        _deployment["next_restart_at"] = 0.0
+        _deployment["backoff_sec"] = 0.0
+
+
+def inference_active_count() -> int:
+    return _inference_active
+
+
+def _inference_enter() -> None:
+    global _inference_active
+    with _lock:
+        _inference_active += 1
+
+
+def _inference_exit() -> None:
+    global _inference_active
+    with _lock:
+        _inference_active = max(0, _inference_active - 1)
+
+
+class inference_session:
+    """Mark cluster inference active for watchdog COMPUTING state."""
+
+    def __enter__(self) -> inference_session:
+        _inference_enter()
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        _inference_exit()
+
+
+def _sync_deployment_process_state() -> None:
+    global _last_exit_noted
+    with _lock:
+        proc = _proc
+        loaded = dict(_loaded) if _loaded else None
+        was_ready = _ready
+    if proc is None:
+        return
+    code = proc.poll()
+    if code is None:
+        return
+    if _last_exit_noted == proc.pid:
+        return
+    _last_exit_noted = proc.pid
+    note_llama_process_exit(exit_code=code, was_ready=was_ready, loaded=loaded)
+
+
+def _schedule_restart_backoff_locked() -> None:
+    """Caller must hold _deployment_lock."""
+    attempt = int(_deployment.get("restart_attempts") or 0)
+    backoff = min(120.0, RESTART_BACKOFF_BASE * (2 ** max(0, attempt - 1)))
+    _deployment["backoff_sec"] = backoff
+    _deployment["next_restart_at"] = time.time() + backoff
+
+
+def note_inference_failure(reason: str) -> None:
+    """Record chat/load failure; never triggers Ollama fallback."""
+    healthy = server_healthy()
+    with _deployment_lock:
+        _deployment["last_error"] = reason
+        _deployment["last_failure_at"] = time.time()
+        if healthy:
+            _deployment["state"] = "DEGRADED"
+        else:
+            _deployment["restart_attempts"] = int(_deployment.get("restart_attempts") or 0) + 1
+            if _deployment["restart_attempts"] >= MAX_RESTART_ATTEMPTS:
+                _deployment["state"] = "FAILED"
+                _deployment["circuit_open"] = True
+            else:
+                _deployment["state"] = "DEGRADED"
+        _schedule_restart_backoff_locked()
+
+
+def quarantined_worker_endpoint() -> str | None:
+    """Return a quarantined worker from the currently loaded launch snapshot."""
+    try:
+        import worker_states
+    except ImportError:
+        return None
+    with _lock:
+        membership = dict(_launch_membership) if _launch_membership else {}
+    endpoints = list(membership.get("endpoints") or [])
+    for row in worker_states.snapshot():
+        endpoint = str(row.get("endpoint") or "")
+        if row.get("state") == worker_states.QUARANTINED and (
+            not endpoints or endpoint in endpoints
+        ):
+            return endpoint
+    return None
+
+
+def build_recovery_deps(
+    last_known_good: LastKnownGoodSnapshot | None = None,
+):
+    """Bind the recovery state machine to the active llama.cpp deployment."""
+    import recovery
+
+    if last_known_good is not None:
+        loaded = deepcopy(last_known_good.loaded)
+        membership = deepcopy(last_known_good.profile)
+        devices = [dict(row) for row in membership.get("devices") or []]
+        placement_snapshot = deepcopy(last_known_good.placement)
+    else:
+        with _lock:
+            loaded = dict(_loaded) if _loaded else {}
+            membership = dict(_launch_membership) if _launch_membership else {}
+            devices = [dict(row) for row in membership.get("devices") or []]
+            placement_snapshot = dict(_placement) if _placement else {}
+    with _lock:
+        refresh_rpc = _refresh_rpc_cb
+        joint_probe = _joint_list_devices_cb
+    model_path = str(loaded.get("path") or "")
+    model_id = str(loaded.get("id") or "")
+    ctx = int(loaded.get("ctx") or 2048)
+    schedule_mode = str(loaded.get("schedule_mode") or SCHEDULE_MODE)
+
+    def fresh_devices(endpoints: list[str]) -> list[dict]:
+        current = devices
+        if refresh_rpc is not None:
+            try:
+                try:
+                    refreshed = refresh_rpc(force=True)
+                except TypeError:
+                    refreshed = refresh_rpc()
+                if isinstance(refreshed, list) and refreshed:
+                    current = [dict(row) for row in refreshed if isinstance(row, dict)]
+            except Exception:
+                pass
+        allowed = {normalize_endpoint(ep) for ep in endpoints}
+        return [
+            row
+            for row in current
+            if normalize_endpoint(str(row.get("endpoint") or "")) in allowed
+            and row.get("worker") != "down"
+            and row.get("online") is not False
+        ]
+
+    def calculate(endpoints: list[str], rows: list[dict] | None = None) -> dict[str, Any]:
+        current = fresh_devices(endpoints) if rows is None else rows
+        if not current:
+            return {"ok": False, "error": "no online devices remain in the validated core"}
+        try:
+            weight = model_file_mib(Path(model_path))
+        except OSError:
+            weight = float(placement_snapshot.get("weight_mib") or 0.0)
+        meta = _meta_for_path(Path(model_path)) if model_path else {}
+        result = estimate_placement(
+            current,
+            weight,
+            ctx,
+            meta.get("approx_params"),
+            set(),
+            mode=schedule_mode,
+            online_endpoints={
+                normalize_endpoint(str(row.get("endpoint") or ""))
+                for row in current
+                if row.get("endpoint")
+            },
+            model_path=model_path or None,
+            min_devices=1,
+        )
+        return result
+
+    def capture_diagnostics(**kwargs: Any) -> dict[str, Any]:
+        with _lock:
+            proc = _proc
+            pid = proc.pid if proc is not None else None
+        return {
+            "ok": True,
+            "failed_endpoint": kwargs.get("failed_endpoint"),
+            "loss_phase": kwargs.get("loss_phase"),
+            "model_path": model_path or None,
+            "coordinator_pid": pid,
+            "log_tail": log_tail(50),
+        }
+
+    def check_capacity(*, endpoints: list[str], **_kwargs: Any) -> dict[str, Any]:
+        return calculate(endpoints)
+
+    def recalculate_placement(*, endpoints: list[str], **_kwargs: Any) -> dict[str, Any]:
+        return calculate(endpoints)
+
+    def reload_coordinator(
+        *,
+        endpoints: list[str],
+        placement: dict[str, Any],
+        ctx: int,
+        **_kwargs: Any,
+    ) -> dict[str, Any]:
+        if not model_path or refresh_rpc is None or joint_probe is None:
+            return {
+                "ok": False,
+                "error": "active model or joint RPC probe is unavailable for recovery",
+            }
+        try:
+            unload()
+            name, _original_endpoints = _profile_name_and_endpoints(membership)
+            reduced_profile = {
+                "name": name,
+                "endpoints": list(endpoints),
+            }
+            load_model(
+                model_path,
+                ctx,
+                rpc_targets=lambda: ",".join(endpoints),
+                refresh_rpc=refresh_rpc,
+                phone_hosts=set(),
+                wait_timeout=600,
+                schedule_mode=schedule_mode,
+                max_retries=0,
+                joint_list_devices=joint_probe,
+                profile=reduced_profile,
+            )
+            return {"ok": True, "message": "validated core reload completed"}
+        except Exception as exc:  # noqa: BLE001 — recovery reports actionable stop
+            return {"ok": False, "error": str(exc)}
+
+    def run_canary(**_kwargs: Any) -> dict[str, Any]:
+        request = urllib.request.Request(
+            f"{llama_base_url()}/completion",
+            data=json.dumps(
+                {"prompt": "Reply with one word.", "n_predict": 1, "temperature": 0}
+            ).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                payload = json.loads(response.read().decode(errors="replace"))
+            text = str(payload.get("content") or "").strip()
+            return {
+                "ok": response.status == 200 and bool(text),
+                "detail": "canary completion received" if text else "empty canary completion",
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "detail": str(exc)}
+
+    def verify_placement(candidate: dict[str, Any]) -> bool:
+        refresh_actual_allocation()
+        with _lock:
+            actual = dict(_actual_allocation) if _actual_allocation else None
+        return placement_match(candidate, actual) is True
+
+    return recovery.RecoveryDeps(
+        capture_diagnostics=capture_diagnostics,
+        check_capacity=check_capacity,
+        recalculate_placement=recalculate_placement,
+        reload_coordinator=reload_coordinator,
+        run_canary=run_canary,
+        health_check=server_healthy,
+        verify_placement=verify_placement,
+    )
+
+
+def recover_worker_loss(
+    *,
+    failed_endpoint: str,
+    loss_phase: str,
+    deps: Any = None,
+    failed_name: str | None = None,
+    generation_active: bool = False,
+    session_id: str | None = None,
+    conversation_messages: list[dict[str, Any]] | None = None,
+    partial_assistant_text: str | None = None,
+    last_known_good: LastKnownGoodSnapshot | None = None,
+) -> dict[str, Any]:
+    """Run bounded worker recovery and synchronize coordinator health state."""
+    import recovery
+
+    if last_known_good is not None:
+        loaded = deepcopy(last_known_good.loaded)
+        membership = deepcopy(last_known_good.profile)
+        devices = [dict(row) for row in membership.get("devices") or []]
+        active_endpoints = list(membership.get("endpoints") or [])
+        profile_name, profile_endpoints = _profile_name_and_endpoints(membership)
+        if LaunchProfile is not None:
+            core_profile = LaunchProfile(
+                name=profile_name,
+                endpoints=tuple(profile_endpoints),
+                members=tuple(membership.get("members") or ()),
+            )
+        else:
+            core_profile = profile_endpoints
+        deps = deps or build_recovery_deps(last_known_good)
+    else:
+        with _lock:
+            loaded = dict(_loaded) if _loaded else {}
+            membership = dict(_launch_membership) if _launch_membership else {}
+            devices = [dict(row) for row in membership.get("devices") or []]
+            active_endpoints = list(
+                membership.get("endpoints") or loaded.get("endpoints") or []
+            )
+        core_profile = get_core_profile() if get_core_profile is not None else None
+        deps = deps or build_recovery_deps()
+    result = recovery.handle_worker_loss(
+        failed_endpoint=failed_endpoint,
+        loss_phase=loss_phase,
+        deps=deps,
+        failed_name=failed_name,
+        model_id=(
+            last_known_good.model_id
+            if last_known_good is not None
+            else str(loaded.get("id") or "") or None
+        ),
+        model_path=(
+            last_known_good.path
+            if last_known_good is not None
+            else str(loaded.get("path") or "") or None
+        ),
+        ctx=(
+            last_known_good.ctx
+            if last_known_good is not None
+            else int(loaded.get("ctx") or 2048)
+        ),
+        core_profile=core_profile,
+        active_endpoints=active_endpoints,
+        devices=devices,
+        generation_active=generation_active,
+        session_id=session_id,
+        conversation_messages=conversation_messages,
+        partial_assistant_text=partial_assistant_text,
+    )
+    if result.get("accepting_requests"):
+        _reset_deployment_healthy()
+    else:
+        with _deployment_lock:
+            _deployment["state"] = "FAILED"
+            _deployment["circuit_open"] = True
+            _deployment["last_error"] = result.get("reason")
+            _deployment["last_failure_at"] = time.time()
+    return result
+
+
+def note_llama_process_exit(
+    *,
+    exit_code: int | None,
+    was_ready: bool,
+    loaded: dict | None,
+) -> None:
+    detail = f"llama-server exited ({exit_code})"
+    if was_ready and loaded:
+        detail = f"llama-server died during deployment ({exit_code})"
+    with _deployment_lock:
+        _deployment["last_error"] = detail
+        _deployment["last_failure_at"] = time.time()
+        _deployment["restart_attempts"] = int(_deployment.get("restart_attempts") or 0) + 1
+        if _deployment["restart_attempts"] >= MAX_RESTART_ATTEMPTS:
+            _deployment["state"] = "FAILED"
+            _deployment["circuit_open"] = True
+        else:
+            _deployment["state"] = "DEGRADED"
+        _schedule_restart_backoff_locked()
+
+
+def restart_plan() -> dict[str, Any]:
+    """Bounded restart helper stub — describes the next step without auto-loading large models."""
+    with _lock:
+        loaded = dict(_loaded) if _loaded else None
+        rpc_fn = _rpc_used
+    with _deployment_lock:
+        dep = dict(_deployment)
+    if dep.get("circuit_open"):
+        return {"action": "none", "reason": "circuit_open", **dep}
+    now = time.time()
+    next_at = float(dep.get("next_restart_at") or 0.0)
+    if next_at > now:
+        return {
+            "action": "wait",
+            "reason": "backoff",
+            "retry_in_sec": round(next_at - now, 1),
+            **dep,
+        }
+    if not loaded:
+        return {"action": "none", "reason": "nothing_loaded", **dep}
+    path = str(loaded.get("path") or "")
+    auto_ok = False
+    if path:
+        try:
+            auto_ok = Path(path).stat().st_size <= AUTO_RELOAD_MAX_BYTES
+        except OSError:
+            auto_ok = False
+    return {
+        "action": "reload_stub" if auto_ok else "manual_reload_required",
+        "reason": "safe_tiny_model" if auto_ok else "large_model_needs_operator",
+        "model_path": path or None,
+        "rpc": rpc_fn,
+        "auto_reload_enabled": auto_ok,
+        **dep,
+    }
+
+
+def deployment_status() -> dict[str, Any]:
+    _sync_deployment_process_state()
+    with _deployment_lock:
+        return dict(_deployment)
+
+
+def _orphan_props() -> dict | None:
+    """Read /props from a llama-server we did not spawn (e.g. test script)."""
+    try:
+        with urllib.request.urlopen(f"{llama_base_url()}/props", timeout=3) as resp:
+            raw = resp.read().decode(errors="replace")
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else None
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
+        return None
+
+
+def _model_label(meta: dict | None, path_hint: str = "") -> str:
+    if not meta:
+        return path_hint
+    return str(meta.get("name") or meta.get("id") or meta.get("filename") or path_hint or "")
+
+
+def _cleanup_incomplete_process() -> None:
+    """Terminate a failed/partial llama-server without wiping placement diagnostics."""
+    global _proc, _log_thread, _ready
+    with _lock:
+        proc = _proc
+        _proc = None
+        ready_was = _ready
+        _ready = False
+    if proc is None:
+        return
+    exit_code: int | None = None
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                exit_code = proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                exit_code = proc.wait(timeout=5)
+        else:
+            exit_code = proc.poll()
+    except OSError:
+        pass
+    _finalize_diag_session(exit_code, reason="cleanup")
+    if _log_thread and _log_thread.is_alive():
+        _log_thread.join(timeout=2)
+    with _lock:
+        _log_thread = None
+        if not ready_was:
+            # Keep logs from the failed attempt for the next status payload.
+            pass
+
+
+def unload() -> str:
+    global _proc, _log_thread, _ready, _error, _loaded, _placement
+    global _tensor_split, _rpc_used, _actual_allocation, _schedule_mode, _launch_membership
+    with _lock:
+        proc = _proc
+        _proc = None
+    if proc is None:
+        with _lock:
+            _ready = False
+            _loaded = None
+            _placement = None
+            _actual_allocation = None
+            _tensor_split = None
+            _rpc_used = None
+            _schedule_mode = None
+            _launch_membership = None
+            _error = None
+        return "llama-server is not running."
+    exit_code: int | None = None
+    try:
+        proc.terminate()
+        exit_code = proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        exit_code = proc.wait(timeout=5)
+    except OSError:
+        pass
+    _finalize_diag_session(exit_code, reason="unload")
+    if _log_thread and _log_thread.is_alive():
+        _log_thread.join(timeout=2)
+    with _lock:
+        _log_thread = None
+        _ready = False
+        _loaded = None
+        _placement = None
+        _actual_allocation = None
+        _tensor_split = None
+        _rpc_used = None
+        _schedule_mode = None
+        _launch_membership = None
+        _error = None
+        _log_lines.clear()
+        _allocation_lines.clear()
+    return "llama-server stopped."
+
+
+def _start_server_process(
+    path: Path,
+    rpc: str,
+    ctx: int,
+    tensor_split: str | None,
+    placement: dict,
+    meta: dict,
+    schedule_mode: str,
+    devices: list[dict] | None = None,
+    membership: dict | None = None,
+) -> None:
+    global _proc, _log_thread, _ready, _error, _loaded, _placement
+    global _tensor_split, _rpc_used, _actual_allocation, _schedule_mode
+    global _launch_membership, _diag_session
+    if _diag_session is not None:
+        _finalize_diag_session(None, reason="superseded")
+    snapshot = list(devices or (membership or {}).get("devices") or [])
+    cmd = build_server_command(
+        path,
+        rpc,
+        ctx,
+        tensor_split,
+        devices=snapshot,
+        # IDs come from one joint --list-devices probe across the full RPC
+        # endpoint list. Preserve those global IDs: renumbering a selected
+        # remote RPC2/RPC3 pair to RPC0/RPC1 would target the first endpoint.
+        renumber_devices=False,
+        preserve_rpc=True,
+    )
+    if _begin_diag_session is not None:
+        hint = str(meta.get("id") or meta.get("filename") or path.stem)
+        _diag_session = _begin_diag_session(
+            MODELS_DIR,
+            hint,
+            cmd,
+            placement,
+            snapshot,
+            meta=meta,
+        )
+    else:
+        _diag_session = None
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    reader = proc.stdout
+    assert reader is not None
+    thread = threading.Thread(target=_log_reader, args=(reader,), daemon=True)
+    fingerprint = reuse_fingerprint(
+        path=path,
+        ctx=ctx,
+        schedule_mode=schedule_mode,
+        membership=membership or {
+            "profile": CORE_PROFILE_NAME,
+            "endpoints": [str(d.get("endpoint") or "") for d in snapshot],
+            "device_ids": [str(d.get("id") or "") for d in snapshot],
+        },
+        tensor_split=tensor_split,
+        actual=None,
+    )
+    with _lock:
+        _proc = proc
+        _log_thread = thread
+        _ready = False
+        _error = None
+        _loaded = {
+            "id": meta.get("id"),
+            "name": meta.get("name"),
+            "filename": meta.get("filename") or path.name,
+            "quant": meta.get("quant"),
+            "batch": 128,
+            "ubatch": 64,
+            "n_parallel": 1,
+            **fingerprint,
+        }
+        _placement = placement
+        _actual_allocation = None
+        _tensor_split = tensor_split
+        _rpc_used = rpc
+        _schedule_mode = schedule_mode
+        _launch_membership = dict(membership) if membership else None
+        _log_lines.clear()
+        _allocation_lines.clear()
+    thread.start()
+    if _diag_session is not None:
+        _diag_session.start_memory_watch(proc.pid)
+        try:
+            from server_diagnostics import watch_process_exit
+
+            def _rpc_snapshot() -> list[dict] | None:
+                if _refresh_rpc_cb is None:
+                    return None
+                return _refresh_rpc_cb(force=True)
+
+            watch_process_exit(proc, _diag_session, log_tail, _rpc_snapshot, reason="process_exit")
+        except ImportError:
+            pass
+
+
+def _qualify_loaded_workers(membership: dict | None) -> None:
+    """Promote the jointly probed launch endpoints after a healthy load.
+
+    A per-peer probe is diagnostic only, but a successful coordinator load is
+    the explicit joint/serving gate. Keep this transition centralized so the
+    watchdog and smoke harness see the same membership decision.
+    """
+    if not membership:
+        return
+    try:
+        import worker_states
+    except ImportError:
+        return
+    endpoints: list[str] = []
+    for raw in membership.get("endpoints") or []:
+        endpoint = str(raw or "").strip()
+        if endpoint and endpoint not in endpoints:
+            endpoints.append(endpoint)
+    for endpoint in endpoints:
+        try:
+            row = worker_states.get_worker(endpoint)
+            name = str((row or {}).get("name") or endpoint)
+            if worker_states.is_quarantined(endpoint):
+                worker_states.requalify(endpoint, name=name, detail="joint load requalification")
+            worker_states.note_individually_verified(
+                endpoint, name=name, detail="joint load probe verified"
+            )
+            worker_states.note_jointly_verified(
+                endpoint, name=name, detail="joint coordinator load verified"
+            )
+            worker_states.mark_inference_qualified(
+                endpoint, name=name, detail="healthy coordinator load"
+            )
+            worker_states.mark_active_worker(
+                endpoint, name=name, detail="serving in active RPC set"
+            )
+        except (ValueError, RuntimeError):
+            # Keep load successful even if a diagnostic membership store is
+            # unavailable; health and inference remain authoritative.
+            continue
+
+
+def prepare_launch_plan(
+    path: Path,
+    meta: dict,
+    ctx: int,
+    mode: str,
+    *,
+    rpc_targets: Callable[[], str],
+    refresh_rpc: Callable[..., list[dict]],
+    phone_hosts: set[str] | None,
+    joint_list_devices: Callable[[str], list[dict]] | None = None,
+    profile: LaunchProfileAnnotation | dict | None = None,
+) -> dict[str, Any]:
+    """Validate core membership + placement without touching a running server.
+
+    Uses a joint probe on the frozen endpoint list for inference membership.
+    ``refresh_rpc`` / per-peer listings remain diagnostic only.
+    """
+    del rpc_targets  # core profile owns the launch endpoint list
+    profile_obj: LaunchProfileAnnotation | dict | None = profile
+    if profile_obj is None and get_core_profile is not None:
+        profile_obj = get_core_profile()
+    profile_name, endpoints = _profile_name_and_endpoints(profile_obj)
+
+    rpc = ",".join(endpoints)
+    if not rpc:
+        raise RuntimeError("Core profile has no launch endpoints configured.")
+
+    # Diagnostic refresh is allowed for side caches; it never certifies membership.
+    try:
+        refresh_rpc(force=True)
+    except TypeError:
+        refresh_rpc()
+    except Exception:  # noqa: BLE001 — diagnostic only
+        pass
+
+    if joint_list_devices is None:
+        raise RuntimeError(
+            "Joint --list-devices callback is required for inference membership. "
+            "Pass joint_list_devices for the frozen core endpoint list; "
+            "per-peer list-devices is diagnostic only."
+        )
+    try:
+        joint_devices = list(joint_list_devices(rpc) or [])
+    except Exception as exc:  # noqa: BLE001 — surface as membership failure
+        raise RuntimeError(f"Joint --list-devices probe failed: {exc}") from exc
+    if not joint_devices:
+        raise RuntimeError(
+            "Joint --list-devices probe failed for the core endpoint list. "
+            "Per-peer list-devices results are diagnostic only."
+        )
+
+    membership = freeze_launch_membership(
+        joint_devices,
+        profile=profile_obj,
+        joint_ok=True,
+        require_all=True,
+    )
+    devices = list(membership["devices"])
+    online_eps = {
+        str(d["endpoint"])
+        for d in devices
+        if d.get("endpoint") and _device_is_online(d, None)
+    }
+    placement = estimate_placement(
+        devices,
+        model_file_mib(path),
+        ctx,
+        meta.get("approx_params"),
+        phone_hosts,
+        mode=mode,
+        online_endpoints=online_eps or None,
+        model_path=path,
+    )
+    if not placement.get("ok"):
+        raise RuntimeError(placement.get("error") or "Model does not fit the cluster.")
+
+    # Align predicted device order with frozen membership when possible.
+    predicted = placement.get("predicted_devices") or placement.get("devices") or []
+    if predicted and order_devices_by_endpoints is not None:
+        ordered_pred = order_devices_by_endpoints(predicted, membership["endpoints"])
+        if ordered_pred:
+            placement = dict(placement)
+            placement["predicted_devices"] = ordered_pred
+
+    tensor_split = placement.get("tensor_split") or None
+    candidate = reuse_fingerprint(
+        path=path,
+        ctx=ctx,
+        schedule_mode=mode,
+        membership=membership,
+        tensor_split=tensor_split,
+        actual=None,
+    )
+    return {
+        "profile": profile_name,
+        "membership": membership,
+        "placement": placement,
+        "tensor_split": tensor_split,
+        "rpc": membership["rpc"],
+        "devices": devices,
+        "candidate": candidate,
+        "meta": meta,
+        "path": path,
+        "mode": mode,
+        "ctx": ctx,
+    }
+
+
+def _identified_load_failure(
+    observation: LoadFailureObservation | None,
+    last_known_good: LastKnownGoodSnapshot,
+) -> str | None:
+    if not isinstance(observation, LoadFailureObservation):
+        return None
+    profile_name, profile_endpoints = _profile_name_and_endpoints(
+        last_known_good.profile
+    )
+    expected = tuple(normalize_endpoint(endpoint) for endpoint in profile_endpoints)
+    observed_endpoints = tuple(
+        normalize_endpoint(endpoint) for endpoint in observation.core_endpoints
+    )
+    observed_statuses = tuple(
+        (normalize_endpoint(endpoint), status)
+        for endpoint, status in observation.endpoint_reachability
+    )
+    if (
+        observation.source != LOAD_FAILURE_OBSERVATION_SOURCE
+        or profile_name != CORE_PROFILE_NAME
+        or str(last_known_good.profile.get("profile") or "") != CORE_PROFILE_NAME
+        or not expected
+        or len(expected) != len(set(expected))
+        or observed_endpoints != expected
+        or tuple(endpoint for endpoint, _ in observed_statuses) != expected
+    ):
+        return None
+    failed = [
+        endpoint
+        for endpoint, reachable in observed_statuses
+        if reachable is False
+    ]
+    if len(failed) != 1 or any(
+        reachable is not True
+        for endpoint, reachable in observed_statuses
+        if endpoint != failed[0]
+    ):
+        return None
+    return failed[0]
+
+
+def _attempt_load_time_recovery(
+    *,
+    load_error: str,
+    observer: Callable[[list[str]], LoadFailureObservation | None] | None,
+    last_known_good: LastKnownGoodSnapshot | None,
+) -> LoadRecoveryError | None:
+    if observer is None or last_known_good is None:
+        return None
+    _, endpoints = _profile_name_and_endpoints(last_known_good.profile)
+    try:
+        observation = observer(list(endpoints))
+    except Exception:
+        return None
+    failed_endpoint = _identified_load_failure(observation, last_known_good)
+    if failed_endpoint is None:
+        return None
+    try:
+        import recovery
+
+        result = recover_worker_loss(
+            failed_endpoint=failed_endpoint,
+            loss_phase=recovery.LOSS_LOAD_TIME,
+            last_known_good=last_known_good,
+        )
+    except Exception as exc:  # noqa: BLE001 - preserve candidate load failure
+        error = f"recovery invocation failed: {exc}"
+        with _deployment_lock:
+            _deployment["state"] = "FAILED"
+            _deployment["circuit_open"] = True
+            _deployment["last_error"] = error
+            _deployment["last_failure_at"] = time.time()
+        result = {
+            "ok": False,
+            "accepting_requests": False,
+            "reason": error,
+        }
+    return LoadRecoveryError(load_error, result)
+
+
+def load_model(
+    spec: str,
+    ctx: int,
+    *,
+    rpc_targets: Callable[[], str],
+    refresh_rpc: Callable[..., list[dict]],
+    phone_hosts: set[str] | None,
+    wait_timeout: float = 600,
+    schedule_mode: str | None = None,
+    max_retries: int | None = None,
+    joint_list_devices: Callable[[str], list[dict]] | None = None,
+    profile: LaunchProfileAnnotation | dict | None = None,
+    load_failure_observer: (
+        Callable[[list[str]], LoadFailureObservation | None] | None
+    ) = None,
+) -> str:
+    """Load a GGUF on llama-server with Adaptive Layer Scheduler placement.
+
+    Default launch membership is the named **core** profile (PC + andruserver).
+    Candidate validation (joint probe, ids, placement) runs before unloading a
+    working server. Distributed RPC is mandatory when ≥2 online workers exist.
+    """
+    if ctx < 64 or ctx > 131072:
+        raise ValueError("Context must be between 64 and 131072.")
+    path, meta = resolve_model_path(spec)
+    mode = resolve_schedule_mode(schedule_mode or os.environ.get("SCHEDULE_MODE"))
+    retries = LOAD_RETRIES if max_retries is None else max(0, int(max_retries))
+    last_known_good = _capture_last_known_good()
+    global _refresh_rpc_cb, _joint_list_devices_cb, _error, _actual_allocation
+    _refresh_rpc_cb = refresh_rpc
+    _joint_list_devices_cb = joint_list_devices
+
+    # Validate the candidate before touching a healthy server.
+    try:
+        plan = prepare_launch_plan(
+            path,
+            meta,
+            ctx,
+            mode,
+            rpc_targets=rpc_targets,
+            refresh_rpc=refresh_rpc,
+            phone_hosts=phone_hosts,
+            joint_list_devices=joint_list_devices,
+            profile=profile,
+        )
+    except Exception as exc:
+        # Preserve the working server when the new candidate cannot be validated.
+        recovery_error = _attempt_load_time_recovery(
+            load_error=str(exc),
+            observer=load_failure_observer,
+            last_known_good=last_known_good,
+        )
+        if recovery_error is not None:
+            raise recovery_error from exc
+        raise
+
+    with _lock:
+        running = _proc is not None and _proc.poll() is None
+        loaded_snap = dict(_loaded) if _loaded else None
+        ready = bool(_ready)
+        actual_snap = dict(_actual_allocation) if _actual_allocation else None
+
+    candidate = dict(plan["candidate"])
+    if actual_snap is not None and model_reuse_compatible(
+        {**loaded_snap, "actual_placement": actual_placement_fingerprint(actual_snap)}
+        if loaded_snap
+        else None,
+        {**candidate, "actual_placement": actual_placement_fingerprint(actual_snap)},
+        ready=ready,
+    ):
+        return f"{meta.get('name') or path.name} is already loaded on {llama_base_url()}."
+    if running and model_reuse_compatible(loaded_snap, candidate, ready=ready):
+        return f"{meta.get('name') or path.name} is already loaded on {llama_base_url()}."
+    if running:
+        unload()
+
+    last_error = "load failed"
+    for attempt in range(retries + 1):
+        if attempt > 0:
+            try:
+                plan = prepare_launch_plan(
+                    path,
+                    meta,
+                    ctx,
+                    mode,
+                    rpc_targets=rpc_targets,
+                    refresh_rpc=refresh_rpc,
+                    phone_hosts=phone_hosts,
+                    joint_list_devices=joint_list_devices,
+                    profile=profile,
+                )
+            except Exception as exc:  # noqa: BLE001
+                last_error = str(exc)
+                break
+
+        membership = plan["membership"]
+        placement = plan["placement"]
+        tensor_split = plan["tensor_split"]
+        rpc = plan["rpc"]
+        # Launch only the devices selected by the placement plan. Membership
+        # still records every device returned by the joint probe, while the
+        # tensor split and --device list must have matching cardinality.
+        devices = list(placement.get("predicted_devices") or plan["devices"])
+        try:
+            _start_server_process(
+                path,
+                rpc,
+                ctx,
+                tensor_split,
+                placement,
+                meta,
+                mode,
+                devices,
+                membership=membership,
+            )
+        except (OSError, ValueError) as exc:
+            last_error = str(exc)
+            _cleanup_incomplete_process()
+            continue
+
+        # Give logs a moment; health poll also watches readiness regex.
+        per_attempt_timeout = (
+            wait_timeout if retries == 0 else min(wait_timeout, max(30.0, wait_timeout / (retries + 1)))
+        )
+        if _poll_health(per_attempt_timeout):
+            _reset_deployment_healthy()
+            refresh_actual_allocation()
+            _qualify_loaded_workers(membership)
+            with _lock:
+                if _actual_allocation is None:
+                    # Newer llama.cpp builds may omit per-layer allocation
+                    # lines while still proving a successful model load. The
+                    # accepted launch command is a verified allocation
+                    # snapshot, explicitly labeled for telemetry consumers.
+                    selected = list(placement.get("predicted_devices") or [])
+                    _actual_allocation = {
+                        "tensor_split": tensor_split or "",
+                        "devices": [
+                            {
+                                "id": str(row.get("id") or ""),
+                                "layers": int(row.get("layers") or 0),
+                                "layer_range": row.get("layer_range"),
+                            }
+                            for row in selected
+                        ],
+                        "source": "launch_verified",
+                    }
+                if _loaded is not None:
+                    _loaded["actual_placement"] = actual_placement_fingerprint(_actual_allocation)
+            if _record_run is not None:
+                try:
+                    devices_cfg = placement.get("predicted_devices") or placement.get("devices") or []
+                    _record_run(
+                        str(meta.get("id") or path.name),
+                        devices_cfg,
+                        layer_split=tensor_split,
+                        ctx=ctx,
+                        notes=(
+                            f"schedule_mode={mode};profile={membership.get('profile')};"
+                            f"placement_match={placement_match(placement, _actual_allocation)}"
+                        ),
+                    )
+                except Exception:  # noqa: BLE001 — never fail load on telemetry
+                    pass
+            return (
+                f"{meta.get('name') or path.name} is served at {llama_base_url()} "
+                f"(RPC layer split, mode={mode}, profile={membership.get('profile')})."
+            )
+
+        tail = log_tail(12)
+        with _lock:
+            code = _proc.poll() if _proc else None
+            _error = f"llama-server did not become ready (exit {code})."
+            last_error = _error
+        refresh_actual_allocation()
+        _cleanup_incomplete_process()
+        detail = "\n".join(tail)
+        last_error = last_error + (f"\n{detail}" if detail else "")
+        # Bounded retry with a fresh plan; no Ollama fallback / quant change.
+        if attempt < retries:
+            time.sleep(0.5)
+            continue
+        break
+
+    with _lock:
+        _error = last_error
+    recovery_error = _attempt_load_time_recovery(
+        load_error=last_error,
+        observer=load_failure_observer,
+        last_known_good=last_known_good,
+    )
+    if recovery_error is not None:
+        raise recovery_error
+    raise RuntimeError(last_error)
+
+
+def log_tail(limit: int = 20) -> list[str]:
+    with _lock:
+        return list(_log_lines[-limit:])
+
+
+def status_dict() -> dict:
+    with _lock:
+        proc = _proc
+        alive = proc is not None and proc.poll() is None
+        pid = proc.pid if alive and proc else None
+        placement = dict(_placement) if _placement else None
+        actual = dict(_actual_allocation) if _actual_allocation else None
+        loaded = dict(_loaded) if _loaded else None
+        membership = dict(_launch_membership) if _launch_membership else None
+        ready = bool(_ready and alive)
+        rpc = _rpc_used
+        tensor_split = _tensor_split
+        schedule_mode = _schedule_mode
+        error = _error
+        log_tail = list(_log_lines[-24:])
+        allocation_log = list(_allocation_lines[-24:])
+        download = dict(_download)
+        # Re-parse if we have logs but no actual yet.
+        if actual is None and (_allocation_lines or _log_lines):
+            actual = parse_actual_allocation(list(_allocation_lines) + list(_log_lines))
+        match = placement_match(placement, actual)
+        predicted = None
+        if placement:
+            predicted = {
+                "mode": placement.get("mode") or _schedule_mode,
+                "tensor_split": placement.get("tensor_split"),
+                "devices": placement.get("predicted_devices") or placement.get("devices"),
+                "excluded": placement.get("excluded"),
+                "estimated_time_ms": placement.get("estimated_time_ms"),
+                "n_layers": placement.get("n_layers"),
+            }
+        try:
+            binary = str(_server_binary())
+        except FileNotFoundError:
+            binary = str(LOCAL_LLAMA_SERVER)
+        diag_session = str(_diag_session.path) if _diag_session else None
+        try:
+            diag_root = str(_diagnostics_root(MODELS_DIR)) if _diagnostics_root else str(MODELS_DIR / "diagnostics")
+        except TypeError:
+            diag_root = str(MODELS_DIR / "diagnostics")
+
+    healthy = server_healthy()
+    orphan = False
+    # Adopt an externally started llama-server on the configured port.
+    if not alive and healthy:
+        orphan = True
+        alive = True
+        ready = True
+        props = _orphan_props() or {}
+        path = str(props.get("model_path") or props.get("model_alias") or "")
+        if path:
+            try:
+                loaded = _meta_for_path(Path(path))
+                loaded = {**loaded, "path": path}
+            except OSError:
+                loaded = {"id": Path(path).stem, "name": Path(path).name, "path": path}
+        if pid is None:
+            # Best-effort: Windows listener PID is owned by dashboard elsewhere.
+            pid = None
+
+    model_name = _model_label(loaded, (loaded or {}).get("path", "") if loaded else "")
+    deployment = deployment_status()
+    restart = restart_plan()
+    import recovery
+
+    return {
+        "binary": binary,
+        "host": LLAMA_SERVER_HOST,
+        "port": LLAMA_SERVER_PORT,
+        "url": llama_base_url(),
+        "running": alive,
+        "ready": ready,
+        "healthy": healthy if alive else False,
+        "deployment": deployment,
+        "restart": restart,
+        "recovery": recovery.recovery_status(),
+        "orphan": orphan,
+        "pid": pid,
+        # UI expects a string id/name for chat + status line.
+        "model": model_name or None,
+        "model_info": loaded,
+        "profile": (loaded or {}).get("profile") or (membership or {}).get("profile"),
+        "membership": membership,
+        "rpc": rpc,
+        "tensor_split": tensor_split,
+        "schedule_mode": schedule_mode or (placement or {}).get("mode"),
+        "placement": placement,
+        "predicted": predicted,
+        "actual": actual,
+        "actual_allocation": actual,
+        "placement_match": match,
+        "error": error,
+        "log_tail": log_tail,
+        "allocation_log": allocation_log,
+        "models_dir": str(MODELS_DIR),
+        "download": download,
+        "diagnostics_dir": diag_root,
+        "diagnostics_session": diag_session,
+    }
+
+
+def _download_worker(model_id: str) -> None:
+    row = catalog_by_id().get(model_id)
+    if not row:
+        with _download_lock:
+            _download.update(running=False, ok=False, message="Unknown model id.")
+        return
+    url = (row.get("url") or "").strip()
+    if not url:
+        with _download_lock:
+            _download.update(running=False, ok=False, message="No download URL for that model.")
+        return
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    dest = MODELS_DIR / row["filename"]
+    temp = dest.with_suffix(dest.suffix + ".part")
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "cluster-dashboard/1.0"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            total = int(resp.headers.get("Content-Length") or 0)
+            read = 0
+            with temp.open("wb") as handle:
+                while True:
+                    chunk = resp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+                    read += len(chunk)
+                    with _download_lock:
+                        _download["bytes"] = read
+            temp.replace(dest)
+        message = f"Saved {row['filename']} ({read} bytes)."
+        if total and total != read:
+            message = f"Saved {row['filename']} ({read} bytes; expected {total})."
+        with _download_lock:
+            _download.update(running=False, ok=True, message=message, bytes=read)
+    except Exception as exc:  # noqa: BLE001
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        with _download_lock:
+            _download.update(running=False, ok=False, message=str(exc))
+
+
+def start_download(model_id: str) -> None:
+    with _download_lock:
+        if _download["running"]:
+            raise RuntimeError("A download is already running.")
+        _download.update(running=True, model=model_id, ok=None, message="Downloading…", bytes=0)
+    threading.Thread(target=_download_worker, args=(model_id,), daemon=True).start()
+
+
+def openai_sse_to_ndjson_lines(chunks: Iterable[bytes]) -> Iterator[bytes]:
+    """Convert OpenAI chat completion SSE into dashboard NDJSON (Ollama-shaped)."""
+    buffer = ""
+    eval_count = 0
+    prompt_tokens = 0
+    completion_tokens = 0
+    for chunk in chunks:
+        buffer += chunk.decode(errors="replace")
+        while "\n" in buffer:
+            line, buffer = buffer.split("\n", 1)
+            line = line.strip()
+            if not line or not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                final = {
+                    "done": True,
+                    "message": {"role": "assistant", "content": ""},
+                    "eval_count": completion_tokens or eval_count,
+                    "prompt_eval_count": prompt_tokens,
+                }
+                yield (json.dumps(final) + "\n").encode()
+                return
+            try:
+                event = json.loads(payload)
+            except json.JSONDecodeError:
+                continue
+            usage = event.get("usage") or {}
+            if usage:
+                prompt_tokens = int(usage.get("prompt_tokens") or prompt_tokens)
+                completion_tokens = int(usage.get("completion_tokens") or completion_tokens)
+            choices = event.get("choices") or []
+            if not choices:
+                continue
+            delta = choices[0].get("delta") or {}
+            text = delta.get("content") or ""
+            if delta.get("reasoning_content"):
+                text += delta["reasoning_content"]
+            if text:
+                eval_count += 1
+                out = {
+                    "done": False,
+                    "message": {"role": "assistant", "content": text},
+                }
+                yield (json.dumps(out) + "\n").encode()
+    final = {
+        "done": True,
+        "message": {"role": "assistant", "content": ""},
+        "eval_count": completion_tokens or eval_count,
+        "prompt_eval_count": prompt_tokens,
+    }
+    yield (json.dumps(final) + "\n").encode()
+
+
+def parse_readiness_line(line: str) -> bool:
+    return bool(READINESS_RE.search(line))
+
+
+def parse_allocation_line(line: str) -> bool:
+    return bool(ALLOCATION_RE.search(line))

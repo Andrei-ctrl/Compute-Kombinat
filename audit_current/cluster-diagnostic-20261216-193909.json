@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-16T19:39:09.507571+00:00",
+  "verdict": "needs_attention",
+  "dashboard": {
+    "url": "http://127.0.0.1:8787",
+    "state_available": true,
+    "error": null
+  },
+  "expected_rpc_endpoints": [
+    "127.0.0.1:50052",
+    "100.119.147.60:50053"
+  ],
+  "coordinator": {
+    "running": true,
+    "ready": true,
+    "healthy": true,
+    "pid": 57872,
+    "pid_status": "present",
+    "orphan": false,
+    "ownership": "dashboard_owned",
+    "active_rpc_endpoints": [
+      "127.0.0.1:50052",
+      "100.119.147.60:50053"
+    ],
+    "rpc_config_match": true
+  },
+  "rpc_endpoints": [
+    {
+      "endpoint": "127.0.0.1:50052",
+      "listener": true,
+      "listener_evidence": "TCP connection succeeded; process identity and RPC handshake not proven",
+      "rpc_device_handshake": {
+        "status": "succeeded",
+        "state": "READY",
+        "membership": "ActiveWorker",
+        "detail": "2 device(s)",
+        "last_ok": "1797449945.7180846",
+        "evidence": "dashboard worker state indicates a successful list-devices handshake"
+      }
+    },
+    {
+      "endpoint": "100.119.147.60:50053",
+      "listener": false,
+      "listener_evidence": "TimeoutError",
+      "rpc_device_handshake": {
+        "status": "succeeded",
+        "state": "READY",
+        "membership": "Quarantined",
+        "detail": "active in verified coordinator placement",
+        "last_ok": "1797449646.2661726",
+        "evidence": "dashboard worker state indicates a successful list-devices handshake"
+      }
+    }
+  ],
+  "placement": {
+    "status": "verified",
+    "placement_match": true,
+    "predicted_device_ids": [
+      "RPC2",
+      "RPC3"
+    ],
+    "actual_devices": [
+      {
+        "id": "RPC2",
+        "layers": 1
+      },
+      {
+        "id": "RPC3",
+        "layers": 47
+      }
+    ],
+    "issues": []
+  },
+  "findings": [
+    "100.119.147.60:50053: expected RPC listener is unreachable."
+  ],
+  "scope_note": "Read-only checks only. TCP reachability is listener evidence, not proof of process identity or an RPC device handshake; handshake status is based on the dashboard's worker probe state. No model or inference request was sent."
+}

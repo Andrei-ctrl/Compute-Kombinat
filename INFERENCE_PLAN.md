@@ -1,0 +1,93 @@
+# Compute Kombinat validation and performance plan
+
+Revised 2026-12-16. This replaces the Ollama-first roadmap. Keep llama.cpp RPC as the default, with Ollama available only by explicit choice. Preserve Qwen2.5-14B-Instruct-Q4_K_M.gguf as the reference and rollback model.
+
+## Evidence and scope
+
+Recomputed from D:/models/diagnostics/stage_a_results.json. Rates are medians of individual requests. Wall rate includes time spent processing the prompt.
+
+| Workload | Successful | Output tokens per request | Decode tok/s | Wall tok/s |
+| --- | ---: | ---: | ---: | ---: |
+| Short | 10/10 | 6–32 | 1.6245 | 1.064 |
+| Long | 3/3 | 128, 192, 256 | 1.510 | 1.379 |
+| Intermittent soak | 11/11 | 4–16 | 1.714 | 0.899 |
+
+Stage A passed light chat. The soak spent 102.591 seconds in requests over approximately 600 seconds. The runner paused 30–60 seconds between calls. No sustained-load, mobile inference, comparative speed or recovery claim follows. Health passed at both ends. The earlier malformed RPC response is evidence of a failure, with the responsible peer and root cause unresolved.
+
+The allocation table in stage_a_baseline.md totals 8,148 MiB of weights, including 1,294 MiB on GPUs. The server holds 5,930 MiB (72.8%) including Vulkan. Its CPU pool alone holds 65.1%. RPC offload includes CPU layers. Weight share cannot establish time spent per device.
+
+## 1. Make the known configuration reproducible
+
+- In server.py and distributed.py introduce a named core profile for PC and andruserver only. Resolve addresses from configuration. Keep discovered phones outside the launch set by default. Preserve the current working server if candidate validation fails.
+- Freeze an ordered endpoint list per launch. Require a successful joint probe with expected device identities on that exact list. Per-peer fallback is diagnostic only. Reject missing or duplicate IDs and guessed four-slot mappings. Build --rpc, --device and --tensor-split from the same ordered snapshot. Verify actual buffers and layers after load. Include endpoint order and placement in reuse checks.
+- Add mock tests for a phone appearing during refresh, a missing required server, individual successes with joint failure, reordered IDs and changing profiles while the same model is loaded. No unapproved endpoint may enter the command.
+- Bring the separate diagnostics/stage_a_runner.py behavior into tools/stage_a_workload.py. Keep original reports immutable. Save unique JSON and Markdown per run with hashes, builds, flags, prompts, effective device order, placement, coordinator PID, logs and failure reasons. Verify identity on --skip-load. Mark skipped phases incomplete.
+- Fail on invalid/empty completions, transport errors, failed health checks, changed PID, shortened soak or missing required runs. Persist partial results on exceptions. Measure first visible text from streaming events with a monotonic clock. Keep prompt_ms separate. Add a deterministic correctness check and flag output truncation separately from throughput tests.
+
+## 2. Establish sustained stability before tuning
+
+Use context 2048, batch 128, microbatch 64, one slot, fixed sampling and the recorded four-device placement. Repeat the original short and long cases, then run 30 minutes of back-to-back long completions without intentional sleeps. Record duty cycle, actual output lengths, decode, prefill, wall time, peak committed memory, VRAM, paging and network traffic. Capture temperatures where available. Avoid intrusive joint probes during generation.
+
+Require all requests valid, no peer loss, restart or RPC error, verified placement and final health. Compare first and last ten minutes on equivalent cases. Investigate over 10% median decode degradation before promotion. Repeat for 60 minutes on the selected production profile. These durations and thresholds are proposed gates.
+
+## 3. Identify the fastest stable 14B configuration
+
+1. Test native PC CPU and CPU + CUDA, then native server CPU and CPU + Vulkan. Record configurations that cannot fit safely. These are isolated benchmark controls only.
+2. Repeat the PC configuration through loopback RPC with matching placement to estimate RPC overhead. Compare both hosts CPU-only, both GPUs plus CPUs, then remove one GPU at a time. Hold coordinator, prompt cache policy and context constant for distributed comparisons.
+3. Vary CPU threads and transfer a few layers at a time from server CPU to PC CPU or available GPU space. Change one factor per trial and verify actual allocation. Run one warmup and five paired repetitions per workload in alternating order. Separate cold loads from warm requests. Use fixed token counts for speed and natural stopping for chat quality.
+4. Store results in benchmark_db.py. Rank successful configurations by median end-to-end latency at matched output length. Report time to first visible text separately. Retain failed repetitions for audit, but exclude them from rankings and adaptive-profile eligibility. RPC adapters must report the ordered active endpoints so persisted network fingerprints can be compared with the dashboard's verified coordinator.
+5. Populate device_profiles.py only with measured device data. Never assign one aggregate decode rate to each device. Invalidate profiles after model, context, runtime, network or hardware changes. Keep manual selection and rollback.
+
+## 4. Qualify recovery before expanding membership
+
+Test the recovery state machine with mocks first. In an isolated test session add S23 alone to the core, verify it holds layers, run a short and long correctness check, then a 30-minute sustained soak. Simulate worker loss during load and generation separately. Record detection and restoration times.
+
+On loss, mark interrupted output incomplete, save diagnostics, quarantine the failed peer and perform at most one clean reload of the validated core profile if it fits. Require health, placement and a canary completion before accepting requests. Otherwise stop with an actionable error. Never replay a user request automatically or switch engines. Require explicit requalification before rejoining. Repeat independently for S10 and iPhone before any combined test.
+
+## 5. Evaluate larger models independently of mobile rollout
+
+After the core passes sustained testing and excludes optional workers reliably, evaluate a specific 30–32B GGUF on the two computers first. Check build support and per-device free memory against actual weights, KV, compute buffers, process overhead and OS reserve. Avoid double-counting shared pools. If insufficient, defer. If sufficient, test load, verified allocation, valid short and long outputs, then 60 minutes sustained with no paging pressure or restarts. Report capacity and interactive speed separately. Restore 14B on failure. A phone-dependent profile requires prior recovery qualification.
+
+## Dashboard and documentation
+
+Show selected versus active profile, engine, actual layer allocation, probe age and worker states (discovered, jointly verified, serving, quarantined). Separate light and sustained results. Show decode and wall rates with sample counts and first visible text latency when measured. Preserve the industrial styling. Update the README's obsolete Ollama-only chat description. Defer other engine integrations until these measurements identify a need.
+
+## Implementation status
+
+### A0 preparation wave
+
+- **A0.1:** Stage A+ reads `/api/state` from the dashboard process and validates coordinator PID, model/config identity, active RPC workers, device order, and exposed placement. Unavailable status is reported as unknown rather than a server crash.
+- **A0.2:** The B1-B10 runner now requires an explicit preparation adapter, checks observed configuration and allocation before warmup, then records one warmup and five measurements per cell. No safe per-cell launch recipes are present in this repository, so live matrix execution remains blocked until an operator supplies the adapter and the required host/binary/model/device/allocation values.
+- **A0.3:** Stage A, A+, and B use streaming first-visible-text timing. A focused test confirms TTFT is captured before the stream completes.
+- **A0.4:** Mobile qualification CLI output is CP1252-safe while its UTF-8 report retains Unicode; the B-matrix refusal message is also ASCII-safe.
+- **A0.5:** Mocked tests cover dashboard-owned status, placement rejection, streaming TTFT, and CP1252 output.
+- **A+ preflight:** `tools/stage_a_plus_sustained.py --smoke --allow-live-inference` is a fixed 120-second integration mode with strict coordinator/actual-placement checks, a separate `SMOKE_HEALTHY` verdict, persisted reports, and per-request timeout bounded by the smoke deadline. Dry-run requires no live opt-in.
+
+Live readiness check on 2026-12-16: the dashboard was restarted from the current source and now reports `backend_info.api_schema_version=2` with `source_stale=false`. The release warning is resolved. The coordinator remains an external/orphan process with no owned PID, RPC list, or actual allocation. Both core RPC endpoints are still unreachable, so the diagnostic verdict is `needs_attention`. An `ggml-rpc-server.exe` process without a successful TCP and device handshake does not establish worker readiness. No model load, inference request, or RPC restart was performed in this check. The previous A+ smoke stopped before warmup; no 30-minute run has been qualified. A read-only S23 probe passed individual `--list-devices`, but joint discovery failed while the local core RPC endpoint was unreachable. Capacity remains unknown without a verified core baseline, and no 32B GGUF is present locally.
+
+Wave 3 integration status: Stage A+ verdicts are fail-closed and distinguish pass, fail, and inconclusive; PASS requires the full requested duration, valid coordinator/model/placement/health evidence, and comparable first/last-window degradation data. B1-B10 now uses an explicit operator preparation adapter and verified cell configuration; the ten-cell dry-run passed, but live execution remains blocked until verified per-cell launch/observe/restore values are supplied. Successful streaming TTFT measurement is shared across Stage A, A+, and B. Recovery is integrated into chat/generation and load-time failure handling; load recovery requires a validated last-known-good placement and structured evidence for exactly one failed core endpoint, while ambiguous failures do not trigger recovery or request replay. Recovery, mobile gates, and capacity workflows have mock/unit coverage only: Stage C+ failure recovery, Stage D membership, mobile qualification, and 30–32B loading remain unqualified on hardware. Final local verification: dashboard suite 191/191, tools suite 142/142 (including CP1252 console tests), Python compileall and `git diff --check` passed, and the B-matrix dry-run enumerated all ten cells. No local 32B GGUF is present. Flutter tests remain unrun because the Flutter CLI is unavailable.
+
+Wave: Stage E capacity planning (30–32B) + Stage F adaptive profile stubs (no 30B GGUF download/load in this wave).
+
+| Module | Role |
+| --- | --- |
+| `cluster-dashboard/capacity.py` | Per-device pool calculator: Required = weights + KV + compute buffers + RPC overhead + OS reserve; separate CPU RAM vs VRAM; no double-count unified mobile pools; independent `can_load` vs `usable_speed` verdicts; worked examples for known 14B (~9 GiB) and placeholder 32B Q4 (~18–22 GiB) against ~32 GiB RAM + ~4 GiB VRAM |
+| `cluster-dashboard/test_capacity.py` | Unit tests for the capacity calculator |
+| `cluster-dashboard/stage_e_preflight.py` | Offline CLI that profiles an explicit local GGUF and compares its measured weight with an operator-supplied local memory-pool snapshot; it neither probes devices nor loads models |
+| `cluster-dashboard/test_stage_e_preflight.py` | Tests for local-path validation, GGUF profiling, memory-snapshot validation, and separate capacity/speed verdicts |
+| `tools/stage_e_memory_snapshot.py` / `tools/test_stage_e_memory_snapshot.py` | Read-only local-dashboard collector, freshness/source validation, explicit pool selection, and pools-json export tests; no host probing or inference |
+| `cluster-dashboard/model_profile.py` / `layer_split.py` | Per-layer placement weights include GGUF tensors outside transformer blocks; scheduling rejects supplied layer totals that do not match total model weight |
+| `cluster-dashboard/schedule_profiles.py` | Express / Balanced / Maximum capacity stubs: select validated configs from `benchmark_db` when present, manual override, fingerprint invalidation on model/ctx/runtime/network/hardware change; never invent per-device decode rates |
+| `cluster-dashboard/test_schedule_profiles.py` | Unit tests for schedule profile selection and invalidation |
+
+Stage F only exposes automatic profiles when the dashboard owns a healthy coordinator with verified actual placement and a complete model/context/runtime/network/hardware fingerprint. B-matrix RPC observations persist the same ordered-endpoint network key; runs with recorded errors remain auditable but are excluded from history charts, rankings, cache reuse, and profile eligibility.
+
+Related existing modules used (not owned exclusively by this wave): `model_profile.py`, `memory_accounting.py`, `benchmark_db.py`, `device_profiles.py`, `layer_split.py`.
+
+## Latest execution status
+
+- Dashboard was restarted from the current source. `/api/state` now reports `backend_info.api_schema_version=2` and `source_stale=false`; the release warning is resolved.
+- The local RPC worker was restarted with `CUDA0,CPU` and passed a real `--list-devices` handshake. The andruserver Vulkan worker was started with `Vulkan0,CPU` and passed an endpoint probe. Phones remain outside the core profile.
+- The RPC probe now requests `--verbose`. Recent llama.cpp builds otherwise omit RPC devices from the listing and can produce an incomplete placement snapshot.
+- The launch command now renumbers selected subsets to `RPC0..RPCN` and deduplicates endpoint lists. This fixes the mismatch where a scheduler-selected `RPC2,RPC3` subset was launched against a shortened RPC list.
+- Local dashboard and tools suites pass after these changes. No valid A+ result exists yet. 14B loading still needs a dashboard-owned coordinator and a confirmed post-load placement. The current external coordinator is orphaned and the live load attempt did not produce owned placement, so B, C+, D and E remain gated.

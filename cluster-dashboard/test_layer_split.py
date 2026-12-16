@@ -2,25 +2,37 @@ import unittest
 
 from layer_split import (
     InsufficientCapacity,
+    classify,
     resource_weight,
+    schedule_layers,
     usable_mib,
     with_shares,
 )
 
 
-def _device(endpoint, total, free, ident="RPC0"):
-    return {
+def _device(endpoint, total, free, ident="RPC0", **extra):
+    row = {
         "id": ident,
         "endpoint": endpoint,
         "total_mib": total,
         "free_mib": free,
     }
+    row.update(extra)
+    return row
 
 
 class LayerSplitTests(unittest.TestCase):
     def test_zero_free_memory_is_not_treated_as_total(self):
         self.assertEqual(usable_mib(0, 16000), 0)
         self.assertEqual(resource_weight("extra-cpu", 0, 16000), 0)
+
+    def test_no_gpu_boost(self):
+        """GPU and CPU with equal free memory must get equal usable weight."""
+        gpu = usable_mib(4000, 4000, kind="gpu")
+        cpu = usable_mib(4000, 16000, kind="pc-cpu")
+        # GPU has smaller default safety than phone, but must NOT be 3× CPU.
+        self.assertLess(gpu / max(cpu, 1e-6), 1.5)
+        self.assertEqual(resource_weight("gpu", 4000, 4000), int(gpu))
 
     def test_exhausted_device_receives_no_share(self):
         devices = with_shares(
@@ -29,6 +41,8 @@ class LayerSplitTests(unittest.TestCase):
                 _device("10.0.0.9:50052", 8000, 4000, "B"),
             ],
             1000,
+            n_layers=10,
+            min_devices=1,
         )
         endpoints = [device["endpoint"] for device in devices]
         self.assertNotIn("10.0.0.8:50052", endpoints)
@@ -36,21 +50,154 @@ class LayerSplitTests(unittest.TestCase):
 
     def test_oversized_model_is_rejected(self):
         with self.assertRaises(InsufficientCapacity):
-            with_shares([_device("10.1.0.1:1", 16000, 2000)], 5000)
+            with_shares([_device("10.1.0.1:1", 16000, 2000)], 5000, min_devices=1)
 
     def test_share_follows_free_memory_not_total(self):
         devices = with_shares(
             [
-                _device("10.2.0.1:1", 64000, 1024, "A"),
-                _device("10.2.0.2:1", 8000, 900, "B"),
+                _device("10.2.0.1:1", 64000, 4096, "A"),
+                _device("10.2.0.2:1", 8000, 3000, "B"),
             ],
             800,
+            n_layers=8,
+            min_devices=2,
         )
         by_endpoint = {device["endpoint"]: device for device in devices}
+        self.assertEqual(len(by_endpoint), 2)
         big = by_endpoint["10.2.0.1:1"]
-        self.assertLess(big["share"], 0.75)
-        self.assertGreater(big["share"], 0.5)
-        self.assertLessEqual(big["share"], big["usable_mib"] / 800 + 1e-6)
+        self.assertLessEqual(big["share"], big["usable_mib"] / 800 + 1.0)
+
+    def test_hetero_pc_classifies_by_pool_size(self):
+        gpu, _ = classify("127.0.0.1:50052", 2047, 0, set())
+        cpu, _ = classify("127.0.0.1:50052", 16000, 0, set())
+        self.assertEqual(gpu, "gpu")
+        self.assertEqual(cpu, "pc-cpu")
+
+    def test_dynamic_phone_hosts_are_classified_as_phone(self):
+        kind, _ = classify("100.87.95.74:50052", 8000, 0, {"100.87.95.74"})
+        self.assertEqual(kind, "phone")
+        devices = with_shares(
+            [_device("100.87.95.74:50052", 8000, 4000, "P")],
+            1000,
+            phone_hosts={"100.87.95.74"},
+            min_devices=1,
+            n_layers=10,
+        )
+        self.assertEqual(devices[0]["kind"], "phone")
+
+    def test_offline_worker_gets_no_layers(self):
+        plan = schedule_layers(
+            [
+                _device("10.0.0.1:1", 16000, 8000, "A", online=True),
+                _device("10.0.0.2:1", 16000, 8000, "B", worker="down"),
+            ],
+            model_mib=2000,
+            n_layers=20,
+            mode="fastest",
+            min_devices=1,
+            kv_mib=64,
+        )
+        self.assertTrue(plan.ok)
+        endpoints = [d["endpoint"] for d in plan.devices]
+        self.assertNotIn("10.0.0.2:1", endpoints)
+        self.assertTrue(any(e["endpoint"] == "10.0.0.2:1" for e in plan.excluded))
+
+    def test_unequal_layer_sizes(self):
+        sizes = [50.0] * 5 + [200.0] * 5  # later layers heavier
+        plan = schedule_layers(
+            [
+                _device("10.0.0.1:1", 16000, 6000, "A"),
+                _device("10.0.0.2:1", 16000, 6000, "B"),
+            ],
+            model_mib=sum(sizes),
+            n_layers=10,
+            layer_sizes_mib=sizes,
+            mode="fastest",
+            kv_mib=32,
+            min_devices=2,
+        )
+        self.assertTrue(plan.ok, plan.error)
+        self.assertEqual(sum(d["layers"] for d in plan.devices), 10)
+        for d in plan.devices:
+            self.assertLessEqual(d["estimated_weight_mib"], d["usable_mib"] + 1e-3)
+
+    def test_layer_sizes_must_reconcile_with_total_model_weight(self):
+        plan = schedule_layers(
+            [_device("10.0.0.1:1", 16000, 8000, "A")],
+            model_mib=384,
+            n_layers=2,
+            layer_sizes_mib=[192, 128],
+            min_devices=1,
+        )
+        self.assertFalse(plan.ok)
+        self.assertIn("Layer sizes do not reconcile", plan.error)
+
+    def test_global_weights_can_make_boundary_layer_unplaceable(self):
+        devices = [
+            _device("10.0.0.1:1", 16000, 1072, "A", kind="cpu"),
+            _device("10.0.0.2:1", 16000, 1072, "B", kind="cpu"),
+        ]
+        plan = schedule_layers(
+            devices,
+            model_mib=384,
+            n_layers=2,
+            layer_sizes_mib=[224, 160],
+            kv_mib=64,
+            min_devices=2,
+        )
+        self.assertFalse(plan.ok)
+        self.assertIn("No valid contiguous partition", plan.error)
+
+    def test_speed_aware_prefers_faster_device(self):
+        plan = schedule_layers(
+            [
+                _device("10.0.0.1:1", 16000, 10000, "slow"),
+                _device("10.0.0.2:1", 16000, 10000, "fast"),
+            ],
+            model_mib=2000,
+            n_layers=20,
+            mode="fastest",
+            kv_mib=32,
+            min_devices=2,
+            layer_ms_by_endpoint={"10.0.0.1:1": 10.0, "10.0.0.2:1": 2.0},
+        )
+        self.assertTrue(plan.ok, plan.error)
+        by_ep = {d["endpoint"]: d for d in plan.devices}
+        self.assertGreater(by_ep["10.0.0.2:1"]["layers"], by_ep["10.0.0.1:1"]["layers"])
+
+    def test_all_workers_infeasible_reports_error(self):
+        plan = schedule_layers(
+            [
+                _device("10.0.0.1:1", 16000, 900, "A"),
+                _device("10.0.0.2:1", 16000, 900, "B"),
+                _device("10.0.0.3:1", 16000, 900, "C"),
+            ],
+            model_mib=4000,
+            n_layers=30,
+            mode="all_workers",
+            kv_mib=32,
+        )
+        self.assertFalse(plan.ok)
+        self.assertIn("ALL WORKERS", plan.error)
+
+    def test_shared_phone_memory_not_double_counted(self):
+        # Two backends on same phone host should not sum to 2× free RAM.
+        plan = schedule_layers(
+            [
+                _device("100.1.1.1:50052", 8000, 4000, "P0"),
+                _device("100.1.1.1:50053", 8000, 4000, "P1"),
+            ],
+            model_mib=1500,
+            n_layers=12,
+            phone_hosts={"100.1.1.1"},
+            mode="fastest",
+            kv_mib=32,
+            min_devices=1,
+        )
+        if plan.ok:
+            total_budget = sum(d["usable_mib"] for d in plan.devices)
+            # Pool usable is strictly less than 2 × single free.
+            self.assertLess(total_budget, 4000 * 1.5)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-16T10:19:44.355885+00:00",
+  "verdict": "needs_attention",
+  "dashboard": {
+    "url": "http://127.0.0.1:8787",
+    "state_available": true,
+    "error": null
+  },
+  "expected_rpc_endpoints": [
+    "127.0.0.1:50052",
+    "100.119.147.60:50053"
+  ],
+  "coordinator": {
+    "running": true,
+    "ready": true,
+    "healthy": true,
+    "pid": null,
+    "pid_status": "missing",
+    "orphan": true,
+    "ownership": "orphan",
+    "active_rpc_endpoints": [],
+    "rpc_config_match": null
+  },
+  "rpc_endpoints": [
+    {
+      "endpoint": "127.0.0.1:50052",
+      "listener": false,
+      "listener_evidence": "TimeoutError",
+      "rpc_device_handshake": {
+        "status": "failed",
+        "state": "OFFLINE",
+        "membership": "Discovered",
+        "detail": "TCP unreachable",
+        "last_ok": null,
+        "evidence": "dashboard worker state reports an unsuccessful RPC probe"
+      }
+    },
+    {
+      "endpoint": "100.119.147.60:50053",
+      "listener": false,
+      "listener_evidence": "PermissionError",
+      "rpc_device_handshake": {
+        "status": "failed",
+        "state": "OFFLINE",
+        "membership": "Discovered",
+        "detail": "TCP unreachable",
+        "last_ok": null,
+        "evidence": "dashboard worker state reports an unsuccessful RPC probe"
+      }
+    }
+  ],
+  "placement": {
+    "status": "missing",
+    "placement_match": null,
+    "predicted_device_ids": [],
+    "actual_devices": [],
+    "issues": [
+      "dashboard exposes no actual allocation"
+    ]
+  },
+  "findings": [
+    "Dashboard reports an external/orphan coordinator.",
+    "Dashboard does not expose a coordinator PID.",
+    "127.0.0.1:50052: expected RPC listener is unreachable.",
+    "100.119.147.60:50053: expected RPC listener is unreachable.",
+    "Actual layer placement is missing or incomplete."
+  ],
+  "scope_note": "Read-only checks only. TCP reachability is listener evidence, not proof of process identity or an RPC device handshake; handshake status is based on the dashboard's worker probe state. No model or inference request was sent."
+}
