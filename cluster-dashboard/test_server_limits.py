@@ -1,6 +1,7 @@
 import io
 import unittest
 import zipfile
+from unittest import mock
 
 import server
 from server import (
@@ -77,6 +78,182 @@ class ServerLimitTests(unittest.TestCase):
         self.assertFalse(try_acquire_work())
         release_work()
         release_work()
+
+    def test_interrupted_chat_stream_hands_partial_text_to_recovery(self):
+        handler = object.__new__(server.Handler)
+        handler.close_connection = False
+        handler.wfile = io.BytesIO()
+        handler.send_response = mock.Mock()
+        handler.send_header = mock.Mock()
+        handler.end_headers = mock.Mock()
+
+        class InterruptedUpstream:
+            reads = 0
+
+            def read(self, _size):
+                self.reads += 1
+                if self.reads == 1:
+                    return b"event"
+                raise OSError("worker stream closed")
+
+            def close(self):
+                pass
+
+        recovery_result = {
+            "ok": False,
+            "conversation_handoff": {
+                "incomplete": True,
+                "partial_assistant_text": "partial",
+            },
+        }
+        on_error = mock.Mock(return_value=recovery_result)
+
+        def transformed(_chunks):
+            yield b'{"message":{"content":"partial"},"done":false}\n'
+            for _chunk in _chunks:
+                pass
+
+        handler._stream_upstream(
+            InterruptedUpstream(),
+            transform=transformed,
+            on_stream_error=on_error,
+        )
+
+        on_error.assert_called_once_with("worker stream closed", "partial")
+        payload = handler.wfile.getvalue()
+        self.assertIn(b'"partial_assistant_text": "partial"', payload)
+        self.assertIn(b'"error": "generation interrupted"', payload)
+
+    def test_chat_stream_error_calls_distributed_recovery_hook(self):
+        handler = object.__new__(server.Handler)
+        handler.close_connection = False
+        handler.wfile = io.BytesIO()
+        handler.send_response = mock.Mock()
+        handler.send_header = mock.Mock()
+        handler.end_headers = mock.Mock()
+
+        class InterruptedUpstream:
+            reads = 0
+
+            def read(self, _size):
+                self.reads += 1
+                if self.reads == 1:
+                    return (
+                        b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+                    )
+                raise OSError("worker stream closed")
+
+            def close(self):
+                pass
+
+        endpoint = "worker-a:50052"
+        messages = [
+            {"role": "user", "content": "question"},
+            {"role": "assistant", "content": "earlier"},
+        ]
+        recovery_result = {
+            "ok": False,
+            "conversation_handoff": {
+                "preserve_history": True,
+                "messages": messages,
+                "partial_assistant_text": "partial",
+                "generation_interrupted": True,
+                "incomplete": True,
+                "auto_replay": False,
+                "user_request_replayed": False,
+                "engine_switched": False,
+            },
+        }
+        status = {
+            "ready": True,
+            "healthy": True,
+            "deployment": {"state": "HEALTHY"},
+            "model": "fixture",
+            "model_info": {},
+        }
+
+        with (
+            mock.patch("server.llama_status", return_value=status),
+            mock.patch("server.llama_base_url", return_value="http://llama.test"),
+            mock.patch("server.quarantined_worker_endpoint", return_value=endpoint),
+            mock.patch("server.recover_worker_loss", return_value=recovery_result) as recover,
+            mock.patch(
+                "server.urllib.request.urlopen",
+                return_value=InterruptedUpstream(),
+            ),
+        ):
+            handler._proxy_chat_llama("fixture", messages)
+
+        recover.assert_called_once()
+        kwargs = recover.call_args.kwargs
+        self.assertEqual(kwargs["failed_endpoint"], endpoint)
+        self.assertEqual(kwargs["loss_phase"], server.LOSS_MID_GENERATION)
+        self.assertTrue(kwargs["generation_active"])
+        recovered_messages = kwargs["conversation_messages"]
+        self.assertEqual(recovered_messages[1:], messages[1:])
+        self.assertTrue(recovered_messages[0]["content"].endswith("question"))
+        self.assertEqual(kwargs["partial_assistant_text"], "partial")
+        payload = handler.wfile.getvalue()
+        self.assertIn(b'"auto_replay": false', payload)
+        self.assertIn(b'"user_request_replayed": false', payload)
+        self.assertIn(b'"partial_assistant_text": "partial"', payload)
+
+    def test_llama_load_wires_structured_endpoint_observer(self):
+        endpoints = ["127.0.0.1:50052", "cluster-server:50052"]
+        rows = [
+            [{"id": "RPC0", "endpoint": endpoints[0]}],
+        ]
+        with (
+            mock.patch.object(server, "load_llama_model", return_value="loaded") as load,
+            mock.patch.object(server, "port_open", side_effect=[True, False]),
+            mock.patch.object(server, "_list_rpc_devices", side_effect=rows),
+        ):
+            server.run_job("llama_load", model="fixture", ctx=2048)
+            load.assert_called_once()
+            observer = load.call_args.kwargs["load_failure_observer"]
+            observation = observer(endpoints)
+
+        self.assertEqual(
+            observation.source,
+            server.LOAD_FAILURE_OBSERVATION_SOURCE,
+        )
+        self.assertEqual(observation.core_endpoints, tuple(endpoints))
+        self.assertEqual(
+            observation.endpoint_reachability,
+            ((endpoints[0], True), (endpoints[1], False)),
+        )
+
+    def test_rpc_probe_requests_verbose_device_listing(self):
+        completed = mock.Mock(returncode=0, stdout="RPC0: host (1024 MiB, 512 MiB free)\n", stderr="")
+        with (
+            mock.patch.object(server, "local_llama_cli", return_value=server.Path("llama-cli")),
+            mock.patch.object(server, "run", return_value=completed) as run,
+        ):
+            rows = server._list_rpc_devices("127.0.0.1:50052")
+        self.assertEqual(rows[0]["id"], "RPC0")
+        args = run.call_args.args[0]
+        self.assertIn("--verbose", args)
+        self.assertIn("--list-devices", args)
+
+    def test_chat_requires_ready_and_healthy_coordinator(self):
+        for status in (
+            {"ready": False, "healthy": True},
+            {"ready": True, "healthy": False},
+        ):
+            with self.subTest(status=status):
+                handler = object.__new__(server.Handler)
+                handler._send = mock.Mock()
+                with (
+                    mock.patch("server.llama_status", return_value=status),
+                    mock.patch(
+                        "server.urllib.request.urlopen",
+                        side_effect=AssertionError("unhealthy coordinator must not be used"),
+                    ),
+                ):
+                    handler._proxy_chat_llama("model", [{"role": "user", "content": "hi"}])
+
+                handler._send.assert_called_once()
+                self.assertEqual(handler._send.call_args.args[0], 503)
 
 
 if __name__ == "__main__":

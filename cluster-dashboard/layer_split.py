@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
-"""Split llama.cpp layers by the free memory of the devices that answered.
+"""Adaptive Layer Scheduler for Compute Kombinat.
 
-Each device's weight is its free memory. A GPU, including the phone, counts
-that memory three times so a small card is not lost under a large CPU.
-A device that did not answer is absent and gets nothing. Nobody is given
-more of the model than its own memory can hold; the leftover moves to
-devices that still have room, in proportion to the same weights.
+Distributes transformer layers across *online* RPC devices using memory
+budgets and measured (or unknown) per-layer costs. GPU memory is never
+arbitrarily boosted. Offline workers receive no layers.
+
+Public entry points:
+  - schedule_layers(...)  — full placement plan
+  - with_shares(...)      — compat wrapper used by server/distributed
 """
 
 from __future__ import annotations
 
+import math
 import re
 import subprocess
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, Literal
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from envfile import env
@@ -27,32 +32,120 @@ PHONE_HOST = env("PHONE_HOST")
 PC_HOST = env("PC_HOST")
 SERVER_HOSTS = {host.strip() for host in env("SERVER_HOSTS").split(",") if host.strip()}
 
-GPU_KINDS = {"gpu", "server-gpu", "phone", "extra-gpu"}
-# A GPU's free memory is worth more than the same amount of CPU memory,
-# otherwise a 16 GB CPU would take almost every layer from a 2 GB card.
-GPU_BOOST = 3
-# Headroom so a device that reports a little free memory is not filled to the
-# last page. This is subtracted from free memory, never from total memory.
-MEMORY_OVERHEAD_MIB = 512
+GPU_KINDS = {"gpu", "server-gpu", "phone", "extra-gpu", "unified"}
+UNIFIED_KINDS = {"phone", "unified"}
+
+# Default safety margins (MiB). Hardware-specific overrides go in SAFETY_BY_KIND.
+MEMORY_OVERHEAD_MIB = int(env("MEMORY_OVERHEAD_MIB", "512") or "512")
+SAFETY_BY_KIND: dict[str, int] = {
+    "phone": int(env("PHONE_SAFETY_MIB", "768") or "768"),
+    "unified": int(env("PHONE_SAFETY_MIB", "768") or "768"),
+    "gpu": int(env("GPU_SAFETY_MIB", "384") or "384"),
+    "server-gpu": int(env("GPU_SAFETY_MIB", "384") or "384"),
+    "extra-gpu": int(env("GPU_SAFETY_MIB", "384") or "384"),
+}
+
+# RPC / compute buffer overhead subtracted from usable weight budget.
+RPC_OVERHEAD_MIB = float(env("RPC_OVERHEAD_MIB", "128") or "128")
+COMPUTE_BUFFER_MIB = float(env("COMPUTE_BUFFER_MIB", "192") or "192")
+
+# When no measured per-layer time exists, use a neutral unit cost.
+# Callers must not invent GPU-name multipliers; unknown stays equal.
+DEFAULT_LAYER_MS = 1.0
+DEFAULT_RPC_HOP_MS = float(env("DEFAULT_RPC_HOP_MS", "8") or "8")
+
+ScheduleMode = Literal["fastest", "max_capacity", "balanced", "all_workers"]
 
 
 class InsufficientCapacity(Exception):
     """The model does not fit in the free memory devices actually have."""
 
-    def __init__(self, need_mib: float, have_mib: float):
+    def __init__(self, need_mib: float, have_mib: float, detail: str = ""):
         self.need_mib = need_mib
         self.have_mib = have_mib
-        super().__init__(
-            f"Need {need_mib:.0f} MiB but only {have_mib:.0f} MiB is free after overhead."
-        )
+        self.detail = detail
+        msg = f"Need {need_mib:.0f} MiB but only {have_mib:.0f} MiB is free after overhead."
+        if detail:
+            msg = f"{msg} {detail}"
+        super().__init__(msg)
 
 
-def usable_mib(free_mib: int, total_mib: int) -> int:
-    """Free memory minus overhead. Zero free stays zero; total is not a fallback."""
+@dataclass
+class BackendBudget:
+    endpoint: str
+    kind: str
+    id: str = ""
+    total_mib: int = 0
+    free_mib: int = 0
+    usable_mib: float = 0.0  # weight budget after reserves
+    shared_group: str = ""  # hosts sharing one physical RAM pool
+    layer_ms: float | None = None  # measured; None = unknown (neutral)
+    rpc_rtt_ms: float | None = None
+    online: bool = True
+    excluded_reason: str = ""
+
+
+@dataclass
+class PlacementPlan:
+    ok: bool
+    mode: ScheduleMode
+    tensor_split: str = ""
+    devices: list[dict[str, Any]] = field(default_factory=list)
+    excluded: list[dict[str, str]] = field(default_factory=list)
+    n_layers: int = 0
+    estimated_time_ms: float | None = None
+    rpc_overhead_ms: float | None = None
+    weight_mib: float = 0.0
+    kv_mib: float = 0.0
+    need_mib: float = 0.0
+    have_mib: float = 0.0
+    error: str = ""
+    min_devices: int = 2
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "mode": self.mode,
+            "tensor_split": self.tensor_split,
+            "devices": self.devices,
+            "excluded": self.excluded,
+            "n_layers": self.n_layers,
+            "estimated_time_ms": self.estimated_time_ms,
+            "rpc_overhead_ms": self.rpc_overhead_ms,
+            "weight_mib": self.weight_mib,
+            "kv_mib": self.kv_mib,
+            "need_mib": self.need_mib,
+            "have_mib": self.have_mib,
+            "error": self.error,
+            "min_devices": self.min_devices,
+            "predicted": True,
+        }
+
+
+def safety_margin_mib(kind: str) -> int:
+    return SAFETY_BY_KIND.get(kind, MEMORY_OVERHEAD_MIB)
+
+
+def usable_mib(
+    free_mib: int,
+    total_mib: int,
+    *,
+    kind: str = "cpu",
+    kv_mib: float = 0.0,
+    compute_buffers_mib: float = COMPUTE_BUFFER_MIB,
+    rpc_overhead_mib: float = RPC_OVERHEAD_MIB,
+) -> float:
+    """Usable memory for model weights on one backend.
+
+    M = F - R - K - B  (free − safety − KV share − buffers/RPC)
+    Zero free stays zero; total is never a fallback. Page cache / swap are
+    not treated as guaranteed capacity.
+    """
     del total_mib
     if free_mib <= 0:
-        return 0
-    return max(0, free_mib - MEMORY_OVERHEAD_MIB)
+        return 0.0
+    reserve = safety_margin_mib(kind) + kv_mib + compute_buffers_mib + rpc_overhead_mib
+    return max(0.0, float(free_mib) - reserve)
 
 
 def ssh(remote: str, timeout: float = 120) -> subprocess.CompletedProcess:
@@ -72,60 +165,539 @@ def ssh(remote: str, timeout: float = 120) -> subprocess.CompletedProcess:
     )
 
 
-def classify(endpoint: str, total_mib: int, seen_pc: int) -> tuple[str, int]:
+def _is_gpu_pool_mib(total_mib: int) -> bool:
+    """Dedicated VRAM pools are much smaller than host RAM RPC backends."""
+    return 0 < total_mib < 8000
+
+
+def classify(
+    endpoint: str,
+    total_mib: int,
+    seen_pc: int,
+    phone_hosts: set[str] | None = None,
+) -> tuple[str, int]:
     """Return (kind, updated seen_pc count for this PC)."""
     host = endpoint.rsplit(":", 1)[0]
-    if host == PHONE_HOST:
+    phones = {h for h in (phone_hosts or set()) if h}
+    if PHONE_HOST:
+        phones.add(PHONE_HOST)
+    if host in phones:
         return "phone", seen_pc
+    is_gpu = _is_gpu_pool_mib(total_mib)
     if host in SERVER_HOSTS:
-        # The 960M advertises about 2 GB. System RAM is about 16 GB.
-        return ("server-gpu" if total_mib < 8000 else "server-cpu"), seen_pc
-    if host == PC_HOST:
-        kind = "gpu" if seen_pc == 0 else "pc-cpu"
-        return kind, seen_pc + 1
-    # A worker found on the tailnet, outside the three configured machines.
-    # A small buffer is a GPU; a large one is that machine's RAM.
-    return ("extra-gpu" if 0 < total_mib < 8000 else "extra-cpu"), seen_pc
+        return ("server-gpu" if is_gpu else "server-cpu"), seen_pc
+    if host == PC_HOST or host in {"127.0.0.1", "localhost"}:
+        return ("gpu" if is_gpu else "pc-cpu"), seen_pc
+    return ("extra-gpu" if is_gpu else "extra-cpu"), seen_pc
 
 
 def resource_weight(kind: str, free_mib: int, total_mib: int) -> int:
-    """Share weight from current free memory. An exhausted device weighs nothing."""
-    usable = usable_mib(free_mib, total_mib)
-    if usable <= 0:
-        return 0
-    if kind in GPU_KINDS:
-        return usable * GPU_BOOST
-    return usable
+    """Compat weight = usable MiB (no GPU boost). Exhausted devices weigh 0."""
+    usable = usable_mib(free_mib, total_mib, kind=kind)
+    return int(usable) if usable > 0 else 0
 
 
-def with_shares(raw: list[dict], size_mib: float) -> list[dict]:
-    """Copy RPC device rows and set each one's layer share for this model size."""
-    devices = []
+def _host_of(endpoint: str) -> str:
+    return endpoint.rsplit(":", 1)[0]
+
+
+def device_uid(dev: dict[str, Any] | BackendBudget) -> str:
+    """Stable key for a logical RPC backend (hetero hosts expose multiple)."""
+    if isinstance(dev, BackendBudget):
+        endpoint, rid = dev.endpoint, dev.id
+    else:
+        endpoint = str(dev.get("endpoint") or "")
+        rid = str(dev.get("id") or "")
+    return f"{endpoint}|{rid}" if rid else endpoint
+
+
+def _shared_group(endpoint: str, kind: str, device_id: str = "") -> str:
+    """CPU+GPU on phones / unified memory share one physical pool."""
+    host = _host_of(endpoint)
+    if kind in UNIFIED_KINDS:
+        return f"unified:{host}"
+    if device_id:
+        return f"device:{endpoint}:{device_id}"
+    return f"device:{endpoint}"
+
+
+def _apply_shared_memory_caps(budgets: list[BackendBudget]) -> None:
+    """Do not double-count shared mobile RAM across backends on one phone."""
+    by_group: dict[str, list[BackendBudget]] = {}
+    for b in budgets:
+        if b.shared_group.startswith("unified:"):
+            by_group.setdefault(b.shared_group, []).append(b)
+    for group, members in by_group.items():
+        if len(members) <= 1:
+            continue
+        # Cap the sum of usable budgets to the max free among members
+        # (single physical pool), then scale proportionally.
+        pool = max(m.free_mib for m in members)
+        # One safety pass for the pool
+        pool_usable = max(
+            0.0,
+            float(pool)
+            - safety_margin_mib(members[0].kind)
+            - COMPUTE_BUFFER_MIB
+            - RPC_OVERHEAD_MIB,
+        )
+        current = sum(m.usable_mib for m in members)
+        if current <= pool_usable + 1e-6 or current <= 0:
+            continue
+        scale = pool_usable / current
+        for m in members:
+            m.usable_mib *= scale
+
+
+def build_budgets(
+    raw: list[dict],
+    *,
+    phone_hosts: set[str] | None = None,
+    kv_mib_total: float = 0.0,
+    online_endpoints: set[str] | None = None,
+    layer_ms_by_endpoint: dict[str, float] | None = None,
+    rtt_by_endpoint: dict[str, float] | None = None,
+) -> tuple[list[BackendBudget], list[BackendBudget]]:
+    """Return (eligible online budgets, excluded budgets)."""
+    devices: list[BackendBudget] = []
+    excluded: list[BackendBudget] = []
     seen_pc = 0
+    n_online = 0
+    # Split KV reserve across online devices later; first pass counts online.
+    tentative: list[BackendBudget] = []
     for dev in raw:
-        endpoint = dev["endpoint"]
+        endpoint = str(dev["endpoint"])
         total = int(dev["total_mib"])
         free = int(dev["free_mib"])
-        kind, seen_pc = classify(endpoint, total, seen_pc)
-        usable = usable_mib(free, total)
-        devices.append(
+        kind, seen_pc = classify(endpoint, total, seen_pc, phone_hosts)
+        online = True
+        if online_endpoints is not None:
+            online = endpoint in online_endpoints or _host_of(endpoint) in {
+                _host_of(e) for e in online_endpoints
+            }
+        # Explicit offline flag from caller
+        if dev.get("online") is False or dev.get("worker") == "down":
+            online = False
+        dev_id = str(dev.get("id") or "")
+        budget = BackendBudget(
+            endpoint=endpoint,
+            kind=kind,
+            id=dev_id,
+            total_mib=total,
+            free_mib=free,
+            shared_group=_shared_group(endpoint, kind, dev_id),
+            layer_ms=(layer_ms_by_endpoint or {}).get(endpoint),
+            rpc_rtt_ms=(rtt_by_endpoint or {}).get(endpoint),
+            online=online,
+        )
+        tentative.append(budget)
+        if online:
+            n_online += 1
+
+    kv_each = (kv_mib_total / n_online) if n_online else 0.0
+    for budget in tentative:
+        if not budget.online:
+            budget.excluded_reason = "RPC worker offline"
+            budget.usable_mib = 0.0
+            excluded.append(budget)
+            continue
+        budget.usable_mib = usable_mib(
+            budget.free_mib,
+            budget.total_mib,
+            kind=budget.kind,
+            kv_mib=kv_each,
+        )
+        if budget.usable_mib <= 0:
+            budget.excluded_reason = "No usable memory after reserves"
+            excluded.append(budget)
+            continue
+        devices.append(budget)
+
+    _apply_shared_memory_caps(devices)
+    # Drop anything zeroed by shared-cap
+    kept: list[BackendBudget] = []
+    for b in devices:
+        if b.usable_mib <= 1e-6:
+            b.excluded_reason = b.excluded_reason or "Shared-memory pool exhausted"
+            excluded.append(b)
+        else:
+            kept.append(b)
+    return kept, excluded
+
+
+def _layer_sizes(n_layers: int, weight_mib: float, layer_sizes_mib: list[float] | None) -> list[float]:
+    if layer_sizes_mib and len(layer_sizes_mib) == n_layers:
+        return [float(x) for x in layer_sizes_mib]
+    if n_layers <= 0:
+        return []
+    each = weight_mib / n_layers
+    return [each] * n_layers
+
+
+def _prefix_sums(sizes: list[float]) -> list[float]:
+    out = [0.0]
+    for s in sizes:
+        out.append(out[-1] + s)
+    return out
+
+
+def _range_mib(prefix: list[float], start: int, end: int) -> float:
+    """Weight MiB for layers [start, end)."""
+    return prefix[end] - prefix[start]
+
+
+def _device_cost_ms(budget: BackendBudget, n_layers_on_device: int) -> float:
+    ms = budget.layer_ms if budget.layer_ms is not None else DEFAULT_LAYER_MS
+    return ms * n_layers_on_device
+
+
+def _rpc_cost_ms(left: BackendBudget, right: BackendBudget) -> float:
+    """Communication cost of a partition boundary between two devices."""
+    if left.endpoint == right.endpoint:
+        return 0.0
+    samples = [x for x in (left.rpc_rtt_ms, right.rpc_rtt_ms) if x is not None]
+    if samples:
+        return float(sum(samples) / len(samples))
+    return DEFAULT_RPC_HOP_MS
+
+
+def _score_plan(
+    mode: ScheduleMode,
+    budgets: list[BackendBudget],
+    cuts: list[int],
+    sizes: list[float],
+    prefix: list[float],
+) -> tuple[float, float, float]:
+    """Return (objective, compute_ms, rpc_ms). Lower objective is better for speed modes."""
+    n = len(sizes)
+    # cuts: boundaries, length = len(budgets)+1, cuts[0]=0, cuts[-1]=n
+    compute = 0.0
+    rpc = 0.0
+    mem_slack = 0.0
+    for i, b in enumerate(budgets):
+        a, c = cuts[i], cuts[i + 1]
+        layers = c - a
+        if layers <= 0:
+            continue
+        need = _range_mib(prefix, a, c)
+        if need > b.usable_mib + 1e-6:
+            return (math.inf, compute, rpc)
+        mem_slack += b.usable_mib - need
+        compute += _device_cost_ms(b, layers)
+        if i + 1 < len(budgets) and cuts[i + 1] < n and cuts[i + 1] > cuts[i]:
+            # boundary to next device that also has layers
+            for j in range(i + 1, len(budgets)):
+                if cuts[j + 1] > cuts[j]:
+                    rpc += _rpc_cost_ms(b, budgets[j])
+                    break
+    total = compute + rpc
+    if mode == "fastest":
+        return (total, compute, rpc)
+    if mode == "max_capacity":
+        # Prefer more slack (negative for min objective)
+        return (-mem_slack + total * 1e-6, compute, rpc)
+    if mode == "balanced":
+        # Trade speed vs headroom vs fewer hops
+        hops = sum(1 for i in range(len(budgets) - 1) if cuts[i + 1] > cuts[i] and cuts[i + 2] > cuts[i + 1])
+        return (total - 0.15 * mem_slack + 2.0 * hops, compute, rpc)
+    # all_workers: already forced to use every device; minimize time
+    return (total, compute, rpc)
+
+
+def _enumerate_contiguous(
+    budgets: list[BackendBudget],
+    sizes: list[float],
+    mode: ScheduleMode,
+    *,
+    require_all: bool,
+    min_devices: int,
+) -> tuple[list[BackendBudget], list[int], float, float, float] | None:
+    """Bounded enumeration of contiguous layer partitions.
+
+    Returns (selected_budgets, cuts, objective, compute_ms, rpc_ms) or None.
+    cuts has length len(selected)+1 with cuts[0]=0, cuts[-1]=n_layers.
+    """
+    n = len(sizes)
+    if n <= 0 or not budgets:
+        return None
+    prefix = _prefix_sums(sizes)
+    m = len(budgets)
+    best: tuple[list[BackendBudget], list[int], float, float, float] | None = None
+
+    def consider(selected: list[BackendBudget]) -> None:
+        nonlocal best
+        k = len(selected)
+        if min_devices >= 2 and k < 2:
+            return
+        if k < min_devices:
+            return
+        if require_all and k != m:
+            return
+        if k == 1:
+            need = prefix[n]
+            if need > selected[0].usable_mib + 1e-6:
+                return
+            cuts = [0, n]
+            obj, comp, rpc = _score_plan(mode, selected, cuts, sizes, prefix)
+            if math.isfinite(obj) and (best is None or obj < best[2]):
+                best = (selected, cuts, obj, comp, rpc)
+            return
+
+        def rec(idx: int, start: int, cuts_so_far: list[int]) -> None:
+            nonlocal best
+            remaining_devices = k - idx
+            if remaining_devices == 1:
+                cuts = cuts_so_far + [n]
+                ok = True
+                for di in range(k):
+                    a, c = cuts[di], cuts[di + 1]
+                    if c <= a:
+                        ok = False
+                        break
+                    if _range_mib(prefix, a, c) > selected[di].usable_mib + 1e-6:
+                        ok = False
+                        break
+                if not ok:
+                    return
+                obj, comp, rpc = _score_plan(mode, selected, cuts, sizes, prefix)
+                if math.isfinite(obj) and (best is None or obj < best[2]):
+                    best = (selected, cuts, obj, comp, rpc)
+                return
+            max_end = n - (remaining_devices - 1)
+            for end in range(start + 1, max_end + 1):
+                if _range_mib(prefix, start, end) > selected[idx].usable_mib + 1e-6:
+                    continue
+                rec(idx + 1, end, cuts_so_far + [end])
+
+        rec(0, 0, [0])
+
+    if require_all or mode == "all_workers":
+        consider(budgets)
+    else:
+        if m > 12:
+            consider(budgets)
+        else:
+            for mask in range(1, 1 << m):
+                selected = [budgets[i] for i in range(m) if mask & (1 << i)]
+                if len(selected) < min_devices:
+                    continue
+                consider(selected)
+
+    return best
+
+
+def schedule_layers(
+    raw_devices: list[dict],
+    *,
+    model_mib: float,
+    n_layers: int,
+    layer_sizes_mib: list[float] | None = None,
+    mode: ScheduleMode = "fastest",
+    ctx: int = 2048,
+    kv_mib: float | None = None,
+    phone_hosts: set[str] | None = None,
+    online_endpoints: set[str] | None = None,
+    layer_ms_by_endpoint: dict[str, float] | None = None,
+    rtt_by_endpoint: dict[str, float] | None = None,
+    min_devices: int = 2,
+) -> PlacementPlan:
+    """Compute a contiguous layer placement for online RPC backends only."""
+    if kv_mib is None:
+        # Conservative placeholder when model profile is unavailable.
+        kv_mib = max(32.0, (ctx / 2048.0) * 64.0)
+    weight = float(model_mib)
+    normalized_layers = max(0, int(n_layers))
+    if layer_sizes_mib is not None and len(layer_sizes_mib) == normalized_layers and normalized_layers:
+        profiled_weight = sum(float(size) for size in layer_sizes_mib)
+        if not math.isclose(profiled_weight, weight, rel_tol=1e-6, abs_tol=1e-3):
+            return PlacementPlan(
+                ok=False,
+                mode=mode,
+                n_layers=normalized_layers,
+                weight_mib=weight,
+                kv_mib=float(kv_mib),
+                need_mib=weight + float(kv_mib),
+                error=(
+                    "Layer sizes do not reconcile with total model weight: "
+                    f"{profiled_weight:.3f} MiB vs {weight:.3f} MiB."
+                ),
+                min_devices=min_devices,
+            )
+    sizes = _layer_sizes(normalized_layers, weight, layer_sizes_mib)
+    if not sizes:
+        # Fallback: treat whole model as one synthetic block per split math
+        sizes = [weight] if weight > 0 else []
+        n_layers = len(sizes)
+
+    eligible, excluded = build_budgets(
+        raw_devices,
+        phone_hosts=phone_hosts,
+        kv_mib_total=float(kv_mib),
+        online_endpoints=online_endpoints,
+        layer_ms_by_endpoint=layer_ms_by_endpoint,
+        rtt_by_endpoint=rtt_by_endpoint,
+    )
+    have = sum(b.usable_mib for b in eligible)
+    need = weight + float(kv_mib)  # informational
+    plan = PlacementPlan(
+        ok=False,
+        mode=mode,
+        n_layers=n_layers,
+        weight_mib=weight,
+        kv_mib=float(kv_mib),
+        need_mib=need,
+        have_mib=have,
+        min_devices=min_devices,
+        excluded=[
+            {"endpoint": e.endpoint, "kind": e.kind, "reason": e.excluded_reason}
+            for e in excluded
+        ],
+    )
+
+    if have + 1e-6 < weight:
+        detail = ""
+        if mode == "all_workers":
+            detail = (
+                "ALL WORKERS mode cannot place the model: combined usable memory "
+                "of every online worker is insufficient."
+            )
+        plan.error = str(InsufficientCapacity(weight, have, detail))
+        return plan
+
+    require_all = mode == "all_workers"
+    effective_min = 1 if len(eligible) < 2 and min_devices >= 2 else min_devices
+    # Distributed is mandatory when >=2 eligible exist
+    if len(eligible) >= 2:
+        effective_min = max(2, min_devices) if mode != "max_capacity" else min_devices
+        if mode == "all_workers":
+            effective_min = len(eligible)
+
+    result = _enumerate_contiguous(
+        eligible,
+        sizes,
+        mode,
+        require_all=require_all,
+        min_devices=effective_min if mode != "all_workers" else len(eligible),
+    )
+
+    if result is None and mode == "all_workers":
+        plan.error = (
+            "ALL WORKERS mode is infeasible: cannot place all layers across every "
+            "online worker under current memory budgets."
+        )
+        return plan
+
+    if result is None:
+        # Relax to any valid distributed (or single if only one eligible)
+        result = _enumerate_contiguous(
+            eligible,
+            sizes,
+            mode,
+            require_all=False,
+            min_devices=2 if len(eligible) >= 2 else 1,
+        )
+
+    if result is None:
+        plan.error = str(InsufficientCapacity(weight, have, "No valid contiguous partition."))
+        return plan
+
+    selected, cuts, obj, comp, rpc = result
+    prefix = _prefix_sums(sizes)
+    assigned: list[dict[str, Any]] = []
+    split_parts: list[int] = []
+    for i, b in enumerate(selected):
+        a, c = cuts[i], cuts[i + 1]
+        layers = c - a
+        need_i = _range_mib(prefix, a, c)
+        share = (layers / n_layers) if n_layers else 0.0
+        part = max(0, layers)  # tensor-split uses relative weights; layer counts work
+        split_parts.append(part)
+        assigned.append(
             {
-                "id": dev.get("id") or "",
-                "endpoint": endpoint,
-                "total_mib": total,
-                "free_mib": free,
-                "usable_mib": usable,
-                "kind": kind,
-                "weight": resource_weight(kind, free, total),
+                "id": b.id,
+                "endpoint": b.endpoint,
+                "kind": b.kind,
+                "total_mib": b.total_mib,
+                "free_mib": b.free_mib,
+                "usable_mib": b.usable_mib,
+                "weight_budget_mib": b.usable_mib,
+                "weight": int(b.usable_mib),
+                "share": share,
+                "split": part,
+                "layers": layers,
+                "layer_range": [a, c],
+                "estimated_weight_mib": need_i,
+                "layer_ms": b.layer_ms,
+                "rpc_rtt_ms": b.rpc_rtt_ms,
+                "shared_group": b.shared_group,
+                "predicted": True,
             }
         )
-    have = sum(device["usable_mib"] for device in devices)
-    if size_mib > have + 1e-6:
-        raise InsufficientCapacity(size_mib, float(have))
-    devices = [device for device in devices if device["weight"] > 0]
-    if devices:
-        assign(devices, size_mib)
-    return devices
+
+    # Devices not selected among eligible → excluded with reason
+    selected_eps = {d["endpoint"] for d in assigned}
+    for b in eligible:
+        if b.endpoint not in selected_eps:
+            plan.excluded.append(
+                {
+                    "endpoint": b.endpoint,
+                    "kind": b.kind,
+                    "reason": "Not selected by scheduler for this mode",
+                }
+            )
+
+    plan.ok = True
+    plan.devices = assigned
+    plan.tensor_split = ",".join(str(p) for p in split_parts)
+    plan.estimated_time_ms = comp + rpc if math.isfinite(obj) else None
+    plan.rpc_overhead_ms = rpc
+    return plan
+
+
+def with_shares(
+    raw: list[dict],
+    size_mib: float,
+    phone_hosts: set[str] | None = None,
+    *,
+    n_layers: int | None = None,
+    mode: ScheduleMode = "fastest",
+    ctx: int = 2048,
+    kv_mib: float | None = None,
+    online_endpoints: set[str] | None = None,
+    layer_ms_by_endpoint: dict[str, float] | None = None,
+    rtt_by_endpoint: dict[str, float] | None = None,
+    min_devices: int = 2,
+    layer_sizes_mib: list[float] | None = None,
+) -> list[dict]:
+    """Compatibility wrapper: place `size_mib` across online devices.
+
+    Only online RPC workers are eligible. Raises InsufficientCapacity if the
+    model cannot be placed under the chosen mode.
+    """
+    layers = n_layers
+    if layers is None:
+        # Heuristic block count when GGUF profile is unavailable.
+        layers = max(1, int(round(size_mib / 80.0))) if size_mib > 0 else 1
+
+    # If caller didn't pass online set, treat worker==down / online==False as offline;
+    # devices without those flags stay eligible (RPC list implies they answered).
+    plan = schedule_layers(
+        raw,
+        model_mib=size_mib,
+        n_layers=layers,
+        layer_sizes_mib=layer_sizes_mib,
+        mode=mode,
+        ctx=ctx,
+        kv_mib=kv_mib,
+        phone_hosts=phone_hosts,
+        online_endpoints=online_endpoints,
+        layer_ms_by_endpoint=layer_ms_by_endpoint,
+        rtt_by_endpoint=rtt_by_endpoint,
+        min_devices=min_devices,
+    )
+    if not plan.ok:
+        raise InsufficientCapacity(plan.need_mib or size_mib, plan.have_mib, plan.error)
+    return plan.devices
 
 
 def list_devices() -> list[dict]:
@@ -161,12 +733,13 @@ def model_mib() -> float:
 
 
 def assign(devices: list[dict], size_mib: float) -> list[int]:
-    """Return relative tensor-split integers, one per device, in list order."""
-    weights = [d["weight"] for d in devices]
+    """Legacy helper: proportional split by usable_mib (no GPU boost), capped."""
+    weights = [max(0, int(d.get("weight") or d.get("usable_mib") or 0)) for d in devices]
     caps = [
-        min(1.0, d["usable_mib"] / size_mib) if size_mib > 0 else 1.0 for d in devices
+        min(1.0, float(d["usable_mib"]) / size_mib) if size_mib > 0 else 1.0
+        for d in devices
     ]
-    total_w = sum(weights)
+    total_w = sum(weights) or 1
     fractions = [w / total_w for w in weights]
     for _ in range(len(devices) + 1):
         excess = 0.0
@@ -203,9 +776,9 @@ def main() -> None:
     print(f"model {size:.1f} MiB")
     for device in devices:
         print(
-            f"{device['id']:5} {device['kind']:11} {device['total_mib']:5} MiB  "
-            f"weight {device['weight']}  share {device['share'] * 100:5.1f}%  "
-            f"split {device['split']}"
+            f"{device.get('id',''):5} {device['kind']:11} {device.get('total_mib',0):5} MiB  "
+            f"usable {device.get('usable_mib',0):.0f}  share {device['share'] * 100:5.1f}%  "
+            f"layers {device.get('layers', '?')}  split {device['split']}"
         )
     split = ",".join(str(part) for part in parts)
     print(f"tensor-split {split}")

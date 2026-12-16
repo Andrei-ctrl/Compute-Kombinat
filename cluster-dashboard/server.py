@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import io
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 import os
 import re
 import socket
@@ -16,6 +17,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,6 +36,14 @@ MAX_MESSAGES = 40
 MAX_MESSAGE_CHARS = 100_000
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 ROOT = Path(__file__).resolve().parent
+_SOURCE_PATH = Path(__file__).resolve()
+_BACKEND_STARTED_AT = datetime.now(timezone.utc).isoformat()
+try:
+    _LOADED_SOURCE_MTIME_NS = _SOURCE_PATH.stat().st_mtime_ns
+    _LOADED_SOURCE_ERROR = None
+except OSError as exc:
+    _LOADED_SOURCE_MTIME_NS = -1
+    _LOADED_SOURCE_ERROR = f"stat failed: {type(exc).__name__}: {exc}"
 MUSIC_DIR = ROOT.parent / "music"
 _AUDIO_TYPES = {
     ".mp3": "audio/mpeg",
@@ -47,25 +57,64 @@ _AUDIO_TYPES = {
 def music_file() -> Path | None:
     if not MUSIC_DIR.is_dir():
         return None
+    # Prefer march.* when present; ignore backups (.bak) and empty placeholders.
     tracks = sorted(
         path for path in MUSIC_DIR.iterdir()
-        if path.is_file() and path.suffix.lower() in _AUDIO_TYPES
+        if path.is_file()
+        and path.suffix.lower() in _AUDIO_TYPES
+        and path.stat().st_size > 0
+        and not path.name.lower().endswith(".bak")
     )
+    preferred = [path for path in tracks if path.stem.lower() == "march"]
+    if preferred:
+        return preferred[0]
     return tracks[0] if tracks else None
 
 
 sys.path.insert(0, str(ROOT))
+from core_profile import get_core_profile  # noqa: E402
+from distributed import (  # noqa: E402
+    LOAD_FAILURE_OBSERVATION_SOURCE,
+    LoadFailureObservation,
+    inference_session,
+    inference_active_count,
+    list_gguf_models,
+    llama_base_url,
+    load_model as load_llama_model,
+    note_inference_failure,
+    openai_sse_to_ndjson_lines,
+    quarantined_worker_endpoint,
+    recover_worker_loss,
+    start_download as start_llama_download,
+    status_dict as llama_status,
+    unload as unload_llama,
+)
+from watchdog import (  # noqa: E402
+    HANDSHAKE_FAILED as WATCHDOG_HANDSHAKE_FAILED,
+    build_workers_status,
+    collect_candidates,
+)
+import worker_states  # noqa: E402
+from recovery import LOSS_MID_GENERATION  # noqa: E402
 from envfile import env  # noqa: E402
-from layer_split import SERVER_HOSTS, InsufficientCapacity, with_shares  # noqa: E402
+from layer_split import SERVER_HOSTS, schedule_layers  # noqa: E402
+import schedule_profiles as adaptive_schedule_profiles  # noqa: E402
+from memory_accounting import (  # noqa: E402
+    cluster_capacity,
+    correct_mobile_device_memory,
+    estimate_mobile_available_mib,
+)
 OLLAMA = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
 TAILSCALE = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe"
 SSH_HOST = env("SSH_HOST")
 RPC_ENDPOINTS = env("RPC_ENDPOINTS")
 LLAMA_CLI = env("LLAMA_CLI")
+LOCAL_LLAMA_CLI = env("LOCAL_LLAMA_CLI")
 MODEL_PATH = env("MODEL_PATH")
 PC_NAME = env("PC_NAME")
 SERVER_NAME = env("SERVER_NAME")
 PHONE_NAME = env("PHONE_NAME")
+PHONE_HOST = env("PHONE_HOST")
 PC_ENDPOINT = env("PC_ENDPOINT")
 PHONE_ENDPOINT = env("PHONE_ENDPOINT")
 SERVER_ENDPOINT = env("SERVER_ENDPOINT")
@@ -87,22 +136,31 @@ LAYER_NAMES = {
     "server-gpu": "GTX 960M",
     "pc-cpu": "CPU",
     "server-cpu": "CPU",
-    "phone": "Metal",
+    "phone": "Phone GPU",
     "cpu": "CPU",
     "extra-gpu": "GPU",
     "extra-cpu": "CPU",
 }
 
+MOBILE_OS = {"android", "ios"}
+LIVE_WORKER_TTL = 12.0
+
 # Tailscale names we know how to describe. Anything else still appears.
 ROLES = {
     PC_NAME: "This PC · Ollama and a CPU worker",
     SERVER_NAME: "Ubuntu server · llama.cpp",
-    PHONE_NAME: "iPhone 15 · PrivateLM worker",
-    "cursor-cloud-agent": "Cloud agent",
+}
+
+# Not compute nodes — hide from the collective list.
+HIDDEN_PEERS = {
+    "cursor-agent",
+    "cursor-cloud-agent",
 }
 
 _lock = threading.Lock()
 _state_lock = threading.Lock()
+SCHEDULE_MODES = ("fastest", "max_capacity", "balanced", "all_workers")
+
 _cache = {
     "rpc_at": 0.0,
     "rpc": [],
@@ -112,6 +170,13 @@ _cache = {
     "endpoints": "",
     "extra": [],
     "scanned_ips": [],
+    "live": [],
+    "live_at": 0.0,
+    "phone_hosts": set(),
+    "schedule_mode": "fastest",
+    "schedule_model": "",
+    "auto_distribute": True,
+    "schedule_plan": None,
 }
 _job = {"running": False, "action": "", "ok": None, "message": "", "model": ""}
 
@@ -156,6 +221,97 @@ def port_open(host: str, port: int, timeout: float = 1.2) -> bool:
         return False
 
 
+def backend_info_payload() -> dict:
+    current_mtime_ns = -1
+    errors = [_LOADED_SOURCE_ERROR] if _LOADED_SOURCE_ERROR else []
+    try:
+        current_mtime_ns = _SOURCE_PATH.stat().st_mtime_ns
+    except OSError as exc:
+        errors.append(f"stat failed: {type(exc).__name__}: {exc}")
+    else:
+        try:
+            _SOURCE_PATH.read_bytes()
+        except OSError as exc:
+            errors.append(f"read failed: {type(exc).__name__}: {exc}")
+    stale = (
+        _LOADED_SOURCE_MTIME_NS < 0
+        or current_mtime_ns < 0
+        or current_mtime_ns != _LOADED_SOURCE_MTIME_NS
+        or bool(errors)
+    )
+    return {
+        "api_schema_version": 2,
+        "source_stale": stale,
+        "loaded_source_mtime_ns": _LOADED_SOURCE_MTIME_NS,
+        "current_source_mtime_ns": current_mtime_ns,
+        "started_at": _BACKEND_STARTED_AT,
+        "source_error": "; ".join(errors) if errors else None,
+    }
+
+
+def local_pc_worker_status(
+    tailscale_online: bool,
+    endpoint: str,
+    endpoint_reachable: bool,
+    discovered_worker: bool,
+) -> dict:
+    online = bool(tailscale_online)
+    worker = "up" if endpoint_reachable or discovered_worker else "down"
+    diagnostic = None
+    if worker == "down":
+        detail = f"Local RPC endpoint {endpoint} is not responding."
+        if online:
+            detail += " The Tailscale peer is online; this is a separate worker health check."
+        diagnostic = {
+            "status": "endpoint_unreachable",
+            "endpoint": endpoint,
+            "detail": detail,
+        }
+    return {
+        "online": online,
+        "tailscale_online": online,
+        "worker": worker,
+        "worker_diagnostic": diagnostic,
+    }
+
+
+def is_mobile_os(os_name: str | None) -> bool:
+    return (os_name or "").lower() in MOBILE_OS
+
+
+def peer_role(name: str, os_name: str) -> str:
+    if name in ROLES:
+        return ROLES[name]
+    if name == PHONE_NAME or is_mobile_os(os_name):
+        kind = (os_name or "").lower()
+        if kind == "ios":
+            label = "iPhone"
+        elif kind == "android":
+            label = "Android"
+        else:
+            label = os_name or "Phone"
+        return f"{label} · PrivateLM worker"
+    return os_name or "tailnet device"
+
+
+def unit_title(name: str, os_name: str) -> str:
+    if name == PC_NAME:
+        return "Worker Brigade"
+    if name == SERVER_NAME:
+        return "Central Plant"
+    if name == PHONE_NAME or is_mobile_os(os_name):
+        return "Mobile Unit"
+    return "Unit"
+
+
+def phone_gpu_label(os_name: str | None) -> str:
+    if (os_name or "").lower() == "ios":
+        return "Apple GPU (Metal)"
+    if (os_name or "").lower() == "android":
+        return "GPU (Vulkan)"
+    return "Phone GPU"
+
+
 def tailscale_peers() -> list[dict]:
     proc = run([str(TAILSCALE), "status"], timeout=8)
     peers = []
@@ -164,6 +320,8 @@ def tailscale_peers() -> list[dict]:
         if not match:
             continue
         ip, name, _user, os_name, status = match.groups()
+        if name in HIDDEN_PEERS:
+            continue
         offline = status.lower().startswith("offline")
         peers.append(
             {
@@ -172,7 +330,8 @@ def tailscale_peers() -> list[dict]:
                 "os": os_name,
                 "status": status.strip(),
                 "online": not offline,
-                "role": ROLES.get(name, os_name),
+                "role": peer_role(name, os_name),
+                "unit_title": unit_title(name, os_name),
             }
         )
     return peers
@@ -261,53 +420,154 @@ def worker_ports() -> list[int]:
 
 
 def rpc_targets() -> str:
-    saved = _cache.get("endpoints") or ""
-    return saved or RPC_ENDPOINTS
+    """Endpoints for llama-cli --rpc: currently live workers only."""
+    with _lock:
+        live = list(_cache.get("live") or [])
+        saved = _cache.get("endpoints") or ""
+    if live:
+        return ",".join(row["endpoint"] for row in live if row.get("endpoint"))
+    return saved
 
 
-def discover_extra_workers() -> dict:
-    """Online Tailscale machines that are not the three configured workers."""
+def local_llama_cli() -> Path | None:
+    """Windows llama-cli used when the Ubuntu SSH host is offline."""
+    candidates = []
+    if LOCAL_LLAMA_CLI:
+        candidates.append(Path(LOCAL_LLAMA_CLI))
+    home = Path.home()
+    candidates.extend(
+        [
+            home / "llama-b11200-win" / "llama-cli.exe",
+            home / "llama-b11200-win-vulkan" / "llama-cli.exe",
+            home / "llama-b11200-win-cuda" / "llama-cli.exe",
+            Path(r"D:\Thesis project\tools\llama-cpp-cuda124\llama-cli.exe"),
+        ]
+    )
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
+def parse_rpc_devices(text: str) -> list[dict]:
+    devices = []
+    for line in text.splitlines():
+        match = re.search(
+            r"(RPC\d+):\s+(\S+)\s+\((\d+)\s+MiB,\s+(\d+)\s+MiB free\)",
+            line,
+        )
+        if match:
+            devices.append(
+                {
+                    "id": match.group(1),
+                    "endpoint": match.group(2),
+                    "total_mib": int(match.group(3)),
+                    "free_mib": int(match.group(4)),
+                }
+            )
+    return devices
+
+
+def _probe_worker(item: tuple[dict, str, int]) -> dict | None:
+    peer, host, port = item
+    if not port_open(host, port, timeout=1.2):
+        return None
+    # Keep the peer's Tailscale IP in the endpoint so RPC and UI match,
+    # except when the worker is this PC (llama listens on loopback).
+    endpoint_host = "127.0.0.1" if peer["name"] == PC_NAME else peer["ip"]
+    if peer["name"] == PC_NAME and host == "127.0.0.1":
+        endpoint_host = "127.0.0.1"
+    return {
+        "name": peer["name"],
+        "ip": peer["ip"],
+        "os": peer.get("os") or "",
+        "port": port,
+        "endpoint": f"{endpoint_host}:{port}",
+        "mobile": is_mobile_os(peer.get("os")) or peer["name"] == PHONE_NAME,
+    }
+
+
+def discover_live_workers(force: bool = False) -> list[dict]:
+    """Probe every online Tailscale peer for PrivateLM / ggml-rpc ports."""
+    now = time.time()
+    with _lock:
+        cached = list(_cache.get("live") or [])
+        if not force and cached and now - float(_cache.get("live_at") or 0) < LIVE_WORKER_TTL:
+            return cached
+
     peers = tailscale_peers()
-    known_names = {name for name in (PC_NAME, SERVER_NAME, PHONE_NAME) if name}
-    known_hosts = known_worker_hosts()
-    others = []
-    probes = []
+    probes: list[tuple[dict, str, int]] = []
     for peer in peers:
         if not peer.get("online"):
             continue
-        if peer["name"] in known_names or peer["ip"] in known_hosts:
-            continue
-        others.append(peer)
         for port in worker_ports():
-            probes.append((peer, port))
+            host = "127.0.0.1" if peer["name"] == PC_NAME else peer["ip"]
+            probes.append((peer, host, port))
 
-    def hit(item: tuple[dict, int]) -> dict | None:
-        peer, port = item
-        if not port_open(peer["ip"], port, timeout=1.2):
-            return None
-        return {
-            "name": peer["name"],
-            "ip": peer["ip"],
-            "os": peer.get("os") or "",
-            "port": port,
-            "endpoint": f"{peer['ip']}:{port}",
-        }
-
-    added = []
+    added: list[dict] = []
     if probes:
-        workers = min(8, len(probes))
+        workers = min(12, len(probes))
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            for row in pool.map(hit, probes):
+            for row in pool.map(_probe_worker, probes):
                 if row:
                     added.append(row)
+
+    # One endpoint per ip:port; prefer the first hit.
+    seen: set[str] = set()
+    unique: list[dict] = []
+    for row in added:
+        if row["endpoint"] in seen:
+            continue
+        seen.add(row["endpoint"])
+        unique.append(row)
+
+    phone_hosts = {
+        row["ip"]
+        for row in unique
+        if row.get("mobile") or is_mobile_os(row.get("os"))
+    }
+    if PHONE_PROBE_HOST:
+        phone_hosts.add(PHONE_PROBE_HOST)
+    if PHONE_HOST:
+        phone_hosts.add(PHONE_HOST)
+
+    with _lock:
+        _cache["live"] = unique
+        _cache["live_at"] = now
+        _cache["extra"] = [
+            row for row in unique if row["name"] not in {PC_NAME, SERVER_NAME}
+        ]
+        _cache["scanned_ips"] = [peer["ip"] for peer in peers if peer.get("online")]
+        _cache["endpoints"] = merge_rpc_endpoints(unique)
+        _cache["phone_hosts"] = phone_hosts
+    return unique
+
+
+def discover_extra_workers() -> dict:
+    """Online Tailscale machines beyond the configured PC/server, with open ports."""
+    peers = tailscale_peers()
+    known_names = {name for name in (PC_NAME, SERVER_NAME) if name}
+    live = discover_live_workers(force=True)
+    others = [
+        peer
+        for peer in peers
+        if peer.get("online") and peer["name"] not in known_names
+    ]
+    added = [row for row in live if row["name"] not in known_names]
     return {"others": others, "added": added}
 
 
 def merge_rpc_endpoints(added: list[dict]) -> str:
+    """Active RPC target list from workers that answered a port probe.
+
+    Dead hosts from .env must not be mixed in: llama-cli --list-devices
+    aborts when any endpoint in --rpc is unreachable.
+    """
     seen: set[str] = set()
     ordered = []
-    for endpoint in configured_rpc_endpoints() + [row["endpoint"] for row in added]:
-        if endpoint in seen:
+    for row in added:
+        endpoint = row.get("endpoint") or ""
+        if not endpoint or endpoint in seen:
             continue
         seen.add(endpoint)
         ordered.append(endpoint)
@@ -334,48 +594,147 @@ def scan_message(others: list[dict], added: list[dict], devices: list[dict]) -> 
     )
 
 
+def _list_rpc_devices(targets: str) -> list[dict]:
+    """Ask llama-cli for device memory on a comma-separated --rpc list."""
+    if not targets:
+        return []
+    devices: list[dict] = []
+    local = local_llama_cli()
+    if local is not None:
+        try:
+            # Recent llama.cpp builds only print RPC devices in verbose mode.
+            # Without it a probe can report the local GPU alone and make the
+            # scheduler reject a model that fits across the RPC workers.
+            proc = run(
+                [str(local), "--rpc", targets, "--list-devices", "--verbose"],
+                timeout=25,
+            )
+            devices = parse_rpc_devices(proc.stdout or "")
+            if not devices:
+                devices = parse_rpc_devices((proc.stderr or "") + "\n" + (proc.stdout or ""))
+        except (subprocess.TimeoutExpired, OSError):
+            devices = []
+    if devices:
+        return devices
+    if SSH_HOST and LLAMA_CLI:
+        try:
+            proc = run(
+                [
+                    "ssh",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "ConnectTimeout=8",
+                    SSH_HOST,
+                    f"{LLAMA_CLI} --rpc {targets} --list-devices --verbose",
+                ],
+                timeout=25,
+            )
+            devices = parse_rpc_devices(proc.stdout or "")
+        except (subprocess.TimeoutExpired, OSError):
+            devices = []
+    return devices
+
+
+def observe_load_failure(endpoints: list[str]) -> LoadFailureObservation:
+    """Collect endpoint-scoped diagnostics without changing launch membership."""
+    reachability: list[tuple[str, bool | None]] = []
+    for endpoint in endpoints:
+        try:
+            host_port = endpoint_host_port(endpoint)
+            if host_port is None:
+                reachable = None
+            elif not port_open(*host_port):
+                reachable = False
+            else:
+                devices = _list_rpc_devices(endpoint)
+                reachable = True if devices else None
+        except Exception:
+            reachable = None
+        reachability.append((endpoint, reachable))
+    return LoadFailureObservation(
+        source=LOAD_FAILURE_OBSERVATION_SOURCE,
+        core_endpoints=tuple(endpoints),
+        endpoint_reachability=tuple(reachability),
+    )
+
+
+def _list_rpc_devices_resilient(targets: str) -> list[dict]:
+    """List devices even when one dead/malformed RPC peer would abort a joint query.
+
+    llama-cli --list-devices fails the whole call if any endpoint in --rpc is
+    unreachable or returns a bad handshake. Probe jointly first, then fall back
+    to per-endpoint queries and merge the answers that work.
+    """
+    joint = _list_rpc_devices(targets)
+    if joint:
+        return joint
+    endpoints = [part.strip() for part in targets.split(",") if part.strip()]
+    if len(endpoints) <= 1:
+        return joint
+    merged: list[dict] = []
+    seen: set[str] = set()
+    for endpoint in endpoints:
+        hostport = endpoint_host_port(endpoint)
+        if hostport and not port_open(hostport[0], hostport[1], timeout=0.8):
+            continue
+        for row in _list_rpc_devices(endpoint):
+            ep = str(row.get("endpoint") or "")
+            rid = str(row.get("id") or "")
+            key = f"{ep}|{rid}" if rid else ep
+            if not ep or key in seen:
+                continue
+            seen.add(key)
+            merged.append(row)
+    # Re-number globally when falling back to per-host probes (ids may repeat).
+    for index, row in enumerate(merged):
+        row["id"] = f"RPC{index}"
+    return merged
+
+
 def refresh_rpc(force: bool = False) -> list[dict]:
     now = time.time()
     with _lock:
         if not force and now - _cache["rpc_at"] < 20 and _cache["rpc"]:
             return list(_cache["rpc"])
-        targets = rpc_targets()
-    devices = []
-    try:
-        proc = run(
-            [
-                "ssh",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=8",
-                SSH_HOST,
-                f"{LLAMA_CLI} --rpc {targets} --list-devices",
-            ],
-            timeout=25,
+    # Ensure the live worker list is current before building --rpc targets.
+    discover_live_workers(force=force)
+    targets = rpc_targets()
+    if not targets:
+        with _lock:
+            if force:
+                _cache["rpc"] = []
+                return []
+            return list(_cache["rpc"] or [])
+
+    devices = _list_rpc_devices_resilient(targets)
+    with _lock:
+        live_rows = list(_cache.get("live") or [])
+        phone_hosts = set(_cache.get("phone_hosts") or set())
+    endpoint_os: dict[str, str] = {}
+    for row in live_rows:
+        os_name = str(row.get("os") or "")
+        if row.get("endpoint"):
+            endpoint_os[str(row["endpoint"])] = os_name
+        if row.get("ip"):
+            endpoint_os[str(row["ip"])] = os_name
+        if row.get("mobile") or is_mobile_os(os_name):
+            if row.get("ip"):
+                phone_hosts.add(str(row["ip"]))
+    if devices:
+        devices = correct_mobile_device_memory(
+            devices,
+            phone_hosts=phone_hosts,
+            endpoint_os=endpoint_os,
         )
-        for line in proc.stdout.splitlines():
-            match = re.search(
-                r"(RPC\d+):\s+(\S+)\s+\((\d+)\s+MiB,\s+(\d+)\s+MiB free\)",
-                line,
-            )
-            if match:
-                devices.append(
-                    {
-                        "id": match.group(1),
-                        "endpoint": match.group(2),
-                        "total_mib": int(match.group(3)),
-                        "free_mib": int(match.group(4)),
-                    }
-                )
-    except (subprocess.TimeoutExpired, OSError):
-        devices = []
+
     with _lock:
         if devices:
             _cache["rpc"] = devices
             _cache["rpc_at"] = time.time()
             return list(devices)
         if force:
+            _cache["rpc"] = []
             return []
         return list(_cache["rpc"] or [])
 
@@ -468,9 +827,140 @@ def listen_addresses(port: int) -> list[str]:
     return found
 
 
-def layer_note(machines: list[dict]) -> str:
+def normalize_schedule_mode(mode: str | None) -> str:
+    text = (mode or "").strip().lower().replace("-", "_").replace(" ", "_")
+    aliases = {
+        "fast": "fastest",
+        "speed": "fastest",
+        "capacity": "max_capacity",
+        "max": "max_capacity",
+        "balance": "balanced",
+        "all": "all_workers",
+        "everyone": "all_workers",
+    }
+    text = aliases.get(text, text)
+    return text if text in SCHEDULE_MODES else "fastest"
+
+
+_RUNTIME_VERSION_CACHE: dict[
+    tuple[str, int], tuple[float, str | None, str | None]
+] = {}
+_RUNTIME_VERSION_CACHE_LOCK = threading.Lock()
+
+
+def _llama_runtime_version(status: dict) -> tuple[str | None, str | None]:
+    if not status.get("running"):
+        return None, None
+    if (
+        status.get("healthy") is not True
+        or status.get("orphan") is True
+    ):
+        return None, "Runtime version is unavailable for an unhealthy or orphan coordinator."
+    url = str(status.get("url") or "").rstrip("/")
+    pid = status.get("pid")
+    if not url or isinstance(pid, bool) or not isinstance(pid, int):
+        return None, "Runtime version probe requires the dashboard coordinator PID and URL."
+    key = (url, pid)
+    now = time.monotonic()
+    with _RUNTIME_VERSION_CACHE_LOCK:
+        cached = _RUNTIME_VERSION_CACHE.get(key)
+        if cached and now - cached[0] < 30:
+            return cached[1], cached[2]
+
+    version = None
+    error = None
+    try:
+        with urllib.request.urlopen(f"{url}/version", timeout=1.5) as response:
+            payload = json.loads(response.read(4096).decode("utf-8", errors="replace"))
+        candidate = payload.get("version") if isinstance(payload, dict) else None
+        if isinstance(candidate, str) and candidate.strip():
+            version = candidate.strip()
+        else:
+            error = "Runtime version endpoint returned no version string."
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        error = f"Runtime version probe failed: {exc}"
+
+    with _RUNTIME_VERSION_CACHE_LOCK:
+        _RUNTIME_VERSION_CACHE[key] = (time.monotonic(), version, error)
+    return version, error
+
+
+def adaptive_scheduler_state(
+    schedule_mode: str,
+    llama: dict | None = None,
+) -> dict:
+    """Expose measured benchmark history and conservative profile evidence."""
+    selected = {
+        "fastest": "express",
+        "balanced": "balanced",
+        "max_capacity": "maximum_capacity",
+    }.get(normalize_schedule_mode(schedule_mode))
+    status = llama if isinstance(llama, dict) else {}
+    runtime_version, runtime_version_error = _llama_runtime_version(status)
+    fingerprint = adaptive_schedule_profiles.current_fingerprint_from_status(
+        status,
+        runtime_version=runtime_version,
+    )
+    runs = adaptive_schedule_profiles.read_benchmark_runs()
+    history = adaptive_schedule_profiles.benchmark_history_records(runs)
+    profiles = adaptive_schedule_profiles.build_api_profiles(
+        runs,
+        selected=selected,
+        fingerprint=fingerprint,
+    )
+    return {
+        "schedule_fingerprint": fingerprint,
+        "schedule_fingerprint_error": runtime_version_error,
+        "benchmark_history": history,
+        "schedule_profiles": profiles,
+    }
+
+
+def machine_free_bytes(machine: dict) -> int:
+    """Free bytes for one machine without double-counting unified mobile pools.
+
+    Mobile / gpu_only units expose the same physical pool as both ram_* and
+    gpus[]; count it once via ram_free. Discrete GPUs on non-mobile hosts are
+    added on top of system RAM.
+    """
+    ram_free = int(machine.get("ram_free") or 0)
+    if machine.get("mobile") or machine.get("gpu_only"):
+        return ram_free
+    free = ram_free
+    for gpu in machine.get("gpus") or []:
+        if gpu.get("note"):
+            continue
+        free += int(gpu.get("free") or 0)
+    return free
+
+
+def cluster_memory_summary(
+    machines: list[dict],
+    *,
+    available_for_model_bytes: int | None = None,
+) -> dict:
+    """Cluster free-memory figures with online-worker and model budgets."""
+    total_free = 0
+    online_workers = 0
+    for machine in machines:
+        if not machine.get("online"):
+            continue
+        free = machine_free_bytes(machine)
+        total_free += free
+        if machine.get("worker") == "up":
+            online_workers += free
+    return {
+        "memory_total_free_bytes": total_free,
+        "memory_online_workers_bytes": online_workers,
+        "memory_available_for_model_bytes": available_for_model_bytes,
+    }
+
+
+def layer_note(machines: list[dict], *, mode: str = "fastest") -> str:
     bits = []
     for machine in machines:
+        if machine.get("worker") != "up":
+            continue
         share = machine.get("layer_share")
         if not share:
             continue
@@ -480,17 +970,176 @@ def layer_note(machines: list[dict]) -> str:
         label = f"{machine['name']} {share * 100:.0f}%"
         bits.append(f"{label} ({parts})" if parts else label)
     lead = (
-        "Shares follow the free memory of devices that answered. "
-        "A GPU counts its free memory three times. "
+        f"Predicted shares ({mode}) follow usable free memory on online RPC workers. "
+        "GPU memory is not boosted. "
     )
     if not bits:
-        return lead + "No RPC device answered, so nothing is assigned."
+        return lead + "No online RPC worker has a predicted allocation."
     return lead + " ".join(bits) + "."
 
 
 def device_bytes(dev: dict) -> tuple[int, int]:
     scale = 1024 * 1024
     return dev["total_mib"] * scale, dev["free_mib"] * scale
+
+
+def _online_worker_endpoints(machines: list[dict], rpc: list[dict]) -> set[str]:
+    """Endpoints belonging to machines whose RPC worker is up."""
+    up_ips: set[str] = set()
+    up_names: set[str] = set()
+    for machine in machines:
+        if machine.get("worker") != "up":
+            continue
+        if machine.get("ip"):
+            up_ips.add(machine["ip"])
+        if machine.get("name"):
+            up_names.add(machine["name"])
+        # Local PC often reports via 127.0.0.1
+        if PC_NAME and machine.get("name") == PC_NAME:
+            up_ips.update({"127.0.0.1", "localhost"})
+        if SERVER_NAME and machine.get("name") == SERVER_NAME:
+            up_ips.update({"127.0.0.1", "localhost"})
+            if SERVER_PROBE_HOST:
+                up_ips.add(SERVER_PROBE_HOST)
+    endpoints: set[str] = set()
+    for device in rpc:
+        endpoint = str(device.get("endpoint") or "")
+        if not endpoint:
+            continue
+        host = endpoint.rsplit(":", 1)[0]
+        named = LAYER_ENDPOINTS.get(
+            next((n for n in up_names if LAYER_ENDPOINTS.get(n) == endpoint), ""),
+            "",
+        )
+        if host in up_ips or endpoint == named or endpoint in {
+            LAYER_ENDPOINTS.get(n) for n in up_names if LAYER_ENDPOINTS.get(n)
+        }:
+            endpoints.add(endpoint)
+    return endpoints
+
+
+def _model_size_mib(model_id: str) -> float | None:
+    """Resolve catalog/disk size for a GGUF id; None if unknown / unset."""
+    text = (model_id or "").strip()
+    if not text:
+        return None
+    for row in list_gguf_models():
+        if text in {row.get("id"), row.get("filename"), row.get("name"), row.get("path")}:
+            size = row.get("size_bytes")
+            if size:
+                return float(size) / (1024 * 1024)
+    path = Path(text)
+    if path.is_file():
+        return path.stat().st_size / (1024 * 1024)
+    return None
+
+
+def _actual_shares_by_endpoint(llama: dict) -> dict[str, dict]:
+    """Map endpoint → actual loaded share from llama-server logs when available."""
+    if not isinstance(llama, dict):
+        return {}
+    actual = llama.get("actual") or llama.get("actual_allocation")
+    placement = llama.get("placement") if isinstance(llama.get("placement"), dict) else {}
+    predicted = list(placement.get("predicted_devices") or placement.get("devices") or [])
+    out: dict[str, dict] = {}
+    if isinstance(actual, dict) and actual.get("devices"):
+        total_layers = sum(int(d.get("layers") or 0) for d in actual["devices"]) or 0
+        pred_by_id = {str(d.get("id") or ""): d for d in predicted if d.get("id")}
+        for i, device in enumerate(actual["devices"]):
+            pred = pred_by_id.get(str(device.get("id") or ""))
+            if pred is None and i < len(predicted):
+                pred = predicted[i]
+            endpoint = (pred or {}).get("endpoint") or device.get("endpoint")
+            if not endpoint:
+                continue
+            layers = device.get("layers")
+            share = None
+            if layers is not None and total_layers > 0:
+                share = float(layers) / float(total_layers)
+            elif device.get("share") is not None:
+                share = float(device["share"])
+            kind = (pred or {}).get("kind") or device.get("kind") or ""
+            out[endpoint] = {
+                "share": share,
+                "split": device.get("split"),
+                "layers": layers,
+                "kind": kind,
+                "name": LAYER_NAMES.get(kind, kind or "device"),
+            }
+        return out
+    # No parsed actual yet — do not treat predicted placement as actual.
+    return out
+
+
+def attach_layer_allocation(
+    item: dict,
+    parts: list[dict],
+    *,
+    actual_by_endpoint: dict[str, dict] | None = None,
+) -> None:
+    """Attach predicted (and optional actual) layer shares only for online workers."""
+    item["layer_share"] = None
+    item["layer_parts"] = []
+    item["layer_predicted"] = None
+    item["layer_actual"] = None
+    item["layer_actual_parts"] = []
+    if item.get("worker") != "up":
+        return
+    if parts:
+        predicted = sum(part.get("share") or 0 for part in parts)
+        item["layer_share"] = predicted
+        item["layer_predicted"] = predicted
+        item["layer_parts"] = [
+            {
+                "name": LAYER_NAMES.get(part["kind"], part["kind"]),
+                "share": part["share"],
+                "layers": part.get("layers"),
+                "predicted": True,
+            }
+            for part in parts
+        ]
+    actual_parts = []
+    actual_total = 0.0
+    for part in parts or []:
+        actual = (actual_by_endpoint or {}).get(part.get("endpoint") or "")
+        if not actual or actual.get("share") is None:
+            continue
+        share = float(actual["share"])
+        actual_total += share
+        actual_parts.append(
+            {
+                "name": actual.get("name") or LAYER_NAMES.get(part.get("kind") or "", part.get("kind") or ""),
+                "share": share,
+                "layers": actual.get("layers"),
+                "predicted": False,
+            }
+        )
+    # Also match by peer endpoints when predicted parts are empty but actual exists
+    if not actual_parts and actual_by_endpoint:
+        for endpoint, actual in actual_by_endpoint.items():
+            host = endpoint.rsplit(":", 1)[0]
+            peer_ip = item.get("ip")
+            named = LAYER_ENDPOINTS.get(item.get("name") or "", "")
+            local_ok = (
+                (PC_NAME and item.get("name") == PC_NAME and host in {"127.0.0.1", "localhost"})
+                or (SERVER_NAME and item.get("name") == SERVER_NAME and host in {"127.0.0.1", "localhost", SERVER_PROBE_HOST or ""})
+            )
+            if endpoint == named or host == peer_ip or local_ok:
+                if actual.get("share") is None:
+                    continue
+                share = float(actual["share"])
+                actual_total += share
+                actual_parts.append(
+                    {
+                        "name": actual.get("name") or "device",
+                        "share": share,
+                        "layers": actual.get("layers"),
+                        "predicted": False,
+                    }
+                )
+    if actual_parts:
+        item["layer_actual"] = actual_total
+        item["layer_actual_parts"] = actual_parts
 
 
 def parts_for_peer(peer: dict, split_by_endpoint: dict[str, list[dict]]) -> list[dict]:
@@ -534,8 +1183,18 @@ def apply_extra_memory(item: dict, devs: list[dict]) -> None:
         ]
 
 
+def _devices_for_ip(by_endpoint: dict[str, list[dict]], ip: str) -> list[dict]:
+    return [
+        dev
+        for endpoint, group in by_endpoint.items()
+        if endpoint.rsplit(":", 1)[0] == ip
+        for dev in group
+    ]
+
+
 def build_state() -> dict:
     peers = tailscale_peers()
+    live = discover_live_workers()
     local_total, local_free = memory_status()
     srv = server_stats()
     if srv.get("ok"):
@@ -544,7 +1203,8 @@ def build_state() -> dict:
         srv = dict(_cache["server"])
         srv["stale"] = True
     rpc = refresh_rpc()
-    iphone_up = port_open(PHONE_PROBE_HOST, PHONE_PROBE_PORT) if PHONE_PROBE_HOST else False
+    with _lock:
+        rpc_observed_at = _cache.get("rpc_at") or 0.0
     pc_rpc = port_open("127.0.0.1", PC_PROBE_PORT)
     server_rpc = port_open(SERVER_PROBE_HOST, SERVER_PROBE_PORT) if SERVER_PROBE_HOST else False
     ollama = ollama_state()
@@ -552,24 +1212,34 @@ def build_state() -> dict:
     by_endpoint: dict[str, list[dict]] = {}
     for dev in rpc:
         by_endpoint.setdefault(dev["endpoint"], []).append(dev)
-    split_by_endpoint: dict[str, list[dict]] = {}
-    try:
-        shared = with_shares(rpc, SPLIT_MODEL_MIB)
-    except InsufficientCapacity:
-        shared = []
-    for dev in shared:
-        split_by_endpoint.setdefault(dev["endpoint"], []).append(dev)
 
     with _lock:
-        extra_rows = list(_cache.get("extra") or [])
-        scanned_ips = set(_cache.get("scanned_ips") or [])
+        phone_hosts = set(_cache.get("phone_hosts") or set())
         scan_message_text = _cache.get("scan_message") or ""
-    extra_ips = {row["ip"] for row in extra_rows}
-    known_names = {name for name in (PC_NAME, SERVER_NAME, PHONE_NAME) if name}
+        schedule_mode = normalize_schedule_mode(_cache.get("schedule_mode"))
+        schedule_model = str(_cache.get("schedule_model") or "")
+        auto_distribute = bool(_cache.get("auto_distribute", True))
+        cached_plan = _cache.get("schedule_plan")
+    if PHONE_HOST:
+        phone_hosts.add(PHONE_HOST)
+    if PHONE_PROBE_HOST:
+        phone_hosts.add(PHONE_PROBE_HOST)
+    for peer in peers:
+        if is_mobile_os(peer.get("os")) or peer["name"] == PHONE_NAME:
+            phone_hosts.add(peer["ip"])
 
+    live_by_ip: dict[str, list[dict]] = {}
+    live_by_name: dict[str, list[dict]] = {}
+    for row in live:
+        live_by_ip.setdefault(row["ip"], []).append(row)
+        live_by_name.setdefault(row["name"], []).append(row)
+
+    # First pass: worker status + memory (layer shares attached after scheduling).
     machines = []
     for peer in peers:
         item = dict(peer)
+        item["online"] = bool(peer.get("online"))
+        item["tailscale_online"] = item["online"]
         item["ram_total"] = None
         item["ram_free"] = None
         item["cores"] = None
@@ -578,22 +1248,32 @@ def build_state() -> dict:
         item["worker"] = None
         item["layer_share"] = None
         item["layer_parts"] = []
-        parts = parts_for_peer(peer, split_by_endpoint)
-        if parts:
-            item["layer_share"] = sum(part["share"] for part in parts)
-            item["layer_parts"] = [
-                {"name": LAYER_NAMES.get(part["kind"], part["kind"]), "share": part["share"]}
-                for part in parts
-            ]
+        item["layer_predicted"] = None
+        item["layer_actual"] = None
+        item["layer_actual_parts"] = []
+        item["mobile"] = is_mobile_os(peer.get("os")) or peer["name"] == PHONE_NAME
+        hits = live_by_name.get(peer["name"]) or live_by_ip.get(peer["ip"]) or []
         if PC_NAME and peer["name"] == PC_NAME:
             item["ram_total"] = local_total
             item["ram_free"] = local_free
             item["cores"] = os.cpu_count()
             item["gpus"] = gpus
-            devs = by_endpoint.get(PC_ENDPOINT, [])
-            item["worker"] = "up" if pc_rpc else "down"
+            local_hits = [row for row in hits if row["endpoint"].startswith("127.0.0.1:")]
+            item.update(
+                local_pc_worker_status(
+                    peer["online"],
+                    PC_ENDPOINT,
+                    pc_rpc,
+                    bool(local_hits),
+                )
+            )
+            devs = by_endpoint.get(PC_ENDPOINT, []) or _devices_for_ip(by_endpoint, "127.0.0.1")
             item["devices"] = [
-                {"endpoint": d["endpoint"], "total": d["total_mib"] * 1024 * 1024, "free": d["free_mib"] * 1024 * 1024}
+                {
+                    "endpoint": d["endpoint"],
+                    "total": d["total_mib"] * 1024 * 1024,
+                    "free": d["free_mib"] * 1024 * 1024,
+                }
                 for d in devs
             ]
         elif SERVER_NAME and peer["name"] == SERVER_NAME:
@@ -604,60 +1284,179 @@ def build_state() -> dict:
                 item["disk_total"] = srv["disk_total"]
                 item["disk_free"] = srv["disk_free"]
             listening = any(":50053" in ln for ln in srv.get("listeners", []))
-            item["worker"] = "up" if server_rpc or listening or SERVER_ENDPOINT in by_endpoint else "down"
+            item["worker"] = (
+                "up"
+                if server_rpc or listening or hits or SERVER_ENDPOINT in by_endpoint
+                else "down"
+            )
             item["gpus"] = srv.get("gpus") or [{
                 "name": "GTX 960M",
                 "total": None,
                 "free": None,
                 "note": "Driver is installed, but nvidia-smi did not answer.",
             }]
-        elif PHONE_NAME and peer["name"] == PHONE_NAME:
-            item["worker"] = "up" if iphone_up else "down"
-            devs = by_endpoint.get(PHONE_ENDPOINT, [])
+        elif item["mobile"]:
+            item["worker"] = "up" if hits else ("down" if peer["online"] else None)
+            devs = _devices_for_ip(by_endpoint, peer["ip"])
+            if not devs and peer["ip"] == PHONE_PROBE_HOST:
+                devs = by_endpoint.get(PHONE_ENDPOINT, [])
             if devs:
-                item["ram_total"] = devs[0]["total_mib"] * 1024 * 1024
-                item["ram_free"] = devs[0]["free_mib"] * 1024 * 1024
-            item["gpus"] = [{"name": "Apple GPU (Metal)", "total": item["ram_total"], "free": item["ram_free"]}] if item["worker"] == "up" else []
-        elif peer["name"] not in known_names:
-            if peer["ip"] in extra_ips:
+                # Prefer corrected RPC free (PrivateLM-style available); fall
+                # back to estimating from this peer's OS if raw heap leaked through.
+                total_mib = int(devs[0]["total_mib"])
+                free_mib = int(devs[0]["free_mib"])
+                free_mib = estimate_mobile_available_mib(
+                    total_mib, free_mib, peer.get("os")
+                )
+                item["ram_total"] = total_mib * 1024 * 1024
+                item["ram_free"] = free_mib * 1024 * 1024
+                if devs[0].get("free_mib_raw") is not None:
+                    item["ram_free_raw"] = int(devs[0]["free_mib_raw"]) * 1024 * 1024
+                item["memory_source"] = devs[0].get("memory_source") or "rpc_free"
+            if item["worker"] == "up":
+                item["gpus"] = [{
+                    "name": phone_gpu_label(peer.get("os")),
+                    "total": item["ram_total"],
+                    "free": item["ram_free"],
+                }]
+            else:
+                item["gpus"] = []
+        else:
+            if hits:
                 item["worker"] = "up"
-            elif peer["ip"] in scanned_ips:
+            elif peer["online"]:
                 item["worker"] = "down"
-            extra_devs = [
-                dev
-                for endpoint, group in by_endpoint.items()
-                if endpoint.rsplit(":", 1)[0] == peer["ip"]
-                for dev in group
-            ]
+            extra_devs = _devices_for_ip(by_endpoint, peer["ip"])
             if extra_devs:
                 apply_extra_memory(item, extra_devs)
         machines.append(item)
 
+    online_endpoints = _online_worker_endpoints(machines, rpc)
+    model_mib = _model_size_mib(schedule_model)
+    preview_mib = model_mib if model_mib is not None else SPLIT_MODEL_MIB
+    available_for_model_bytes: int | None = None
+    excluded_devices: list[dict] = []
+    schedule_plan: dict | None = None
+
+    split_by_endpoint: dict[str, list[dict]] = {}
+    if online_endpoints and (auto_distribute or model_mib is not None):
+        try:
+            plan = schedule_layers(
+                rpc,
+                model_mib=preview_mib,
+                n_layers=max(1, int(round(preview_mib / 80.0))),
+                mode=schedule_mode,  # type: ignore[arg-type]
+                phone_hosts=phone_hosts,
+                online_endpoints=online_endpoints,
+                min_devices=1 if len(online_endpoints) < 2 else 2,
+            )
+            schedule_plan = plan.as_dict()
+            excluded_devices = list(plan.excluded)
+            if model_mib is not None and plan.ok:
+                available_for_model_bytes = int(plan.have_mib * 1024 * 1024)
+            if plan.ok:
+                for dev in plan.devices:
+                    split_by_endpoint.setdefault(dev["endpoint"], []).append(dev)
+        except Exception:  # noqa: BLE001
+            # Fall back to cached optimize result if live schedule fails.
+            if isinstance(cached_plan, dict):
+                schedule_plan = cached_plan
+                excluded_devices = list(cached_plan.get("excluded") or [])
+                for dev in cached_plan.get("devices") or []:
+                    if not isinstance(dev, dict):
+                        continue
+                    split_by_endpoint.setdefault(dev["endpoint"], []).append(dev)
+                if model_mib is not None and cached_plan.get("ok"):
+                    have = cached_plan.get("have_mib")
+                    if have is not None:
+                        available_for_model_bytes = int(float(have) * 1024 * 1024)
+    elif isinstance(cached_plan, dict):
+        schedule_plan = cached_plan
+        excluded_devices = list(cached_plan.get("excluded") or [])
+        for dev in cached_plan.get("devices") or []:
+            if not isinstance(dev, dict):
+                continue
+            endpoint = dev.get("endpoint")
+            if not endpoint or endpoint not in online_endpoints:
+                continue
+            split_by_endpoint.setdefault(endpoint, []).append(dev)
+        if model_mib is not None and cached_plan.get("ok"):
+            have = cached_plan.get("have_mib")
+            if have is not None:
+                available_for_model_bytes = int(float(have) * 1024 * 1024)
+
+    llama = llama_status()
+    workers_status = build_workers_status(
+        collect_candidates(
+            live=live,
+            configured=configured_rpc_endpoints(),
+            rpc_devices=rpc,
+            named_endpoints=LAYER_ENDPOINTS,
+        ),
+        port_open=port_open,
+        list_devices=_list_rpc_devices,
+        llama=llama,
+        inference_active=inference_active_count(),
+    )
+    actual_by_endpoint = _actual_shares_by_endpoint(llama)
+    for item in machines:
+        parts = parts_for_peer(item, split_by_endpoint)
+        attach_layer_allocation(item, parts, actual_by_endpoint=actual_by_endpoint)
+
+    # Online units first, then active workers, then name.
+    machines.sort(
+        key=lambda m: (
+            0 if m.get("online") else 1,
+            0 if m.get("worker") == "up" else 1 if m.get("worker") == "down" else 2,
+            m.get("name") or "",
+        )
+    )
+
     known = [m for m in machines if m["online"] and m["ram_total"] and not m.get("gpu_only")]
-    # The phone's only pool is its Metal buffer, already stored as ram_*.
-    # Discrete VRAM is extra memory on top of system RAM.
+    # Phone GPU pools are already stored as ram_*; never add them again here.
     discrete = [
         g
         for m in machines
-        if m["name"] != PHONE_NAME
-        for g in m.get("gpus") or []
-        if g.get("total") and not g.get("note")
-    ]
-    phone_gpus = [
-        g
-        for m in machines
-        if PHONE_NAME and m["name"] == PHONE_NAME
+        if not m.get("mobile") and not m.get("gpu_only")
         for g in m.get("gpus") or []
         if g.get("total") and not g.get("note")
     ]
     discrete_total = sum(g["total"] for g in discrete)
     discrete_free = sum(g["free"] or 0 for g in discrete)
-    gpu_total = discrete_total + sum(g["total"] for g in phone_gpus)
-    gpu_free = discrete_free + sum(g["free"] or 0 for g in phone_gpus)
+    # Accelerator plate: discrete VRAM only (mobile unified RAM stays in collective memory).
+    gpu_total = discrete_total
+    gpu_free = discrete_free
+    memory = cluster_memory_summary(
+        machines,
+        available_for_model_bytes=available_for_model_bytes,
+    )
+    kv_preview = max(32.0, 64.0)  # matches schedule_layers default at ctx=2048
+    handshake_failed_eps = {
+        str(row["endpoint"])
+        for row in workers_status
+        if row.get("state") == WATCHDOG_HANDSHAKE_FAILED and row.get("endpoint")
+    }
+    memory_accounting = cluster_capacity(
+        rpc,
+        phone_hosts=phone_hosts,
+        online_endpoints=online_endpoints,
+        configured_endpoints=configured_rpc_endpoints(),
+        handshake_failed_endpoints=handshake_failed_eps,
+        kv_mib_total=kv_preview,
+        model_weight_mib=model_mib if model_mib is not None else preview_mib,
+    ).as_dict()
     with _lock:
         job = dict(_job)
+        if schedule_plan is not None:
+            _cache["schedule_plan"] = schedule_plan
+    adaptive_state = adaptive_scheduler_state(schedule_mode, llama)
     return {
         "updated": time.strftime("%H:%M:%S"),
+        "memory_observed_at": (
+            datetime.fromtimestamp(rpc_observed_at, timezone.utc).isoformat()
+            if rpc_observed_at
+            else None
+        ),
         "machines": machines,
         "online": sum(1 for m in machines if m["online"]),
         "total_machines": len(machines),
@@ -666,9 +1465,23 @@ def build_state() -> dict:
         "gpu_total": gpu_total,
         "gpu_free": gpu_free,
         "workers_up": sum(1 for m in machines if m.get("worker") == "up"),
+        **memory,
+        "memory_accounting": memory_accounting,
+        "schedule_mode": schedule_mode,
+        "schedule_model": schedule_model,
+        **adaptive_state,
+        "auto_distribute": auto_distribute,
+        "excluded_devices": excluded_devices,
+        "schedule_plan": schedule_plan,
         "rpc": rpc,
+        "workers_status": workers_status,
+        "worker_ladder": worker_states.snapshot(),
+        "inference_members": worker_states.inference_membership(),
+        "worker_ladder_states": list(worker_states.LADDER) + [worker_states.QUARANTINED],
         "ollama": ollama,
         "ollama_bind": listen_addresses(11434),
+        "llama": llama,
+        "gguf_models": list_gguf_models(),
         "cluster_models": [
             {
                 "name": "stories15M Q4_0",
@@ -677,7 +1490,7 @@ def build_state() -> dict:
             }
         ],
         "job": job,
-        "layer_note": layer_note(machines),
+        "layer_note": layer_note(machines, mode=schedule_mode),
         "scan_message": scan_message_text,
         "error": None if srv.get("ok") or srv.get("total") or server_rpc else srv.get("error"),
     }
@@ -866,12 +1679,36 @@ def load_model(name: str) -> str:
     return f"{name} is loaded."
 
 
-def run_job(action: str, model: str = "") -> None:
+def run_job(action: str, model: str = "", ctx: int = 2048, schedule_mode: str | None = None) -> None:
     try:
         if action == "start":
             message = start_ollama()
         elif action == "load":
             message = load_model(model)
+        elif action == "llama_load":
+            with _lock:
+                phone_hosts = set(_cache.get("phone_hosts") or set())
+                mode = normalize_schedule_mode(schedule_mode or _cache.get("schedule_mode"))
+                _cache["schedule_mode"] = mode
+                if model:
+                    _cache["schedule_model"] = model
+            if PHONE_HOST:
+                phone_hosts.add(PHONE_HOST)
+            # Joint --list-devices (not resilient per-peer) certifies inference
+            # membership; refresh_rpc remains diagnostic-only for the UI cache.
+            message = load_llama_model(
+                model,
+                ctx,
+                rpc_targets=rpc_targets,
+                refresh_rpc=refresh_rpc,
+                phone_hosts=phone_hosts,
+                schedule_mode=mode,
+                joint_list_devices=_list_rpc_devices,
+                profile=get_core_profile(),
+                load_failure_observer=observe_load_failure,
+            )
+        elif action == "llama_unload":
+            message = unload_llama()
         else:
             raise ValueError(action)
         with _lock:
@@ -879,6 +1716,23 @@ def run_job(action: str, model: str = "") -> None:
     except Exception as exc:  # noqa: BLE001 - surface the failure in the dashboard
         with _lock:
             _job.update(running=False, ok=False, message=str(exc))
+
+
+def llama_load_body(data: dict) -> tuple[str, int, str | None]:
+    model = data.get("model") or ""
+    if not isinstance(model, str) or not model or len(model) > 260:
+        raise ValueError("Choose a model first.")
+    raw_ctx = data.get("ctx", 2048)
+    try:
+        ctx = int(raw_ctx)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Context must be a number.") from exc
+    mode = None
+    if data.get("schedule_mode") is not None or data.get("mode") is not None:
+        mode = normalize_schedule_mode(
+            data.get("schedule_mode") if data.get("schedule_mode") is not None else data.get("mode")
+        )
+    return model, ctx, mode
 
 
 def reset_work_limits_for_tests() -> None:
@@ -1000,11 +1854,39 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send_file(track, _AUDIO_TYPES[track.suffix.lower()])
             return
-        if self.path == "/api/state":
+        if path == "/api/state":
             try:
-                self._send(200, current_state(), "application/json")
+                state = dict(current_state())
+                state["backend_info"] = backend_info_payload()
+                self._send(200, state, "application/json")
             except Exception as exc:  # noqa: BLE001
                 self._send(500, {"error": str(exc)}, "application/json")
+            return
+        if path == "/api/layers/optimize":
+            # GET returns the latest preview; optional ?model=&mode= refreshes it.
+            query = ""
+            if "?" in self.path:
+                query = self.path.split("?", 1)[1]
+            params: dict[str, str] = {}
+            for chunk in query.split("&"):
+                if not chunk or "=" not in chunk:
+                    continue
+                key, _, value = chunk.partition("=")
+                params[key] = urllib.parse.unquote_plus(value)
+            if params.get("model") is not None or params.get("mode") is not None:
+                body = {
+                    "model": params.get("model"),
+                    "mode": params.get("mode"),
+                }
+                if "auto_distribute" in params:
+                    body["auto_distribute"] = params.get("auto_distribute", "").lower() in {
+                        "1",
+                        "true",
+                        "yes",
+                    }
+                self._optimize_layers(body)
+            else:
+                self._optimize_layers_status()
             return
         self._send(404, {"error": "not found"}, "application/json")
 
@@ -1042,6 +1924,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/layers/rebalance":
             self._with_slot(self._rebalance)
             return
+        if self.path == "/api/layers/optimize":
+            self._with_slot(lambda: self._optimize_layers(data))
+            return
         if self.path == "/api/tailnet/scan":
             self._with_slot(self._scan_tailnet)
             return
@@ -1050,6 +1935,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/chat":
             self._with_slot(lambda: self._proxy_chat(data))
+            return
+        if self.path in ("/api/llama/load", "/api/llama/unload", "/api/llama/download"):
+            self._llama_route(data)
             return
         if self.path not in ("/api/ollama/start", "/api/ollama/load"):
             self._send(404, {"error": "not found"}, "application/json")
@@ -1073,6 +1961,54 @@ class Handler(BaseHTTPRequestHandler):
         def _run() -> None:
             try:
                 run_job(action, model)
+            finally:
+                release_work()
+
+        threading.Thread(target=_run, daemon=True).start()
+        self._send(202, {"ok": True, "message": "Started."}, "application/json")
+
+    def _llama_route(self, data: dict) -> None:
+        if not try_acquire_work():
+            self._send(429, {"error": "Too many requests in progress."}, "application/json")
+            return
+        path = self.path
+        if path == "/api/llama/download":
+            model_id = data.get("model") or ""
+            if not isinstance(model_id, str) or not model_id:
+                release_work()
+                self._send(400, {"error": "Choose a model first."}, "application/json")
+                return
+            try:
+                start_llama_download(model_id)
+            except RuntimeError as exc:
+                release_work()
+                self._send(409, {"error": str(exc)}, "application/json")
+                return
+            release_work()
+            self._send(202, {"ok": True, "message": "Download started."}, "application/json")
+            return
+        with _lock:
+            if _job["running"]:
+                release_work()
+                self._send(409, {"error": "Something is already running.", "job": dict(_job)}, "application/json")
+                return
+        try:
+            if path == "/api/llama/load":
+                model, ctx, schedule_mode = llama_load_body(data)
+                action = "llama_load"
+            else:
+                model, ctx, schedule_mode = "", 2048, None
+                action = "llama_unload"
+        except ValueError as exc:
+            release_work()
+            self._send(400, {"error": str(exc)}, "application/json")
+            return
+        with _lock:
+            _job.update(running=True, action=action, ok=None, message="Working…", model=model)
+
+        def _run() -> None:
+            try:
+                run_job(action, model, ctx, schedule_mode=schedule_mode)
             finally:
                 release_work()
 
@@ -1141,6 +2077,80 @@ class Handler(BaseHTTPRequestHandler):
             "application/json",
         )
 
+    def _optimize_layers_status(self) -> None:
+        """Return the cached schedule preview from the latest state."""
+        try:
+            state = current_state()
+        except Exception as exc:  # noqa: BLE001
+            self._send(500, {"error": str(exc)}, "application/json")
+            return
+        plan = state.get("schedule_plan")
+        self._send(
+            200,
+            {
+                "ok": bool(isinstance(plan, dict) and plan.get("ok")),
+                "mode": state.get("schedule_mode") or "fastest",
+                "model": state.get("schedule_model") or "",
+                "plan": plan,
+                "excluded_devices": state.get("excluded_devices") or [],
+                "memory_total_free_bytes": state.get("memory_total_free_bytes"),
+                "memory_online_workers_bytes": state.get("memory_online_workers_bytes"),
+                "memory_available_for_model_bytes": state.get("memory_available_for_model_bytes"),
+                "layer_note": state.get("layer_note") or "",
+                "error": (plan or {}).get("error") if isinstance(plan, dict) else None,
+            },
+            "application/json",
+        )
+
+    def _optimize_layers(self, data: dict) -> None:
+        """Preview Adaptive Layer Scheduler placement without loading a model."""
+        try:
+            body = data if isinstance(data, dict) else {}
+            model = body.get("model")
+            if model is not None and not isinstance(model, str):
+                self._send(400, {"error": "model must be a string."}, "application/json")
+                return
+            model_id = (model or "").strip() if isinstance(model, str) else ""
+            auto = body.get("auto_distribute")
+            with _lock:
+                if body.get("mode") is not None:
+                    _cache["schedule_mode"] = normalize_schedule_mode(str(body.get("mode") or ""))
+                if model is not None:
+                    _cache["schedule_model"] = model_id
+                # Optimize always runs a preview; keep auto-distribute on unless explicitly off.
+                if isinstance(auto, bool):
+                    _cache["auto_distribute"] = auto
+                else:
+                    _cache["auto_distribute"] = True
+                mode = normalize_schedule_mode(_cache.get("schedule_mode"))
+                if not model_id:
+                    model_id = str(_cache.get("schedule_model") or "")
+
+            refresh_rpc(force=True)
+            with _state_lock:
+                state = build_state()
+                _cache["state"] = state
+                _cache["state_at"] = time.time()
+            plan = state.get("schedule_plan") if isinstance(state.get("schedule_plan"), dict) else {}
+            self._send(
+                200,
+                {
+                    "ok": bool(plan.get("ok")),
+                    "mode": mode,
+                    "model": model_id,
+                    "plan": plan or None,
+                    "excluded_devices": state.get("excluded_devices") or [],
+                    "memory_total_free_bytes": state.get("memory_total_free_bytes"),
+                    "memory_online_workers_bytes": state.get("memory_online_workers_bytes"),
+                    "memory_available_for_model_bytes": state.get("memory_available_for_model_bytes"),
+                    "layer_note": state.get("layer_note") or "",
+                    "error": plan.get("error") or None,
+                },
+                "application/json",
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._send(500, {"error": str(exc)}, "application/json")
+
     def _extract(self, data: dict) -> None:
         name = data.get("name") or "file"
         raw = data.get("data") or ""
@@ -1158,17 +2168,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send(200, {"text": text}, "application/json")
 
-    def _proxy_chat(self, data: dict) -> None:
-        model = data.get("model") or ""
-        messages = data.get("messages")
-        if not isinstance(model, str) or not model or len(model) > 200:
-            self._send(400, {"error": "Choose a loaded model and send a message."}, "application/json")
-            return
-        try:
-            validate_chat_messages(messages)
-        except ValueError as exc:
-            self._send(400, {"error": str(exc)}, "application/json")
-            return
+    def _dated_messages(self, messages: list) -> list:
         today = datetime.now().strftime("%A, %d %B %Y")
         note = (
             f"Today's date is {today}. "
@@ -1186,6 +2186,28 @@ class Handler(BaseHTTPRequestHandler):
             item = dict(msg)
             item["content"] = note + "\n\n" + str(item.get("content") or "")
             dated.append(item)
+        return dated
+
+    def _proxy_chat(self, data: dict) -> None:
+        model = data.get("model") or ""
+        messages = data.get("messages")
+        if not isinstance(model, str) or not model or len(model) > 200:
+            self._send(400, {"error": "Choose a loaded model and send a message."}, "application/json")
+            return
+        try:
+            validate_chat_messages(messages)
+        except ValueError as exc:
+            self._send(400, {"error": str(exc)}, "application/json")
+            return
+        backend = (data.get("backend") or "").strip().lower()
+        use_ollama = backend == "ollama" or data.get("use_ollama") is True
+        if use_ollama:
+            self._proxy_chat_ollama(model, messages)
+            return
+        self._proxy_chat_llama(model, messages)
+
+    def _proxy_chat_ollama(self, model: str, messages: list) -> None:
+        dated = self._dated_messages(messages)
         payload = json.dumps(
             {
                 "model": model,
@@ -1213,21 +2235,222 @@ class Handler(BaseHTTPRequestHandler):
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             self._send(502, {"error": str(exc)}, "application/json")
             return
+        self._stream_upstream(upstream, transform=None)
+
+    def _proxy_chat_llama(self, model: str, messages: list) -> None:
+        status = llama_status()
+        if not status.get("ready") or not status.get("healthy"):
+            dep = status.get("deployment") if isinstance(status.get("deployment"), dict) else {}
+            dep_state = str(dep.get("state") or "").upper()
+            detail = dep.get("last_error") or "Distributed llama-server is not ready."
+            recovery_result = None
+            if dep_state in {"DEGRADED", "FAILED"}:
+                endpoint = quarantined_worker_endpoint()
+                if endpoint:
+                    try:
+                        recovery_result = recover_worker_loss(
+                            failed_endpoint=endpoint,
+                            loss_phase=LOSS_MID_GENERATION,
+                            conversation_messages=messages,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - preserve the HTTP error path
+                        recovery_result = {"ok": False, "reason": str(exc)}
+                        note_inference_failure(detail)
+                else:
+                    note_inference_failure(detail)
+            self._send(
+                503,
+                {
+                    "error": (
+                        f"{detail} POST /api/llama/load to redeploy. "
+                        "Ollama fallback is disabled for cluster inference."
+                    ),
+                    "deployment": dep,
+                    "recovery": recovery_result,
+                },
+                "application/json",
+            )
+            return
+        dep = status.get("deployment") if isinstance(status.get("deployment"), dict) else {}
+        if str(dep.get("state") or "").upper() == "FAILED" or dep.get("circuit_open"):
+            recovery_result = None
+            endpoint = quarantined_worker_endpoint()
+            if endpoint:
+                try:
+                    recovery_result = recover_worker_loss(
+                        failed_endpoint=endpoint,
+                        loss_phase=LOSS_MID_GENERATION,
+                        conversation_messages=messages,
+                    )
+                except Exception as exc:  # noqa: BLE001 - preserve the HTTP error path
+                    recovery_result = {"ok": False, "reason": str(exc)}
+            self._send(
+                503,
+                {
+                    "error": dep.get("last_error") or "llama deployment circuit open.",
+                    "deployment": dep,
+                    "restart": status.get("restart"),
+                    "recovery": recovery_result,
+                },
+                "application/json",
+            )
+            return
+        dated = self._dated_messages(messages)
+        chat_messages = [
+            {"role": msg["role"], "content": msg["content"]}
+            for msg in dated
+            if isinstance(msg, dict) and msg.get("role") in {"system", "user", "assistant"}
+        ]
+
+        def recover_request_failure(
+            detail: str,
+            partial_text: str = "",
+        ) -> dict | None:
+            endpoint = quarantined_worker_endpoint()
+            if not endpoint:
+                note_inference_failure(detail)
+                return None
+            try:
+                return recover_worker_loss(
+                    failed_endpoint=endpoint,
+                    loss_phase=LOSS_MID_GENERATION,
+                    generation_active=True,
+                    conversation_messages=chat_messages,
+                    partial_assistant_text=partial_text or None,
+                )
+            except Exception as exc:  # noqa: BLE001 - return a useful failed recovery status
+                note_inference_failure(detail)
+                return {"ok": False, "reason": str(exc), "failed_endpoint": endpoint}
+
+        info = status.get("model_info") if isinstance(status.get("model_info"), dict) else {}
+        served = (
+            status.get("model")
+            if isinstance(status.get("model"), str) and status.get("model")
+            else None
+        ) or info.get("name") or info.get("path") or model
+        payload = json.dumps(
+            {
+                "model": served,
+                "messages": chat_messages,
+                "stream": True,
+                "stream_options": {"include_usage": True},
+            }
+        ).encode()
+        req = urllib.request.Request(
+            f"{llama_base_url()}/v1/chat/completions",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            upstream = urllib.request.urlopen(req, timeout=600)
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode(errors="replace")
+            try:
+                detail = json.loads(raw).get("error", raw)
+                if isinstance(detail, dict):
+                    detail = detail.get("message") or json.dumps(detail)
+            except json.JSONDecodeError:
+                detail = raw
+            recovery_result = recover_request_failure(str(detail or exc.code))
+            self._send(
+                exc.code,
+                {
+                    "error": detail or f"llama-server returned {exc.code}",
+                    "deployment": llama_status().get("deployment"),
+                    "recovery": recovery_result,
+                },
+                "application/json",
+            )
+            return
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            recovery_result = recover_request_failure(str(exc))
+            self._send(
+                502,
+                {
+                    "error": f"llama-server unreachable at {llama_base_url()}: {exc}",
+                    "deployment": llama_status().get("deployment"),
+                    "recovery": recovery_result,
+                },
+                "application/json",
+            )
+            return
+
+        def on_stream_error(detail: str, partial_text: str = "") -> dict | None:
+            return recover_request_failure(detail, partial_text)
+
+        self._stream_upstream(
+            upstream,
+            transform=openai_sse_to_ndjson_lines,
+            on_stream_error=on_stream_error,
+        )
+
+    def _stream_upstream(self, upstream, transform, on_stream_error=None) -> None:
         self.close_connection = True
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
         self.end_headers()
+        stream_ctx = (
+            inference_session()
+            if transform is not None and on_stream_error
+            else contextlib.nullcontext()
+        )
+        partial_text: list[str] = []
         try:
-            while True:
-                chunk = upstream.read(4096)
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError, OSError):
+            with stream_ctx:
+                if transform is None:
+                    while True:
+                        chunk = upstream.read(4096)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                    return
+
+                def chunk_iter():
+                    while True:
+                        block = upstream.read(4096)
+                        if not block:
+                            break
+                        yield block
+
+                for line in transform(chunk_iter()):
+                    try:
+                        chunk = json.loads(line.decode("utf-8"))
+                        text = (chunk.get("message") or {}).get("content")
+                        if isinstance(text, str):
+                            partial_text.append(text)
+                    except (UnicodeDecodeError, json.JSONDecodeError, AttributeError):
+                        pass
+                    self.wfile.write(line)
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
             return
+        except OSError as exc:
+            if on_stream_error:
+                try:
+                    recovery = on_stream_error(str(exc), "".join(partial_text))
+                except TypeError:
+                    recovery = on_stream_error(str(exc))
+                if isinstance(recovery, dict):
+                    try:
+                        payload = json.dumps(
+                            {
+                                "error": "generation interrupted",
+                                "recovery": recovery,
+                                "conversation_handoff": recovery.get("conversation_handoff"),
+                            }
+                        ).encode("utf-8") + b"\n"
+                        self.wfile.write(payload)
+                        self.wfile.flush()
+                    except OSError:
+                        pass
+        finally:
+            try:
+                upstream.close()
+            except OSError:
+                pass
 
 
 def main() -> None:

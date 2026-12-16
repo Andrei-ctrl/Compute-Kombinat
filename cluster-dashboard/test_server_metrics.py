@@ -1,0 +1,322 @@
+import unittest
+from unittest import mock
+
+import server
+from server import (
+    SCHEDULE_MODES,
+    attach_layer_allocation,
+    cluster_memory_summary,
+    layer_note,
+    machine_free_bytes,
+    normalize_schedule_mode,
+)
+
+
+class ScheduleModeTests(unittest.TestCase):
+    def test_known_modes(self):
+        for mode in SCHEDULE_MODES:
+            self.assertEqual(normalize_schedule_mode(mode), mode)
+
+    def test_aliases_and_default(self):
+        self.assertEqual(normalize_schedule_mode("fast"), "fastest")
+        self.assertEqual(normalize_schedule_mode("max-capacity"), "max_capacity")
+        self.assertEqual(normalize_schedule_mode("ALL"), "all_workers")
+        self.assertEqual(normalize_schedule_mode("nope"), "fastest")
+        self.assertEqual(normalize_schedule_mode(None), "fastest")
+
+
+class MemorySummaryTests(unittest.TestCase):
+    def test_mobile_unified_memory_counted_once(self):
+        phone = {
+            "online": True,
+            "worker": "up",
+            "mobile": True,
+            "ram_free": 4_000_000_000,
+            "gpus": [{"name": "Adreno", "free": 4_000_000_000, "total": 8_000_000_000}],
+        }
+        self.assertEqual(machine_free_bytes(phone), 4_000_000_000)
+        summary = cluster_memory_summary([phone], available_for_model_bytes=None)
+        self.assertEqual(summary["memory_total_free_bytes"], 4_000_000_000)
+        self.assertEqual(summary["memory_online_workers_bytes"], 4_000_000_000)
+        self.assertIsNone(summary["memory_available_for_model_bytes"])
+
+    def test_discrete_gpu_added_for_non_mobile(self):
+        pc = {
+            "online": True,
+            "worker": "up",
+            "mobile": False,
+            "ram_free": 8_000_000_000,
+            "gpus": [{"name": "GTX", "free": 1_500_000_000, "total": 2_000_000_000}],
+        }
+        self.assertEqual(machine_free_bytes(pc), 9_500_000_000)
+
+    def test_offline_worker_excluded_from_online_total(self):
+        machines = [
+            {
+                "online": True,
+                "worker": "up",
+                "ram_free": 2_000_000_000,
+                "gpus": [],
+            },
+            {
+                "online": True,
+                "worker": "down",
+                "ram_free": 6_000_000_000,
+                "gpus": [],
+            },
+        ]
+        summary = cluster_memory_summary(machines)
+        self.assertEqual(summary["memory_total_free_bytes"], 8_000_000_000)
+        self.assertEqual(summary["memory_online_workers_bytes"], 2_000_000_000)
+
+    def test_gpu_only_not_double_counted(self):
+        unit = {
+            "online": True,
+            "worker": "up",
+            "gpu_only": True,
+            "ram_free": 3_000_000_000,
+            "gpus": [{"name": "GPU", "free": 3_000_000_000, "total": 4_000_000_000}],
+        }
+        self.assertEqual(machine_free_bytes(unit), 3_000_000_000)
+
+
+class LayerAttachTests(unittest.TestCase):
+    def test_offline_worker_gets_no_predicted_share(self):
+        item = {"worker": "down", "name": "dead", "ip": "10.0.0.9"}
+        parts = [{"endpoint": "10.0.0.9:1", "kind": "gpu", "share": 0.4, "layers": 8}]
+        attach_layer_allocation(item, parts)
+        self.assertIsNone(item["layer_share"])
+        self.assertIsNone(item["layer_predicted"])
+        self.assertEqual(item["layer_parts"], [])
+
+    def test_online_worker_keeps_predicted_and_actual(self):
+        item = {"worker": "up", "name": "pc", "ip": "10.0.0.1"}
+        parts = [{"endpoint": "10.0.0.1:1", "kind": "gpu", "share": 0.6, "layers": 12}]
+        actual = {"10.0.0.1:1": {"share": 0.55, "layers": 11, "name": "GTX 1050"}}
+        attach_layer_allocation(item, parts, actual_by_endpoint=actual)
+        self.assertAlmostEqual(item["layer_predicted"], 0.6)
+        self.assertAlmostEqual(item["layer_actual"], 0.55)
+        self.assertTrue(item["layer_parts"][0]["predicted"])
+        self.assertFalse(item["layer_actual_parts"][0]["predicted"])
+
+    def test_layer_note_has_no_gpu_boost_claim(self):
+        note = layer_note(
+            [{"worker": "up", "name": "pc", "layer_share": 0.5, "layer_parts": []}],
+            mode="fastest",
+        )
+        self.assertNotIn("three times", note.lower())
+        self.assertIn("Predicted", note)
+
+
+class BackendCompatibilityTests(unittest.TestCase):
+    def test_backend_info_reports_loaded_and_current_source_metadata(self):
+        source = mock.Mock()
+        source.stat.return_value = mock.Mock(st_mtime_ns=123)
+        source.read_bytes.return_value = b""
+        with (
+            mock.patch("server._SOURCE_PATH", source),
+            mock.patch("server._LOADED_SOURCE_MTIME_NS", 123),
+            mock.patch("server._LOADED_SOURCE_ERROR", None),
+            mock.patch("server._BACKEND_STARTED_AT", "2026-12-16T09:00:00+00:00"),
+        ):
+            payload = server.backend_info_payload()
+
+        self.assertEqual(payload["api_schema_version"], 2)
+        self.assertFalse(payload["source_stale"])
+        self.assertEqual(payload["loaded_source_mtime_ns"], 123)
+        self.assertEqual(payload["current_source_mtime_ns"], 123)
+        self.assertEqual(payload["started_at"], "2026-12-16T09:00:00+00:00")
+        self.assertIsNone(payload["source_error"])
+        self.assertEqual(
+            set(payload),
+            {
+                "api_schema_version",
+                "source_stale",
+                "loaded_source_mtime_ns",
+                "current_source_mtime_ns",
+                "started_at",
+                "source_error",
+            },
+        )
+
+    def test_backend_info_marks_changed_source_stale(self):
+        source = mock.Mock()
+        source.stat.return_value = mock.Mock(st_mtime_ns=456)
+        source.read_bytes.return_value = b""
+        with (
+            mock.patch("server._SOURCE_PATH", source),
+            mock.patch("server._LOADED_SOURCE_MTIME_NS", 123),
+            mock.patch("server._LOADED_SOURCE_ERROR", None),
+        ):
+            payload = server.backend_info_payload()
+
+        self.assertTrue(payload["source_stale"])
+        self.assertEqual(payload["current_source_mtime_ns"], 456)
+        self.assertIsNone(payload["source_error"])
+
+    def test_backend_info_exposes_stat_and_read_failures(self):
+        stat_failure = mock.Mock()
+        stat_failure.stat.side_effect = PermissionError("stat blocked")
+        with (
+            mock.patch("server._SOURCE_PATH", stat_failure),
+            mock.patch("server._LOADED_SOURCE_MTIME_NS", 123),
+            mock.patch("server._LOADED_SOURCE_ERROR", None),
+        ):
+            stat_payload = server.backend_info_payload()
+        self.assertTrue(stat_payload["source_stale"])
+        self.assertEqual(stat_payload["current_source_mtime_ns"], -1)
+        self.assertIn("stat failed: PermissionError", stat_payload["source_error"])
+        stat_failure.read_bytes.assert_not_called()
+
+        read_failure = mock.Mock()
+        read_failure.stat.return_value = mock.Mock(st_mtime_ns=123)
+        read_failure.read_bytes.side_effect = OSError("read blocked")
+        with (
+            mock.patch("server._SOURCE_PATH", read_failure),
+            mock.patch("server._LOADED_SOURCE_MTIME_NS", 123),
+            mock.patch("server._LOADED_SOURCE_ERROR", None),
+        ):
+            read_payload = server.backend_info_payload()
+        self.assertTrue(read_payload["source_stale"])
+        self.assertEqual(read_payload["current_source_mtime_ns"], 123)
+        self.assertIn("read failed: OSError", read_payload["source_error"])
+
+    def test_local_rpc_failure_keeps_tailscale_status_separate(self):
+        status = server.local_pc_worker_status(
+            tailscale_online=True,
+            endpoint="127.0.0.1:50052",
+            endpoint_reachable=False,
+            discovered_worker=False,
+        )
+
+        self.assertTrue(status["online"])
+        self.assertTrue(status["tailscale_online"])
+        self.assertEqual(status["worker"], "down")
+        self.assertEqual(status["worker_diagnostic"]["status"], "endpoint_unreachable")
+        self.assertEqual(status["worker_diagnostic"]["endpoint"], "127.0.0.1:50052")
+        self.assertIn("Tailscale peer is online", status["worker_diagnostic"]["detail"])
+
+
+class AdaptiveStateApiTests(unittest.TestCase):
+    def test_api_state_exposes_stable_benchmark_and_profile_shapes(self):
+        state = {"schedule_mode": "fastest"}
+        handler = object.__new__(server.Handler)
+        handler.path = "/api/state?fresh=1"
+        handler._send = mock.Mock()
+        backend_info = {
+            "api_schema_version": 2,
+            "source_stale": False,
+            "loaded_source_mtime_ns": 10,
+            "current_source_mtime_ns": 10,
+            "started_at": "2026-12-16T09:00:00+00:00",
+            "source_error": None,
+        }
+        with (
+            mock.patch("server.current_state", return_value=state),
+            mock.patch("server.backend_info_payload", return_value=backend_info),
+            mock.patch(
+                "server.adaptive_schedule_profiles.read_benchmark_runs",
+                return_value=[
+                    {
+                        "id": 5,
+                        "created_at": "2026-12-16T10:00:00+00:00",
+                        "device_config_key": "config-1",
+                        "ttft_ms": None,
+                        "prefill_tok_s": None,
+                        "decode_tok_s": None,
+                        "e2e_s": None,
+                    }
+                ],
+            ),
+            mock.patch(
+                "server.adaptive_schedule_profiles.device_profiles.load_profiles",
+                return_value={"backends": {}},
+            ),
+        ):
+            state.update(server.adaptive_scheduler_state("fastest", {}))
+            handler.do_GET()
+
+        handler._send.assert_called_once_with(
+            200,
+            {**state, "backend_info": backend_info},
+            "application/json",
+        )
+        benchmark_history = state["benchmark_history"]
+        self.assertIsInstance(benchmark_history, list)
+        self.assertEqual(len(benchmark_history), 1)
+        for row in benchmark_history:
+            self.assertEqual(
+                set(row),
+                {"created_at", "config_id", "ttft_ms", "prefill_tok_s", "decode_tok_s", "e2e_s"},
+            )
+        self.assertEqual(benchmark_history[0]["config_id"], "config-1")
+        self.assertIsNone(benchmark_history[0]["decode_tok_s"])
+        profiles = state["schedule_profiles"]
+        self.assertEqual(set(profiles), {"selected", "profiles"})
+        self.assertEqual(profiles["selected"], "express")
+        self.assertEqual(
+            [profile["id"] for profile in profiles["profiles"]],
+            ["express", "balanced", "maximum_capacity"],
+        )
+        for profile in profiles["profiles"]:
+            self.assertEqual(
+                set(profile),
+                {"id", "label", "available", "selected", "reason", "metrics"},
+            )
+            self.assertFalse(profile["available"])
+            self.assertIsNotNone(profile["reason"])
+            self.assertIsNone(profile["metrics"]["ttft_ms"])
+            self.assertIsNone(profile["metrics"]["temperature"])
+            self.assertIsNone(profile["metrics"]["network_rtt_ms"])
+
+    def test_api_state_exposes_fingerprint_for_verified_coordinator(self):
+        status = {
+            "running": True,
+            "ready": True,
+            "healthy": True,
+            "orphan": False,
+            "placement_match": True,
+            "actual_allocation": {"devices": [{"id": "RPC0"}, {"id": "RPC1"}]},
+            "model_info": {
+                "id": "qwen2.5-14b-instruct-q4_k_m",
+                "quant": "Q4_K_M",
+                "ctx": 2048,
+                "batch": 128,
+                "ubatch": 64,
+                "n_parallel": 1,
+            },
+            "membership": {
+                "endpoints": ["10.0.0.8:50052", "10.0.0.1:50053"],
+                "devices": [
+                    {"id": "RPC0", "endpoint": "10.0.0.8:50052"},
+                    {"id": "RPC1", "endpoint": "10.0.0.1:50053"},
+                ],
+            },
+        }
+        with (
+            mock.patch(
+                "server._llama_runtime_version",
+                return_value=("b5000", None),
+            ),
+            mock.patch(
+                "server.adaptive_schedule_profiles.read_benchmark_runs",
+                return_value=[],
+            ),
+            mock.patch(
+                "server.adaptive_schedule_profiles.device_profiles.load_profiles",
+                return_value={"backends": {}},
+            ),
+        ):
+            state = server.adaptive_scheduler_state("fastest", status)
+
+        self.assertEqual(state["schedule_fingerprint"]["runtime_version"], "b5000")
+        self.assertEqual(
+            state["schedule_fingerprint"]["network_key"],
+            server.adaptive_schedule_profiles.network_key_for_endpoints(
+                status["membership"]["endpoints"]
+            ),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

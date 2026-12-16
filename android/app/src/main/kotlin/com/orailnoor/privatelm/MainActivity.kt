@@ -39,6 +39,11 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // On-device lockdown (settings/USB) — not Windows PowerShell.
+        runCatching {
+            ClusterLockdownService.start(this)
+            ClusterLockdownService.scheduleNext(this)
+        }
         importChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, importChannelName)
         importChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
