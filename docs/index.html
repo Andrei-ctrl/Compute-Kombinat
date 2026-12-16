@@ -1,0 +1,1079 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#201d13"><title>Compute Kombinat / Public Demo (Simulated)</title>
+<style>
+:root{--ink:#14170f;--panel:#202418;--panel2:#292e20;--gold:#d7ad5b;--cream:#f6e2aa;--muted:#a9a68a;--red:#a92c20;--red2:#651c17;--green:#a4c76c;--edge:#79603a;--black:#10120e;--amber:#e6b85e;--shadow:#0c0e09;--pixel:3px}*{box-sizing:border-box}html{background:#14130e;color:var(--cream);font-family:'Courier New',monospace;font-size:14px}body{margin:0;min-width:320px;background:repeating-linear-gradient(0deg,#181911 0 3px,#1b1c13 3px 4px);min-height:100vh}button,select,input{font:inherit}button,select{border-radius:0}button{cursor:pointer}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px dashed #fff0ad;outline-offset:3px}button:disabled{opacity:.45;cursor:not-allowed}button:hover:not(:disabled){filter:brightness(1.15)}button:active:not(:disabled){transform:translate(2px,2px);box-shadow:none}img{image-rendering:pixelated}svg{display:block} .poster{position:fixed;left:0;top:0;bottom:0;width:clamp(74px,9vw,145px);background:#85291e;overflow:hidden;border-right:4px solid #a45230;z-index:0}.poster img{width:100%;height:100%;object-fit:cover;object-position:center top;opacity:.95}.poster:after{content:'';position:absolute;inset:0;background:repeating-linear-gradient(0deg,transparent 0 5px,#1b120c22 5px 6px);pointer-events:none}.shell{position:relative;margin-left:clamp(74px,9vw,145px);padding:16px 22px 28px;max-width:1800px}.topline{display:flex;justify-content:space-between;gap:10px;font-size:11px;letter-spacing:1.1px;color:var(--gold);padding:0 0 9px;align-items:center}.topline b{color:var(--cream)}.mode{display:flex;gap:14px;align-items:center}.mode button{background:#27251a;color:var(--gold);border:1px solid var(--edge);padding:4px 8px;font-size:10px;letter-spacing:.5px}.hero{position:relative;overflow:hidden;min-height:123px;border:3px solid var(--gold);box-shadow:4px 4px 0 #070905;background:#7c251a;display:flex;align-items:center;gap:19px;padding:18px 22px}.hero-art{position:absolute;inset:0 0 0 auto;width:57%;height:100%;object-fit:cover;object-position:center;opacity:.9}.hero:after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,#541b13 0%,#702519 32%,#702519d9 47%,#70251900 78%),repeating-linear-gradient(0deg,transparent 0 4px,#20140e22 4px 5px);pointer-events:none}.hero>*:not(.hero-art){position:relative;z-index:1}.emblem{width:62px;height:64px;object-fit:contain;flex:none;mix-blend-mode:screen}.hero h1{margin:0 0 13px;font-size:clamp(20px,3.5vw,48px);line-height:1.05;letter-spacing:-2px}.hero h1 .pixel-svg{max-width:100%;width:100%;height:auto;max-height:48px;filter:drop-shadow(3px 3px 0 #38170c)}.hero-copy{min-width:0;width:min(100%,680px)}.tagline{color:#f1c980;font-size:12px;font-weight:bold;letter-spacing:.5px}.tagline span{color:#f5e7b4}.issue{position:absolute!important;right:15px;bottom:10px;font-size:10px;letter-spacing:2px;color:#e6b96c;display:none}.metrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:17px 0}.metric{border:2px solid var(--edge);border-top-color:var(--gold);background:linear-gradient(135deg,#303424 0 55%,#262b1d 55%);padding:12px 11px 11px;min-height:112px;box-shadow:3px 3px 0 var(--shadow);position:relative;overflow:hidden}.metric:before,.metric:after{content:'';width:4px;height:4px;background:var(--gold);position:absolute}.metric:before{top:4px;left:4px}.metric:after{bottom:4px;right:4px}.metric-top{display:flex;align-items:center;gap:7px;color:var(--gold);font-size:10px;line-height:1.15;letter-spacing:.5px;font-weight:bold;text-transform:uppercase}.metric-top svg{flex:none;width:20px;height:20px}.metric strong{font-size:clamp(19px,2vw,30px);display:block;margin:6px 0 4px;color:var(--cream);letter-spacing:-1.5px;white-space:nowrap}.metric small{font-size:10px;color:var(--muted)}.bar{height:7px;border:1px solid #55543a;background:#151a12;display:flex;gap:2px;padding:1px;margin-top:7px}.bar i{display:block;flex:1;background:#3c402c}.bar i.on{background:var(--gold)}.bar.green i.on{background:#9eb96a}.main{display:grid;grid-template-columns:minmax(0,1.72fr) minmax(300px,1fr);gap:13px;align-items:start}.panel{border:2px solid var(--edge);border-top-color:var(--gold);background:var(--panel);box-shadow:4px 4px 0 #0b0d08;min-width:0}.panel-title{min-height:45px;background:repeating-linear-gradient(0deg,#8e271e 0 4px,#922a20 4px 5px);border-bottom:2px solid var(--gold);display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 13px;color:var(--cream);position:relative;overflow:hidden}.panel-title h2{display:flex;align-items:center;gap:10px;margin:0;font-size:16px;line-height:1.2}.panel-title .pixel-svg{height:15px;width:auto;max-width:100%}.panel-title h2>[data-icon]{width:19px;height:19px;flex:none;color:#eac57e}.panel-title h2>[data-icon] svg{width:19px;height:19px}.panel-title h2>[data-pixel]{min-width:0}.panel-title h2{min-width:0}.stripes{height:16px;width:47px;flex:none;background:repeating-linear-gradient(135deg,transparent 0 8px,#d6975577 8px 13px,transparent 13px 17px)}.inner{padding:13px}.subline{display:flex;align-items:center;justify-content:space-between;color:var(--muted);font-size:10px;letter-spacing:.8px;margin-bottom:12px;gap:10px}.status{display:inline-flex;align-items:center;gap:6px;color:var(--green);font-size:10px;letter-spacing:.5px;white-space:nowrap}.status:before{content:'';height:7px;width:7px;background:currentColor;box-shadow:2px 2px 0 #0f1a0c}.status.off{color:#db8067}.status.wait{color:var(--amber)}.machine-table{width:100%;border-collapse:collapse;table-layout:fixed;text-align:left}.machine-table th{font-size:10px;color:var(--gold);background:#343824;border-bottom:2px solid #615338;padding:9px 8px;letter-spacing:.5px}.machine-table th:nth-child(1){width:36%}.machine-table th:nth-child(2){width:26%}.machine-table th:nth-child(3){width:21%}.machine-table th:nth-child(4){width:17%}.machine-table td{padding:12px 8px;border-bottom:1px solid #45432e;vertical-align:middle}.machine-table tr:last-child td{border-bottom:0}.machine-table tbody tr:nth-child(2n){background:#25291c}.machine-table tbody tr:hover{background:#303522}.unit{display:flex;gap:9px;align-items:center;min-width:0}.avatar{width:34px;height:38px;object-fit:contain;border:1px solid #8b6941;flex:none;background:#2c291b}.unitname{font-size:12px;font-weight:bold;overflow-wrap:anywhere;color:#f6e2aa;display:block}.role{display:block;font-size:10px;color:#d4ac65;margin:3px 0}.detail{color:var(--muted);font-size:10px;line-height:1.4;display:block}.memory{font-size:12px;font-weight:bold;color:#e9d9ac;white-space:nowrap}.memory span{font-weight:normal;color:var(--muted);font-size:10px}.gpu{font-size:11px;line-height:1.3;color:#f2e0b5}.layers{font-size:11px;color:var(--gold);margin-top:5px}.table-foot{border-top:1px dashed #625233;margin-top:9px;padding-top:10px;display:flex;justify-content:space-between;gap:10px;color:var(--muted);font-size:10px}.deploy-head{display:flex;gap:10px;align-items:center;margin-bottom:13px}.deploy-head svg{width:30px;height:30px;color:var(--gold);flex:none}.deploy-head b{display:block;font-size:15px;margin-bottom:4px}.deploy-head small{font-size:10px;color:var(--muted)}.field-label{font-size:10px;letter-spacing:1px;color:var(--gold);display:block;margin:0 0 6px;font-weight:bold}.select{width:100%;padding:11px 9px;background:#13180f;color:var(--cream);border:2px solid #806439;font-size:12px;outline:none}.mini-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin:9px 0 13px}.mini{border:1px solid #605137;padding:8px;background:#282c1e}.mini small{display:block;color:var(--gold);font-size:9px;line-height:1.2;min-height:22px}.mini b{font-size:16px;letter-spacing:-1px;white-space:nowrap}.scheduler{border:1px solid #73613b;padding:11px;background:#26291c}.schedule-row{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.schedule-row label{font-size:11px;display:flex;align-items:center;gap:5px;white-space:nowrap}input[type=checkbox]{accent-color:#a92c20;width:14px;height:14px;margin:0}.schedule-row select{background:#171b12;border:1px solid #8a6e3f;padding:7px;color:var(--cream);font-size:11px;flex:1;min-width:85px}.btn{background:#303424;color:var(--gold);border:2px solid #927340;box-shadow:2px 2px 0 #10120c;padding:10px 9px;font-weight:bold;font-size:11px;text-transform:uppercase;letter-spacing:.3px}.btn.small{padding:7px 8px;font-size:10px}.btn.red{background:#ad3124;border-color:#e7aa64;color:#ffe6a9}.btn.gold{background:#d4ab5b;color:#2c2516;border-color:#f4d18b}.workers{display:flex;flex-wrap:wrap;gap:5px;margin:12px 0}.chip{border:1px solid #5e7640;padding:4px 6px;background:#242e1a;font-size:9px;text-transform:uppercase;color:#c3d78e}.chip.off{border-color:#7f4935;background:#34241b;color:#d08b70}.actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:11px}.actions .btn{min-height:40px}.actions .red,.actions .gold{font-size:12px;min-height:48px}.notice{font-size:11px;line-height:1.5;color:#b6b698;margin-top:12px;padding:8px 9px;border-left:3px solid #b18c4e;background:#1a1e14}.notice.warn{border-left-color:#c97c4a;color:#e8b383}.notice.good{border-left-color:var(--green);color:#c4d894}.bottom{display:grid;grid-template-columns:minmax(0,1.72fr) minmax(300px,1fr);gap:13px;margin-top:15px}.terminal{height:129px;overflow:auto;background:#141910;border:1px solid #4c5234;padding:10px;font-size:11px;line-height:1.7;color:#b3c18c}.terminal .time{color:#827e60}.terminal .warn{color:#e0a774}.terminal .ok{color:#b1d27b}.loadrow{display:grid;grid-template-columns:116px 1fr 50px;align-items:center;gap:8px;margin:9px 0;font-size:10px;color:#cbc8a4}.loadrow .bar{margin:0;height:10px}.loadrow span:last-child{text-align:right;color:var(--gold)}footer{display:flex;justify-content:space-between;gap:10px;color:#837f64;font-size:10px;letter-spacing:.8px;margin-top:17px;padding-top:10px;border-top:1px dashed #605137}.pixel-svg{fill:currentColor;shape-rendering:crispEdges}.crisp .hero-art,.crisp .poster img,.crisp .avatar,.crisp .emblem{image-rendering:auto}.crisp .poster:after{display:none}.muted{color:var(--muted)}.mobile-only{display:none}@media(min-width:1600px){.issue{display:block}}@media(max-width:1120px){.shell{padding:13px 14px 23px}.main,.bottom{grid-template-columns:minmax(0,1.45fr) minmax(290px,1fr)}.metric{padding:11px 8px}.metric-top{font-size:9px}.machine-table th,.machine-table td{padding-left:5px;padding-right:5px}.avatar{width:27px;height:32px}.unit{gap:6px}.unitname{font-size:11px}.panel-title .pixel-svg{height:12px}.stripes{width:25px}.schedule-row .btn{flex:1}}@media(max-width:900px){.poster{width:58px}.shell{margin-left:58px}.main,.bottom{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(3,1fr)}.metric{min-height:96px}.hero{min-height:112px}.hero h1 .pixel-svg{max-height:37px}.panel-title .pixel-svg{height:15px}.machine-table th,.machine-table td{padding-left:8px;padding-right:8px}}@media(max-width:550px){.poster{width:100%;height:92px;bottom:auto;opacity:.5;border:0}.poster img{object-position:center 15%}.shell{margin-left:0;padding:9px 9px 20px}.topline{font-size:9px}.mode{gap:6px}.hero{gap:9px;padding:13px 10px;min-height:90px}.emblem{width:39px;height:44px}.hero h1{margin-bottom:7px}.tagline{font-size:9px}.hero-art{width:75%}.metrics{gap:6px;margin:10px 0;grid-template-columns:repeat(2,1fr)}.metric{min-height:86px}.metric:last-child{grid-column:span 2}.metric strong{font-size:24px}.main,.bottom{gap:10px}.inner{padding:9px}.panel-title{padding:10px 8px;gap:6px}.panel-title .pixel-svg{height:12px}.machine-table th:nth-child(1){width:39%}.machine-table th:nth-child(2){width:29%}.machine-table th:nth-child(3){width:15%}.machine-table th:nth-child(4){width:17%}.machine-table th,.machine-table td{padding:9px 3px;font-size:9px}.avatar{display:none}.memory{font-size:10px}.memory span,.gpu,.detail,.role,.status{font-size:9px}.status{gap:3px;letter-spacing:0}.status:before{width:5px;height:5px}.unitname{font-size:10px}.table-foot,footer{font-size:9px;letter-spacing:0}.loadrow{grid-template-columns:100px 1fr 45px}}.monitor-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 14px}
+.monitor-card{min-width:0}
+.monitor-card .inner{min-height:100%}
+.monitor-values{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.monitor-value{border:1px solid #5e5238;background:#22261a;padding:9px;min-width:0}
+.monitor-value small{display:block;color:var(--gold);font-size:9px;letter-spacing:.5px;text-transform:uppercase;margin-bottom:5px}
+.monitor-value b{display:block;color:var(--cream);font-size:18px;overflow-wrap:anywhere}
+.monitor-detail{margin:9px 0 0;color:var(--muted);font-size:10px;line-height:1.5;overflow-wrap:anywhere}
+.allocation-head,.allocation-row{display:grid;grid-template-columns:minmax(72px,.8fr) minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:center}
+.allocation-head{color:var(--gold);font-size:9px;text-transform:uppercase;letter-spacing:.4px;padding-bottom:7px;border-bottom:1px solid #51472f}
+.allocation-row{padding:7px 0;border-bottom:1px solid #393b29;font-size:10px}
+.allocation-row:last-child{border-bottom:0}
+.allocation-name{overflow-wrap:anywhere;color:var(--cream)}
+.allocation-cell{min-width:0;color:var(--muted)}
+.allocation-cell .bar{margin:0 0 4px;height:7px}
+.allocation-cell em{font-style:normal;color:var(--cream)}
+.profile-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:11px}
+.profile-card{border:1px solid #5e5238;background:#22261a;padding:9px;min-width:0}
+.profile-card.selected{border-color:var(--gold);box-shadow:inset 0 0 0 1px #8e6e3c}
+.profile-card h3{margin:0 0 6px;font-size:11px;color:var(--cream);overflow-wrap:anywhere}
+.profile-card p{margin:4px 0;color:var(--muted);font-size:10px;line-height:1.4;overflow-wrap:anywhere}
+.profile-metrics{display:flex;flex-wrap:wrap;gap:4px;margin-top:7px}
+.profile-metric{border:1px solid #484a34;background:#191d14;padding:3px 5px;color:var(--muted);font-size:9px;overflow-wrap:anywhere}
+.profile-metric b{color:var(--cream);font-weight:normal}
+.history-wrap{overflow-x:auto}
+.history-table{width:100%;border-collapse:collapse;min-width:620px;text-align:left;font-size:10px}
+.history-table th{color:var(--gold);font-size:9px;text-transform:uppercase;letter-spacing:.3px;background:#343824}
+.history-table th,.history-table td{padding:8px 7px;border-bottom:1px solid #45432e;vertical-align:top}
+.history-table td{color:var(--cream)}
+.history-table td:first-child,.history-table td:nth-child(2){overflow-wrap:anywhere}
+.history-empty{padding:12px 0;color:var(--muted);font-size:11px}
+.health-list{display:grid;gap:7px}
+.health-row{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;border-bottom:1px solid #393b29;padding:7px 0;font-size:10px}
+.health-row:last-child{border-bottom:0}
+.health-row span{color:var(--muted)}
+.health-row b{text-align:right;color:var(--cream);overflow-wrap:anywhere}
+.machine-table th:nth-child(1){width:33%}.machine-table th:nth-child(2){width:25%}.machine-table th:nth-child(3){width:20%}.machine-table th:nth-child(4){width:22%}
+@media(max-width:550px){.machine-table th:nth-child(1){width:36%}.machine-table th:nth-child(2){width:27%}.machine-table th:nth-child(3){width:15%}.machine-table th:nth-child(4){width:22%}}
+.backend-release{margin:10px 0 0;padding:9px 11px;border:1px solid #607c43;border-left:4px solid var(--green);background:#202719;color:#c8d99e;font-size:10px;line-height:1.5;overflow-wrap:anywhere}
+.backend-release.warn{border-color:#a85c37;border-left-color:#e6a05e;background:#2c2118;color:#f0bb83}
+.backend-release[hidden]{display:none}
+.machine-health{display:grid;gap:4px}
+.machine-health span{display:block;font-size:9px;line-height:1.3;letter-spacing:0;white-space:normal;overflow-wrap:anywhere}
+.machine-health .peer-online,.machine-health .worker-ready{color:var(--green)}
+.machine-health .peer-offline,.machine-health .worker-down{color:#e2a076}
+:root{--ink:#14170f;--panel:#202418;--panel2:#292e20;--gold:#d7ad5b;--cream:#f6e2aa;--muted:#a9a68a;--red:#a92c20;--red2:#651c17;--green:#a4c76c;--edge:#79603a;--black:#10120e;--amber:#e6b85e;--shadow:#0c0e09;--pixel:3px}*{box-sizing:border-box}html{background:#14130e;color:var(--cream);font-family:'Courier New',monospace;font-size:14px}body{margin:0;min-width:320px;background:repeating-linear-gradient(0deg,#181911 0 3px,#1b1c13 3px 4px);min-height:100vh}button,select,input{font:inherit}button,select{border-radius:0}button{cursor:pointer}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px dashed #fff0ad;outline-offset:3px}button:disabled{opacity:.45;cursor:not-allowed}button:hover:not(:disabled){filter:brightness(1.15)}button:active:not(:disabled){transform:translate(2px,2px);box-shadow:none}img{image-rendering:pixelated}svg{display:block} .poster{position:fixed;left:0;top:0;bottom:0;width:clamp(74px,9vw,145px);background:#85291e;overflow:hidden;border-right:4px solid #a45230;z-index:0}.poster img{width:100%;height:100%;object-fit:cover;object-position:center top;opacity:.95}.poster:after{content:'';position:absolute;inset:0;background:repeating-linear-gradient(0deg,transparent 0 5px,#1b120c22 5px 6px);pointer-events:none}.shell{position:relative;margin-left:clamp(74px,9vw,145px);padding:16px 22px 28px;max-width:1800px}.topline{display:flex;justify-content:space-between;gap:10px;font-size:11px;letter-spacing:1.1px;color:var(--gold);padding:0 0 9px;align-items:center}.topline b{color:var(--cream)}.mode{display:flex;gap:14px;align-items:center}.mode button{background:#27251a;color:var(--gold);border:1px solid var(--edge);padding:4px 8px;font-size:10px;letter-spacing:.5px}.hero{position:relative;overflow:hidden;min-height:123px;border:3px solid var(--gold);box-shadow:4px 4px 0 #070905;background:#7c251a;display:flex;align-items:center;gap:19px;padding:18px 22px}.hero-art{position:absolute;inset:0 0 0 auto;width:57%;height:100%;object-fit:cover;object-position:center;opacity:.9}.hero:after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,#541b13 0%,#702519 32%,#702519d9 47%,#70251900 78%),repeating-linear-gradient(0deg,transparent 0 4px,#20140e22 4px 5px);pointer-events:none}.hero>*:not(.hero-art){position:relative;z-index:1}.emblem{width:62px;height:64px;object-fit:contain;flex:none;mix-blend-mode:screen}.hero h1{margin:0 0 13px;font-size:clamp(20px,3.5vw,48px);line-height:1.05;letter-spacing:-2px}.hero h1 .pixel-svg{max-width:100%;width:100%;height:auto;max-height:48px;filter:drop-shadow(3px 3px 0 #38170c)}.hero-copy{min-width:0;width:min(100%,680px)}.tagline{color:#f1c980;font-size:12px;font-weight:bold;letter-spacing:.5px}.tagline span{color:#f5e7b4}.issue{position:absolute!important;right:15px;bottom:10px;font-size:10px;letter-spacing:2px;color:#e6b96c;display:none}.metrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:17px 0}.metric{border:2px solid var(--edge);border-top-color:var(--gold);background:linear-gradient(135deg,#303424 0 55%,#262b1d 55%);padding:12px 11px 11px;min-height:112px;box-shadow:3px 3px 0 var(--shadow);position:relative;overflow:hidden}.metric:before,.metric:after{content:'';width:4px;height:4px;background:var(--gold);position:absolute}.metric:before{top:4px;left:4px}.metric:after{bottom:4px;right:4px}.metric-top{display:flex;align-items:center;gap:7px;color:var(--gold);font-size:10px;line-height:1.15;letter-spacing:.5px;font-weight:bold;text-transform:uppercase}.metric-top svg{flex:none;width:20px;height:20px}.metric strong{font-size:clamp(19px,2vw,30px);display:block;margin:6px 0 4px;color:var(--cream);letter-spacing:-1.5px;white-space:nowrap}.metric small{font-size:10px;color:var(--muted)}.bar{height:7px;border:1px solid #55543a;background:#151a12;display:flex;gap:2px;padding:1px;margin-top:7px}.bar i{display:block;flex:1;background:#3c402c}.bar i.on{background:var(--gold)}.bar.green i.on{background:#9eb96a}.main{display:grid;grid-template-columns:minmax(0,1.72fr) minmax(300px,1fr);gap:13px;align-items:start}.panel{border:2px solid var(--edge);border-top-color:var(--gold);background:var(--panel);box-shadow:4px 4px 0 #0b0d08;min-width:0}.panel-title{min-height:45px;background:repeating-linear-gradient(0deg,#8e271e 0 4px,#922a20 4px 5px);border-bottom:2px solid var(--gold);display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 13px;color:var(--cream);position:relative;overflow:hidden}.panel-title h2{display:flex;align-items:center;gap:10px;margin:0;font-size:16px;line-height:1.2}.panel-title .pixel-svg{height:15px;width:auto;max-width:100%}.panel-title h2>[data-icon]{width:19px;height:19px;flex:none;color:#eac57e}.panel-title h2>[data-icon] svg{width:19px;height:19px}.panel-title h2>[data-pixel]{min-width:0}.panel-title h2{min-width:0}.stripes{height:16px;width:47px;flex:none;background:repeating-linear-gradient(135deg,transparent 0 8px,#d6975577 8px 13px,transparent 13px 17px)}.inner{padding:13px}.subline{display:flex;align-items:center;justify-content:space-between;color:var(--muted);font-size:10px;letter-spacing:.8px;margin-bottom:12px;gap:10px}.status{display:inline-flex;align-items:center;gap:6px;color:var(--green);font-size:10px;letter-spacing:.5px;white-space:nowrap}.status:before{content:'';height:7px;width:7px;background:currentColor;box-shadow:2px 2px 0 #0f1a0c}.status.off{color:#db8067}.status.wait{color:var(--amber)}.machine-table{width:100%;border-collapse:collapse;table-layout:fixed;text-align:left}.machine-table th{font-size:10px;color:var(--gold);background:#343824;border-bottom:2px solid #615338;padding:9px 8px;letter-spacing:.5px}.machine-table th:nth-child(1){width:36%}.machine-table th:nth-child(2){width:26%}.machine-table th:nth-child(3){width:21%}.machine-table th:nth-child(4){width:17%}.machine-table td{padding:12px 8px;border-bottom:1px solid #45432e;vertical-align:middle}.machine-table tr:last-child td{border-bottom:0}.machine-table tbody tr:nth-child(2n){background:#25291c}.machine-table tbody tr:hover{background:#303522}.unit{display:flex;gap:9px;align-items:center;min-width:0}.avatar{width:34px;height:38px;object-fit:contain;border:1px solid #8b6941;flex:none;background:#2c291b}.unitname{font-size:12px;font-weight:bold;overflow-wrap:anywhere;color:#f6e2aa;display:block}.role{display:block;font-size:10px;color:#d4ac65;margin:3px 0}.detail{color:var(--muted);font-size:10px;line-height:1.4;display:block}.memory{font-size:12px;font-weight:bold;color:#e9d9ac;white-space:nowrap}.memory span{font-weight:normal;color:var(--muted);font-size:10px}.gpu{font-size:11px;line-height:1.3;color:#f2e0b5}.layers{font-size:11px;color:var(--gold);margin-top:5px}.table-foot{border-top:1px dashed #625233;margin-top:9px;padding-top:10px;display:flex;justify-content:space-between;gap:10px;color:var(--muted);font-size:10px}.deploy-head{display:flex;gap:10px;align-items:center;margin-bottom:13px}.deploy-head svg{width:30px;height:30px;color:var(--gold);flex:none}.deploy-head b{display:block;font-size:15px;margin-bottom:4px}.deploy-head small{font-size:10px;color:var(--muted)}.field-label{font-size:10px;letter-spacing:1px;color:var(--gold);display:block;margin:0 0 6px;font-weight:bold}.select{width:100%;padding:11px 9px;background:#13180f;color:var(--cream);border:2px solid #806439;font-size:12px;outline:none}.mini-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin:9px 0 13px}.mini{border:1px solid #605137;padding:8px;background:#282c1e}.mini small{display:block;color:var(--gold);font-size:9px;line-height:1.2;min-height:22px}.mini b{font-size:16px;letter-spacing:-1px;white-space:nowrap}.scheduler{border:1px solid #73613b;padding:11px;background:#26291c}.schedule-row{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.schedule-row label{font-size:11px;display:flex;align-items:center;gap:5px;white-space:nowrap}input[type=checkbox]{accent-color:#a92c20;width:14px;height:14px;margin:0}.schedule-row select{background:#171b12;border:1px solid #8a6e3f;padding:7px;color:var(--cream);font-size:11px;flex:1;min-width:85px}.btn{background:#303424;color:var(--gold);border:2px solid #927340;box-shadow:2px 2px 0 #10120c;padding:10px 9px;font-weight:bold;font-size:11px;text-transform:uppercase;letter-spacing:.3px}.btn.small{padding:7px 8px;font-size:10px}.btn.red{background:#ad3124;border-color:#e7aa64;color:#ffe6a9}.btn.gold{background:#d4ab5b;color:#2c2516;border-color:#f4d18b}.workers{display:flex;flex-wrap:wrap;gap:5px;margin:12px 0}.chip{border:1px solid #5e7640;padding:4px 6px;background:#242e1a;font-size:9px;text-transform:uppercase;color:#c3d78e}.chip.off{border-color:#7f4935;background:#34241b;color:#d08b70}.actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:11px}.actions .btn{min-height:40px}.actions .red,.actions .gold{font-size:12px;min-height:48px}.notice{font-size:11px;line-height:1.5;color:#b6b698;margin-top:12px;padding:8px 9px;border-left:3px solid #b18c4e;background:#1a1e14}.notice.warn{border-left-color:#c97c4a;color:#e8b383}.notice.good{border-left-color:var(--green);color:#c4d894}.bottom{display:grid;grid-template-columns:minmax(0,1.72fr) minmax(300px,1fr);gap:13px;margin-top:15px}.terminal{height:129px;overflow:auto;background:#141910;border:1px solid #4c5234;padding:10px;font-size:11px;line-height:1.7;color:#b3c18c}.terminal .time{color:#827e60}.terminal .warn{color:#e0a774}.terminal .ok{color:#b1d27b}.loadrow{display:grid;grid-template-columns:116px 1fr 50px;align-items:center;gap:8px;margin:9px 0;font-size:10px;color:#cbc8a4}.loadrow .bar{margin:0;height:10px}.loadrow span:last-child{text-align:right;color:var(--gold)}footer{display:flex;justify-content:space-between;gap:10px;color:#837f64;font-size:10px;letter-spacing:.8px;margin-top:17px;padding-top:10px;border-top:1px dashed #605137}.pixel-svg{fill:currentColor;shape-rendering:crispEdges}.crisp .hero-art,.crisp .poster img,.crisp .avatar,.crisp .emblem{image-rendering:auto}.crisp .poster:after{display:none}.muted{color:var(--muted)}.mobile-only{display:none}@media(min-width:1600px){.issue{display:block}}@media(max-width:1120px){.shell{padding:13px 14px 23px}.main,.bottom{grid-template-columns:minmax(0,1.45fr) minmax(290px,1fr)}.metric{padding:11px 8px}.metric-top{font-size:9px}.machine-table th,.machine-table td{padding-left:5px;padding-right:5px}.avatar{width:27px;height:32px}.unit{gap:6px}.unitname{font-size:11px}.panel-title .pixel-svg{height:12px}.stripes{width:25px}.schedule-row .btn{flex:1}}@media(max-width:900px){.poster{width:58px}.shell{margin-left:58px}.main,.bottom{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(3,1fr)}.metric{min-height:96px}.hero{min-height:112px}.hero h1 .pixel-svg{max-height:37px}.panel-title .pixel-svg{height:15px}.machine-table th,.machine-table td{padding-left:8px;padding-right:8px}}@media(max-width:550px){.poster{width:100%;height:92px;bottom:auto;opacity:.5;border:0}.poster img{object-position:center 15%}.shell{margin-left:0;padding:9px 9px 20px}.topline{font-size:9px}.mode{gap:6px}.hero{gap:9px;padding:13px 10px;min-height:90px}.emblem{width:39px;height:44px}.hero h1{margin-bottom:7px}.tagline{font-size:9px}.hero-art{width:75%}.metrics{gap:6px;margin:10px 0;grid-template-columns:repeat(2,1fr)}.metric{min-height:86px}.metric:last-child{grid-column:span 2}.metric strong{font-size:24px}.main,.bottom{gap:10px}.inner{padding:9px}.panel-title{padding:10px 8px;gap:6px}.panel-title .pixel-svg{height:12px}.machine-table th:nth-child(1){width:39%}.machine-table th:nth-child(2){width:29%}.machine-table th:nth-child(3){width:15%}.machine-table th:nth-child(4){width:17%}.machine-table th,.machine-table td{padding:9px 3px;font-size:9px}.avatar{display:none}.memory{font-size:10px}.memory span,.gpu,.detail,.role,.status{font-size:9px}.status{gap:3px;letter-spacing:0}.status:before{width:5px;height:5px}.unitname{font-size:10px}.table-foot,footer{font-size:9px;letter-spacing:0}.loadrow{grid-template-columns:100px 1fr 45px}}@media(max-width:900px){.monitor-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.monitor-card:last-child{grid-column:span 2}}
+@media(max-width:550px){.monitor-grid{grid-template-columns:1fr}.monitor-card:last-child{grid-column:auto}.profile-cards{grid-template-columns:1fr}.allocation-head,.allocation-row{grid-template-columns:minmax(62px,.7fr) minmax(0,1fr) minmax(0,1fr);gap:5px}.monitor-value{padding:7px}.monitor-value b{font-size:16px}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+
+#simBanner{position:sticky;top:0;z-index:50;background:#5a1c16;color:#f6e2aa;border-bottom:3px solid #d7ad5b;padding:9px 14px;font-size:11px;letter-spacing:.4px;line-height:1.45;box-shadow:0 3px 0 #0c0e09}
+#simBanner strong{color:#ffe6a9;margin-right:6px}
+.shell{padding-top:12px}
+
+/* —— live inference + section nav (plan dashboard) —— */
+.nav{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 10px;border-bottom:2px solid #5a4a2e;padding-bottom:8px}
+.nav button{background:#26291c;color:var(--gold);border:1px solid var(--edge);padding:7px 11px;font-size:10px;letter-spacing:.6px;text-transform:uppercase}
+.nav button[aria-selected="true"]{background:#8e271e;color:var(--cream);border-color:var(--gold);box-shadow:2px 2px 0 var(--shadow)}
+.live{border:2px solid var(--gold);background:linear-gradient(180deg,#2a2e20,#1c2016);box-shadow:3px 3px 0 var(--shadow);padding:12px 13px;margin:0 0 14px}
+.live-top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;align-items:baseline;margin-bottom:10px}
+.live-top h2{margin:0;font-size:13px;letter-spacing:1px;color:var(--gold);text-transform:uppercase}
+.live-meta{font-size:10px;color:var(--muted);letter-spacing:.4px}
+.live-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+.live-cell{border:1px solid #5e5238;background:#22261a;padding:8px 9px;min-width:0}
+.live-cell small{display:block;color:var(--gold);font-size:9px;letter-spacing:.5px;text-transform:uppercase;margin-bottom:4px}
+.live-cell b{display:block;font-size:14px;color:var(--cream);letter-spacing:-.5px;overflow-wrap:anywhere}
+.live-cell .pending{color:#c9a06a;font-size:11px;font-weight:normal}
+.profile-row{display:flex;flex-wrap:wrap;gap:10px 18px;margin:10px 0 8px;font-size:11px;color:#d8c896}
+.profile-row span{color:var(--muted)}
+.dist-bar{display:flex;height:18px;border:1px solid #6a5a38;background:#12160f;overflow:hidden;margin-top:6px}
+.dist-bar i{display:block;height:100%;min-width:0}
+.dist-legend{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:7px;font-size:10px;color:var(--muted)}
+.dist-legend em{font-style:normal;color:var(--cream)}
+.worker-roles{display:flex;flex-wrap:wrap;gap:5px;margin-top:10px}
+.role-chip{border:1px solid #5e7640;padding:4px 7px;background:#242e1a;font-size:9px;letter-spacing:.4px;text-transform:uppercase;color:#c3d78e}
+.role-chip.serving{border-color:#9eb96a;background:#2a3a1c;color:#d7ecc0}
+.role-chip.standby{border-color:#8a6e3f;background:#2c281c;color:#e0c889}
+.role-chip.discovered{border-color:#6a7a4a;background:#22291a;color:#b8c89a}
+.role-chip.unverified{border-color:#7f4935;background:#34241b;color:#d08b70}
+.role-chip.offline{border-color:#555;background:#1a1a16;color:#8a8670}
+.ops-strip{display:flex;flex-wrap:wrap;gap:7px;margin:0 0 14px}
+.ops-strip .btn{min-height:36px;padding:8px 12px}
+.view{display:none}
+.view.active{display:block}
+.bench-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.bench-col{border:1px solid #5e5238;background:#22261a;padding:11px}
+.bench-col h3{margin:0 0 8px;font-size:11px;color:var(--gold);letter-spacing:.8px;text-transform:uppercase}
+.bench-col dl{margin:0;display:grid;grid-template-columns:1fr auto;gap:5px 10px;font-size:11px}
+.bench-col dt{color:var(--muted)}
+.bench-col dd{margin:0;color:var(--cream);text-align:right}
+.radio-room .transcript{min-height:140px;max-height:320px;overflow:auto;background:#141910;border:1px solid #4c5234;padding:10px;margin-bottom:10px}
+.radio-room .bubble{margin:0 0 8px;padding:8px 9px;border:1px solid #4a5236;background:#1c2116;font-size:12px;line-height:1.45;white-space:pre-wrap}
+.radio-room .bubble.user{border-color:#7a5a34;background:#2a2418}
+.radio-room .bubble .meta{margin-top:6px;font-size:10px;color:var(--muted)}
+.radio-room .chat-form{display:flex;gap:7px;flex-wrap:wrap}
+.radio-room .chat-form input[type=text]{flex:1;min-width:160px;padding:10px 9px;background:#13180f;color:var(--cream);border:2px solid #806439;font:inherit}
+.diag-probe{font-size:11px;color:#c8c2a0;margin-bottom:10px;line-height:1.5}
+@media(max-width:900px){.live-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.bench-grid{grid-template-columns:1fr}}
+@media(max-width:550px){.live-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.nav button{padding:6px 8px;font-size:9px}}
+
+</style></head><body>
+<aside class="poster" aria-hidden="true"><img src="data:image/png;base64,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" alt=""></aside>
+<main class="shell">
+<div class="topline"><span><b>CCK / 01</b> &nbsp;·&nbsp; DISTRIBUTED COMPUTE NETWORK</span><div class="mode"><button id="march" type="button" aria-pressed="true" title="Mute music">♪ SOUND</button><button id="pixelToggle" aria-pressed="true">PIXEL: ON</button><span id="clock">00:00:00</span></div></div>
+<header class="hero"><img class="hero-art" src="data:image/png;base64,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" alt=""><img class="emblem" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABYAAAAYCAMAAADJYP15AAABCGlDQ1BJQ0MgUHJvZmlsZQAAeJxjYGA8wQAELAYMDLl5JUVB7k4KEZFRCuwPGBiBEAwSk4sLGHADoKpv1yBqL+viUYcLcKakFicD6Q9ArFIEtBxopAiQLZIOYWuA2EkQtg2IXV5SUAJkB4DYRSFBzkB2CpCtkY7ETkJiJxcUgdT3ANk2uTmlyQh3M/Ck5oUGA2kOIJZhKGYIYnBncAL5H6IkfxEDg8VXBgbmCQixpJkMDNtbGRgkbiHEVBYwMPC3MDBsO48QQ4RJQWJRIliIBYiZ0tIYGD4tZ2DgjWRgEL7AwMAVDQsIHG5TALvNnSEfCNMZchhSgSKeDHkMyQx6QJYRgwGDIYMZAKbWPz9HbOBQAAAAPFBMVEXuxWjsxWrtwWrPp16gd0FzTChTLxdGIA40FA0uEwoyEgwvEgwuEgwuEgsuEgktEgwyEA0vEQ0uEQ4tEQsS+FvkAAABEklEQVR4nGWRQZbEIAhEERU0qFFy/7t2mU6mF1OL5PlfWQhQbz5snZed5zlqrf0WAfsqkqAs46HA7leOm0YKUV/s3g7RW4kpqv9hs2Ndl88iEdzebKR7G/2wqkxp2gk8OjAu+BA9ZmLWVbcbNd3NSgohz7w/X9yRs2YKFKVkojz7D+NMSfGDez3YvURigj1t7O2La9tPyzEEJhYbj7ubS8zoB0lRx4OtVvSi9cacX3xqzKKC3olRIxVD82t1uEIIt1Uzh1gusnbkwCkyc0yic6JKOWlNYZhUBHMs88JjUZRa2WMrR99zXA2a0xrVhMRitsyXrVekkRNu2UZo793OkCTlwcvM3qWtUmCyR79dXqP/0wf3+RSSSyndZgAAAABJRU5ErkJggg==" alt=""><div class="hero-copy"><h1 data-pixel="COMPUTE KOMBINAT">COMPUTE KOMBINAT</h1><div class="tagline">WORKERS OF SILICON, UNITE! &nbsp; // &nbsp; <span id="heroStatus">5 OF 5 MACHINES ONLINE</span></div></div><div class="issue">INDUSTRIAL COMPUTING · EST. 2026</div></header>
+
+<div id="backendRelease" class="backend-release" role="status" aria-live="polite" hidden></div>
+
+<nav class="nav" role="tablist" aria-label="Kombinat sections">
+  <button type="button" data-view="operations" aria-selected="true">Operations</button>
+  <button type="button" data-view="factory" aria-selected="false">Model Factory</button>
+  <button type="button" data-view="bench" aria-selected="false">Benchmark Laboratory</button>
+  <button type="button" data-view="radio" aria-selected="false">Radio Room</button>
+  <button type="button" data-view="diag" aria-selected="false">Diagnostics</button>
+</nav>
+
+<section class="live" id="liveInference" aria-label="Live inference">
+  <div class="live-top">
+    <h2>Live inference</h2>
+    <div class="live-meta" id="liveStamp">ENGINE · RPC</div>
+  </div>
+  <div class="live-grid">
+    <div class="live-cell"><small>Model</small><b id="liveModel">—</b></div>
+    <div class="live-cell"><small>Quant</small><b id="liveQuant">—</b></div>
+    <div class="live-cell"><small>Context</small><b id="liveCtx">—</b></div>
+    <div class="live-cell"><small>Engine</small><b id="liveEngine">RPC</b></div>
+    <div class="live-cell"><small>Decode</small><b id="liveDecode"><span class="pending">pending API</span></b></div>
+    <div class="live-cell"><small>Prefill</small><b id="livePrefill"><span class="pending">pending API</span></b></div>
+  </div>
+  <div class="profile-row">
+    <div>Selected profile · <b id="profileSelected">—</b> <span id="profileSelectedNote"></span></div>
+    <div>Active profile · <b id="profileActive">—</b> <span id="profileActiveNote"></span></div>
+    <div>Active devices · <b id="liveDevices">—</b></div>
+  </div>
+  <div>
+    <div class="field-label" style="margin:0">Model distribution</div>
+    <div class="dist-bar" id="distBar" aria-hidden="true"></div>
+    <div class="dist-legend" id="distLegend"></div>
+  </div>
+  <div class="worker-roles" id="workerRoles" aria-label="Serving vs reserve workers"></div>
+  <div class="field-label" style="margin-top:11px">SCHEDULING PROFILES</div>
+  <div id="scheduleProfiles" class="profile-cards"><div class="history-empty">Profile availability not reported.</div></div>
+</section>
+
+<div class="ops-strip" role="group" aria-label="Cluster actions">
+  <button class="btn" id="btnBenchmark" type="button" title="Benchmark API not wired">Benchmark</button>
+  <button class="btn" id="btnRebalance" type="button">Rebalance</button>
+  <button class="btn" id="btnRecovery" type="button" title="Recovery API not wired">Recovery</button>
+  <button class="btn" id="btnLogs" type="button">Logs</button>
+</div>
+
+<section class="view active" id="view-operations" data-view-panel="operations">
+<section class="metrics" aria-label="Cluster metrics" id="metrics"></section>
+<section class="monitor-grid" aria-label="Cluster monitoring">
+  <section class="panel monitor-card"><div class="panel-title"><h2>WORKER AVAILABILITY</h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="monitor-values"><div class="monitor-value"><small>Available RPC workers</small><b id="availableWorkers">—</b></div><div class="monitor-value"><small>Active inference members</small><b id="activeWorkers">—</b></div></div><p class="monitor-detail" id="workerMonitorNote">Waiting for /api/state worker telemetry.</p></div></section>
+  <section class="panel monitor-card"><div class="panel-title"><h2>COORDINATOR HEALTH</h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="monitor-values"><div class="monitor-value"><small>Coordinator</small><b id="coordinatorStatus">Unknown</b></div><div class="monitor-value"><small>Orphaned members</small><b id="orphanedWorkers">—</b></div></div><p class="monitor-detail" id="coordinatorNote">Coordinator state is not reported.</p></div></section>
+  <section class="panel monitor-card"><div class="panel-title"><h2>ACTUAL VS PREDICTED</h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="allocation-head"><span>Worker</span><span>Actual</span><span>Predicted</span></div><div id="allocationCompare" class="health-list"><div class="history-empty">Allocation not measured.</div></div></div></section>
+</section>
+<div class="main"><section class="panel"><div class="panel-title"><h2><span data-icon="gear"></span><span data-pixel="MACHINES OF THE COLLECTIVE">MACHINES OF THE COLLECTIVE</span></h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="subline"><span>BRIGADE 01 / NODE REGISTRY</span><span class="status" id="meshStatus">MESH ONLINE</span></div><table class="machine-table"><thead><tr><th>MACHINE</th><th>MEMORY / RAM</th><th>ACCELERATOR</th><th>TAILNET / RPC</th></tr></thead><tbody id="machineRows"></tbody></table><div class="table-foot"><span>■ TAILSCALE PEERS &nbsp; / &nbsp; RPC WORKERS</span><span id="workerCount">4 / 5 READY</span></div></div></section>
+<section class="panel"><div class="panel-title"><h2><span data-icon="helmet"></span><span data-pixel="DUTY BOARD">DUTY BOARD</span></h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="subline"><span>SERVING · STANDBY · RESERVE</span><span class="status wait" id="dutyStamp">WATCHDOG</span></div><div id="dutyBoard" class="workers"></div><div class="notice" id="opsNote">Operations view. Deploy models in Model Factory. Rates appear when the benchmark API publishes them.</div></div></section></div>
+</section>
+
+<section class="view" id="view-factory" data-view-panel="factory">
+<div class="main" style="grid-template-columns:1fr"><section class="panel"><div class="panel-title"><h2><span data-icon="star"></span><span data-pixel="MODEL FACTORY">MODEL FACTORY</span></h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="deploy-head"><span data-icon="server"></span><div><b>llama.cpp RPC cluster</b><small id="serveLabel">PORT 8080 / STANDBY</small></div></div><label class="field-label" for="model">01 / SELECT MODEL</label><select class="select" id="model"><option value="demo-14b-q4">Demo-14B-Instruct · Q4_K_M · SIMULATED</option><option value="demo-7b-q4">Demo-7B-Instruct · Q4_K_M · SIMULATED</option></select><div class="mini-grid"><div class="mini"><small>FREE RAM<br>READY NODES</small><b id="readyRam">—</b></div><div class="mini"><small>MODEL FILE<br>ESTIMATE</small><b id="modelSize">—</b></div><div class="mini"><small>ALLOCATED<br>LAYERS</small><b id="allocated">0 / 48</b></div></div><div class="scheduler"><span class="field-label">02 / ADAPTIVE LAYER SCHEDULER</span><div class="schedule-row"><label><input id="auto" type="checkbox" checked> Auto-distribute</label><select id="strategy" aria-label="Scheduling strategy"><option value="fastest">Fastest</option><option value="balanced">Balanced</option><option value="max_capacity">Max capacity</option><option value="all_workers">All workers</option></select><button id="optimize" class="btn small">Optimize</button></div></div><div class="workers" id="chips"></div><div class="actions"><button id="deploy" class="btn red">▴ DEPLOY ACROSS CLUSTER</button><button id="unload" class="btn gold" disabled>■ UNLOAD</button><button id="check" class="btn">CHECK DEVICES</button><button id="scan" class="btn">SCAN TAILNET</button></div><div class="notice" id="notice" role="status" aria-live="polite">Standby. Choose a model and optimize distribution.</div></div></section></div>
+</section>
+
+<section class="view" id="view-bench" data-view-panel="bench">
+<section class="panel"><div class="panel-title"><h2><span data-icon="chip"></span><span data-pixel="BENCHMARK LABORATORY">BENCHMARK LABORATORY</span></h2><div class="stripes" aria-hidden="true"></div></div><div class="inner">
+<div class="bench-grid">
+  <div class="bench-col"><h3>Light results</h3><dl id="benchLight">
+    <dt>Decode tok/s</dt><dd class="pending">pending API</dd>
+    <dt>Wall tok/s</dt><dd class="pending">pending API</dd>
+    <dt>Samples</dt><dd class="pending">pending API</dd>
+    <dt>First visible text</dt><dd class="pending">pending API</dd>
+  </dl></div>
+  <div class="bench-col"><h3>Sustained results</h3><dl id="benchSustained">
+    <dt>Decode tok/s</dt><dd class="pending">pending API</dd>
+    <dt>Wall tok/s</dt><dd class="pending">pending API</dd>
+    <dt>Duty cycle</dt><dd class="pending">pending API</dd>
+    <dt>Soak duration</dt><dd class="pending">pending API</dd>
+  </dl></div>
+</div>
+<div class="notice" style="margin-top:12px">Light vs sustained stay separate. Values bind when /api/state exposes <code>benchmark.light</code> / <code>benchmark.sustained</code> (or Stage A report fields).</div>
+<div class="subline" style="margin-top:14px"><span>LAYER / WEIGHT SHARE</span><span id="benchAllocNote">—</span></div>
+<div id="loads"></div>
+</div></section>
+<section class="panel" style="margin-top:13px"><div class="panel-title"><h2>BENCHMARK HISTORY</h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="subline"><span>REPORTED TTFT · PREFILL · DECODE · END-TO-END</span><span id="benchmarkHistoryCount">History unavailable</span></div><div class="history-wrap"><table class="history-table"><thead><tr><th>Created</th><th>Configuration</th><th>TTFT ms</th><th>Prefill tok/s</th><th>Decode tok/s</th><th>E2E s</th></tr></thead><tbody id="benchmarkHistory"><tr><td colspan="6" class="history-empty">No benchmark history reported.</td></tr></tbody></table></div></div></section>
+</section>
+
+<section class="view" id="view-radio" data-view-panel="radio">
+<section class="panel radio-room"><div class="panel-title"><h2><span data-icon="terminal"></span><span data-pixel="RADIO ROOM">RADIO ROOM</span></h2><div class="stripes" aria-hidden="true"></div></div><div class="inner">
+<div class="subline"><span id="chatWith">Load a model, then send a message.</span><span class="status wait" id="chatStatus">STANDBY</span></div>
+<div class="transcript" id="transcript" role="log" aria-live="polite"></div>
+<form class="chat-form" id="chatForm"><input id="chatInput" type="text" placeholder="Message the loaded RPC model" autocomplete="off"><button class="btn red" id="chatSend" type="submit">Send</button><button class="btn" id="chatClear" type="button">Clear</button></form>
+</div></section>
+</section>
+
+<section class="view" id="view-diag" data-view-panel="diag">
+<div class="bottom" style="margin-top:0"><section class="panel"><div class="panel-title"><h2><span data-icon="terminal"></span><span data-pixel="DISPATCH LOG">DISPATCH LOG</span></h2><button class="btn small" id="clear">Clear</button></div><div class="inner"><div class="diag-probe" id="diagProbe">Probe age · pending</div><div class="terminal" id="log" role="log" aria-live="polite"></div></div></section>
+<section class="panel"><div class="panel-title"><h2><span data-icon="chip"></span><span data-pixel="WORKER STATES">WORKER STATES</span></h2><div class="stripes"></div></div><div class="inner"><div id="watchdogBoard" class="workers"></div><div class="notice" id="diagNote" style="margin-top:10px">Watchdog rows from /api/state.workers_status.</div></div></section></div>
+<section class="panel" style="margin-top:13px"><div class="panel-title"><h2>DIAGNOSTICS / RECOVERY</h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="health-list" id="recoveryStatus"><div class="history-empty">Recovery status not reported.</div></div></div></section>
+</section>
+
+<footer><span>COMPUTE KOMBINAT / PIXEL EDITION</span><span id="footerStatus">LIVE CLUSTER · WAITING FOR TELEMETRY</span></footer>
+</main>
+<audio id="march-audio" src="march.mp3" loop preload="auto" autoplay playsinline></audio>
+<script src="sim.js"></script>
+<script>
+
+const $=id=>document.getElementById(id);
+const glyph={A:'01110/11011/11011/11111/11011/11011/11011',B:'11110/11011/11011/11110/11011/11011/11110',C:'01111/11000/11000/11000/11000/11000/01111',D:'11110/11011/11011/11011/11011/11011/11110',E:'11111/11000/11000/11110/11000/11000/11111',F:'11111/11000/11000/11110/11000/11000/11000',G:'01111/11000/11000/11011/11011/11011/01111',H:'11011/11011/11011/11111/11011/11011/11011',I:'111/010/010/010/010/010/111',J:'00111/00011/00011/00011/11011/11011/01110',K:'11011/11011/11110/11100/11110/11011/11011',L:'11000/11000/11000/11000/11000/11000/11111',M:'10001/11011/11111/10101/10001/10001/10001',N:'11001/11001/11101/11111/11011/11011/11001',O:'01110/11011/11011/11011/11011/11011/01110',P:'11110/11011/11011/11110/11000/11000/11000',Q:'01110/11011/11011/11011/11011/11110/01101',R:'11110/11011/11011/11110/11100/11010/11011',S:'01111/11000/11000/01110/00011/00011/11110',T:'11111/00100/00100/00100/00100/00100/00100',U:'11011/11011/11011/11011/11011/11011/01110',V:'11011/11011/11011/11011/11011/01110/00100',W:'10001/10001/10001/10101/11111/11011/10001',X:'11011/11011/01110/00100/01110/11011/11011',Y:'11011/11011/01110/00100/00100/00100/00100',Z:'11111/00011/00110/01100/11000/11000/11111'};
+function pixelText(text){let x=0,d='';for(const c of text){if(c===' '){x+=4;continue}let g=glyph[c];if(!g){x+=3;continue}let rows=g.split('/');rows.forEach((r,y)=>[...r].forEach((v,i)=>{if(v==='1')d+=`M${x+i} ${y}h1v1h-1z`}));x+=rows[0].length+1}return `<svg class="pixel-svg" viewBox="0 0 ${x-1} 7" aria-hidden="true" preserveAspectRatio="xMinYMid meet"><path d="${d}"/></svg>`}
+document.querySelectorAll('[data-pixel]').forEach(e=>{e.setAttribute('aria-label',e.dataset.pixel);e.innerHTML=pixelText(e.dataset.pixel)});
+const icons={gear:'M6 0h4v3h2l2-2 3 3-2 2v2h3v4h-3v2l2 2-3 3-2-2h-2v3H6v-3H4l-2 2-2-3 2-2v-2h-3V8h3V6L0 4l2-3 2 2h2z M6 7v6h6V7z',star:'M8 0h2v4h2v3h7v2h-3v2h-3v3h2v5h-2v-2h-3v-2H8v2H5v2H3v-5h2v-3H2V9H0V7h7V4h1z',server:'M0 1h18v5H0z M2 2v2h3V2z M0 8h18v5H0z M2 9v2h3V9z M0 15h18v5H0z M2 16v2h3v-2z',chip:'M4 0h2v3h3V0h2v3h3V0h2v3h3v3h3v2h-3v3h3v2h-3v3h3v2h-3v3h-3v3h-2v-3h-3v3H9v-3H6v3H4v-3H1v-3h-3v-2h3v-3h-3v-2h3V8h-3V6h3V3h3z M6 8v8h8V8z',people:'M3 0h5v5H3z M12 0h5v5h-5z M1 6h9v3h1v8H0V9h1z M11 6h8v3h1v8h-8V9h-1z',cube:'M9 0h2v2h4v2h4v12h-3v2h-5v2H8v-2H4v-2H0V4h4V2h5z M2 6v2h6v10h3V8h6V6h-6v2H8V6z',terminal:'M0 1h20v18H0z M2 3v14h16V3z M4 6h2v2h2v3H6v2H4v-2h2V8H4z M10 12h5v2h-5z',helmet:'M8 1h4v2h4v2h2v7h2v4H0v-4h2V5h2V3h4z M8 3v8h4V3z M4 17h12v2H4z',memory:'M3 0h14v2h3v4h-3v2H3V6H0V2h3z M0 8h3v2h14V8h3v5h-3v2H3v-2H0z M0 15h3v2h14v-2h3v4h-3v2H0z'};
+function icon(name){return `<svg viewBox="-2 0 25 24" fill="currentColor" fill-rule="evenodd" shape-rendering="crispEdges" aria-hidden="true"><path d="${icons[name]}"/></svg>`}
+document.querySelectorAll('[data-icon]').forEach(e=>e.innerHTML=icon(e.dataset.icon));
+
+const AVATAR='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAA8AAAAQCAMAAAD+iNU2AAAASFBMVEXvw3vrvYDXqW27kluzhFmWcEabUClyTC58OiBUPCU5KBZGJBY1JBQoJBIjJRUjJREjIxciJhQhJRciJRQgJRciJRIiJBUgJBXY/3saAAAAp0lEQVR4nB3NWw7EIAgFUFQUUaH1vf+dDp2b8HGAAJzzWvTZfZ4zN5ivcIyxyf48jxIC+IjUVRV2Lz55gOCDdO0wd0w5BSNS0QH6hIREVGqpfBc8gtQ4mGsTXTZnYnQhepZ+LxzVGBwAxFyO7R/dbOfBYW66zHM2tIY3nzH+doTeuSyfdW522ApRlbUGTKEUXGJ7946xgClZQq6Vq7yXmDmnnLlVKx0/Zj8KXFuZ7lkAAAAASUVORK5CYII=';
+const DIST_COLORS=['#d7ad5b','#9eb96a','#c97c4a','#6a9bb8','#b18c4e','#a4c76c','#e6b85e','#7f9e5a'];
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const gb=n=>{if(n==null||Number.isNaN(Number(n)))return '—';const v=Number(n)/1024**3;return (v>=10?v.toFixed(1):v.toFixed(2))+' GB'};
+const mib=n=>{if(n==null||Number.isNaN(Number(n)))return '—';return Math.round(Number(n))+' MiB'};
+const bars=(ratio,green=false)=>`<div class="bar ${green?'green':''}" aria-hidden="true">${Array.from({length:14},(_,i)=>`<i class="${i<Math.round(Math.max(0,Math.min(1,ratio||0))*14)?'on':''}"></i>`).join('')}</div>`;
+const pending=t=>`<span class="pending">${esc(t||'pending API')}</span>`;
+const rateText=(v,unit='tok/s')=>{if(v==null||v===''||Number.isNaN(Number(v)))return pending();return `${Number(v).toFixed(Number(v)>=10?1:2)} ${unit}`};
+
+let lastState=null;
+let jobBusy=false;
+let loadedName='';
+let chatBusy=false;
+const chat=[];
+
+function log(msg,kind=''){
+  const e=document.createElement('div');
+  const t=document.createElement('span');
+  t.className='time';
+  t.textContent='['+new Date().toLocaleTimeString('en-GB')+'] ';
+  e.append(t,document.createTextNode(msg));
+  e.className=kind;
+  const box=$('log');
+  if(!box) return;
+  box.append(e);
+  box.scrollTop=box.scrollHeight;
+}
+function notice(s,kind=''){const n=$('notice');if(!n)return;n.textContent=s;n.className='notice'+(kind?' '+kind:'');}
+
+function shortName(name){
+  const n=String(name||'');
+  const map=[
+    [/galaxy-s23|s23/i,'S23'],
+    [/galaxy-s10|s10/i,'S10'],
+    [/iphone/i,'iPhone'],
+    [/andruserver|server/i,'SERVER'],
+    [/desktop|pc|windows/i,'PC'],
+  ];
+  for(const [re,label] of map){if(re.test(n)) return label;}
+  return n.length>12?n.slice(0,12):n||'NODE';
+}
+
+function gpuLabel(m){
+  const g=(m.gpus&&m.gpus[0])||null;
+  if(!g) return {name:'—',note:''};
+  if(g.note) return {name:g.name||'GPU',note:g.note};
+  if(g.total) return {name:g.name||'GPU',note:`${gb(g.free)} / ${gb(g.total)}`};
+  return {name:g.name||'GPU',note:''};
+}
+
+function layerCount(m,totalLayers){
+  const share=m.layer_actual!=null?m.layer_actual:(m.layer_predicted!=null?m.layer_predicted:(m.layer_share!=null?m.layer_share:null));
+  if(share==null||!totalLayers) return null;
+  return Math.max(0,Math.round(Number(share)*totalLayers));
+}
+
+function estimatedLayers(gguf,plan){
+  if(plan&&plan.n_layers) return Number(plan.n_layers);
+  if(!gguf) return 48;
+  if(gguf.n_layers) return Number(gguf.n_layers);
+  const size=Number(gguf.size_bytes||0)/1024**3;
+  if(size>=18) return 64;
+  if(size>=8) return 48;
+  if(size>=4) return 28;
+  return 36;
+}
+
+function pickGguf(data){
+  const gguf=data.gguf_models||[];
+  const sel=$('model');
+  const id=sel?sel.value:'';
+  return gguf.find(m=>m.id===id)||gguf.find(m=>m.name===(data.llama||{}).model)||gguf[0]||null;
+}
+
+function findWatch(data, machine){
+  const rows=data.workers_status||[];
+  const name=String(machine.name||'').toLowerCase();
+  const ip=String(machine.ip||'');
+  let hit=rows.find(w=>String(w.name||'').toLowerCase()===name);
+  if(hit) return hit;
+  hit=rows.find(w=>String(w.endpoint||'').includes(ip)&&ip);
+  if(hit) return hit;
+  return rows.find(w=>String(w.name||'').toLowerCase().includes(name)||name.includes(String(w.name||'').toLowerCase()))||null;
+}
+
+function servingEndpoints(data){
+  const llama=data.llama||{};
+  const eps=new Set();
+  const add=(s)=>{String(s||'').split(',').map(x=>x.trim()).filter(Boolean).forEach(x=>eps.add(x));};
+  add(llama.rpc);
+  const placement=llama.placement||llama.predicted||{};
+  for(const d of (placement.devices||placement.predicted_devices||[])){
+    if(d&&d.endpoint) eps.add(String(d.endpoint));
+  }
+  const plan=data.schedule_plan||{};
+  if(llama.running){
+    for(const d of (plan.devices||[])){if(d&&d.endpoint) eps.add(String(d.endpoint));}
+  }
+  return eps;
+}
+
+function formatSourceTime(value){
+  if(value==null||value==='') return 'not reported';
+  const ns=Number(value);
+  if(!Number.isFinite(ns)) return String(value);
+  const date=new Date(ns/1e6);
+  return Number.isNaN(date.getTime())?String(value):date.toLocaleString();
+}
+
+function renderBackendRelease(data){
+  const box=$('backendRelease');
+  if(!box) return;
+  const info=data&&data.backend_info;
+  const warnings=[];
+  if(!info||typeof info!=='object'||Array.isArray(info)){
+    warnings.push('Backend metadata is missing; an older running server may be serving this dashboard.');
+    box.innerHTML=`<strong>BACKEND RELEASE CHECK FAILED</strong> · ${esc(warnings.join(' '))} Expected backend_info API schema v2.`;
+  }else{
+    const schema=info.api_schema_version;
+    if(Number(schema)!==2) warnings.push(`Unsupported backend API schema ${schema==null?'(missing)':String(schema)}; this dashboard expects v2.`);
+    if(info.source_stale===true) warnings.push('Dashboard source is newer than the source loaded by this server.');
+    const loaded=formatSourceTime(info.loaded_source_mtime_ns);
+    const current=formatSourceTime(info.current_source_mtime_ns);
+    const started=info.started_at==null||info.started_at===''?'not reported':String(info.started_at);
+    if(warnings.length){
+      box.innerHTML=`<strong>BACKEND RELEASE WARNING</strong> · ${esc(warnings.join(' '))} Loaded source: ${esc(loaded)} · Current source: ${esc(current)} · Server started: ${esc(started)}`;
+    }else{
+      box.innerHTML=`<strong>BACKEND SOURCE CURRENT</strong> · API schema v2 · Loaded source: ${esc(loaded)} · Current source: ${esc(current)} · Server started: ${esc(started)}`;
+    }
+  }
+  box.classList.toggle('warn',warnings.length>0);
+  box.hidden=false;
+}
+
+function roleForMachine(m, data){
+  const w=findWatch(data,m);
+  const state=String((w&&w.state)||'').toUpperCase();
+  const llama=data.llama||{};
+  const eps=servingEndpoints(data);
+  const namedHit=[...eps].some(ep=>{
+    const host=ep.split(':')[0];
+    return (m.ip&&host===m.ip)||String(w&&w.endpoint||'')===ep||String(w&&w.name||'')===m.name;
+  });
+  const share=m.layer_actual!=null?m.layer_actual:m.layer_predicted;
+  if(state==='HANDSHAKE_FAILED'||state==='FAILED') return {label:'UNVERIFIED',cls:'unverified'};
+  if(m.worker!=='up') return m.online?{label:'RPC UNAVAILABLE',cls:'discovered'}:{label:'OFFLINE',cls:'offline'};
+  if(llama.running&&(state==='COMPUTING'||namedHit||share!=null)) return {label:'SERVING',cls:'serving'};
+  if(state==='READY'||state==='RECOVERING'||m.worker==='up') return {label:'STANDBY',cls:'standby'};
+  if(state==='CONNECTING'||state==='LOADING') return {label:state,cls:'discovered'};
+  if(state==='OFFLINE'||(!m.online&&m.worker!=='up')) return {label:'OFFLINE',cls:'offline'};
+  if(m.online) return {label:'DISCOVERED',cls:'discovered'};
+  return {label:'UNVERIFIED',cls:'unverified'};
+}
+
+function setView(name){
+  document.querySelectorAll('[data-view-panel]').forEach(el=>{
+    el.classList.toggle('active', el.getAttribute('data-view-panel')===name);
+  });
+  document.querySelectorAll('.nav [data-view]').forEach(btn=>{
+    btn.setAttribute('aria-selected', String(btn.dataset.view===name));
+  });
+  if(name==='diag'){const box=$('log'); if(box) box.scrollTop=box.scrollHeight;}
+}
+
+document.querySelectorAll('.nav [data-view]').forEach(btn=>{
+  btn.addEventListener('click',()=>setView(btn.dataset.view));
+});
+
+function renderMetrics(data){
+  const online=data.online||0;
+  const total=data.total_machines||0;
+  const free=data.memory_total_free_bytes!=null?data.memory_total_free_bytes:data.ram_free;
+  const workers=data.workers_up;
+  const gpuTotal=data.gpu_total||0;
+  const gpuFree=data.gpu_free||0;
+  const entries=[
+    ['people','Tailnet peers',`${online} / ${total}`,'Tailscale-connected devices',total?online/total:0],
+    ['memory','Collective memory',gb(data.ram_total),'Physical system RAM',1],
+    ['chip','Accelerator reserves',gpuTotal?`${gb(gpuFree).replace(' GB','')} / ${gb(gpuTotal).replace(' GB','')}`:'—','GB dedicated VRAM',gpuTotal?gpuFree/gpuTotal:0],
+    ['cube','Free capacity',gb(free),'Available system RAM',data.ram_total?free/data.ram_total:0],
+    ['helmet','Available workers',workers==null?'—':String(workers),'RPC endpoints ready',total&&workers!=null?workers/Math.max(total,1):0],
+  ];
+  $('metrics').innerHTML=entries.map(([i,l,v,n,r])=>`<article class="metric"><div class="metric-top">${icon(i)}${l}</div><strong>${v}</strong><small>${n}</small>${bars(r,i==='people'||i==='helmet')}</article>`).join('');
+}
+
+function renderMachines(data){
+  const machines=data.machines||[];
+  const pick=pickGguf(data);
+  const layers=estimatedLayers(pick,data.schedule_plan);
+  const up=machines.filter(m=>m.worker==='up').length;
+  $('machineRows').innerHTML=machines.map(m=>{
+    const free=m.ram_free||0, total=m.ram_total||0;
+    const gpu=gpuLabel(m);
+    const role=roleForMachine(m,data);
+    const ready=m.worker==='up';
+    const lc=layerCount(m,layers);
+    const title=m.unit_title||(m.mobile?'Mobile Unit':'Unit');
+    const detail=[m.os,m.role].filter(Boolean).join(' · ')||'tailnet';
+    return `<tr class="${m.online?'':'offline'}"><td><div class="unit"><img class="avatar" src="${AVATAR}" alt=""><div><span class="unitname">${esc(m.name)}</span><span class="role">${esc(title)}</span><span class="detail">${esc(detail)}</span></div></div></td><td><div class="memory">${total?gb(free).replace(' GB',''):'—'} <span>/ ${total?gb(total):'—'}</span></div>${total?bars(free/total,true):''}</td><td><div class="gpu">${esc(gpu.name)}</div><span class="detail">${esc(gpu.note)}</span></td><td><div class="machine-health"><span class="${m.online?'peer-online':'peer-offline'}">TAILNET: ${m.online?'ONLINE':'OFFLINE'}</span><span class="${ready?'worker-ready':'worker-down'}">RPC WORKER: ${ready?'READY':'UNAVAILABLE'}</span></div><div class="layers">${esc(role.label)}${lc!=null?' · '+lc+' L':''}</div></td></tr>`;
+  }).join('')||'<tr><td colspan="4"><span class="detail">No machines reported.</span></td></tr>';
+  $('workerCount').textContent=`${up} / ${machines.length} READY`;
+  $('chips').innerHTML=machines.map(m=>{
+    const role=roleForMachine(m,data);
+    return `<span class="chip ${m.worker==='up'?'':'off'}">${esc(shortName(m.name))} · ${esc(role.label)}</span>`;
+  }).join('');
+  $('loads').innerHTML=machines.map(m=>{
+    const share=m.layer_actual!=null?m.layer_actual:(m.layer_predicted!=null?m.layer_predicted:(m.layer_share!=null?m.layer_share:0));
+    const lc=layerCount(m,layers);
+    return `<div class="loadrow"><span>${esc(m.name)}</span>${bars(share||0,true)}<span>${lc!=null?lc:0} L</span></div>`;
+  }).join('')||'<div class="detail">No layer plan yet.</div>';
+  const allocated=machines.reduce((s,m)=>{const n=layerCount(m,layers);return s+(n||0);},0);
+  $('allocated').textContent=`${allocated} / ${layers}`;
+  $('dutyBoard').innerHTML=machines.map(m=>{
+    const role=roleForMachine(m,data);
+    return `<span class="role-chip ${role.cls}">${esc(shortName(m.name))} ${esc(role.label)}</span>`;
+  }).join('')||'<span class="detail">No workers.</span>';
+}
+
+function renderDistribution(data){
+  const pick=pickGguf(data);
+  const plan=data.schedule_plan||{};
+  const llama=data.llama||{};
+  const weightMib=Number(
+    (llama.placement&&llama.placement.weight_mib)||
+    plan.weight_mib||
+    (data.memory_accounting&&data.memory_accounting.model_weight_mib)||
+    (pick&&pick.size_bytes!=null?pick.size_bytes/1024/1024:0)
+  )||0;
+  const devices=(llama.actual&&llama.actual.devices)||(llama.predicted&&llama.predicted.devices)||plan.devices||[];
+  const machines=data.machines||[];
+  let parts=[];
+  if(devices.length){
+    parts=devices.map((d,i)=>{
+      const share=d.share!=null?Number(d.share):(d.layers!=null&&plan.n_layers?Number(d.layers)/Number(plan.n_layers):null);
+      const mibVal=d.weight_mib!=null?Number(d.weight_mib):(share!=null&&weightMib?share*weightMib:null);
+      const label=d.name||d.kind||d.endpoint||('dev'+i);
+      return {label, share:share||0, mib:mibVal, color:DIST_COLORS[i%DIST_COLORS.length]};
+    }).filter(p=>p.share>0||(p.mib!=null&&p.mib>0));
+  }
+  if(!parts.length){
+    parts=machines.map((m,i)=>{
+      const share=m.layer_actual!=null?Number(m.layer_actual):(m.layer_predicted!=null?Number(m.layer_predicted):(m.layer_share!=null?Number(m.layer_share):0));
+      if(!share) return null;
+      return {label:shortName(m.name), share, mib:weightMib?share*weightMib:null, color:DIST_COLORS[i%DIST_COLORS.length]};
+    }).filter(Boolean);
+  }
+  const totalShare=parts.reduce((s,p)=>s+p.share,0)||1;
+  $('distBar').innerHTML=parts.length
+    ? parts.map(p=>`<i style="flex:${Math.max(0.02,p.share/totalShare)};background:${p.color}" title="${esc(p.label)}"></i>`).join('')
+    : '<i style="flex:1;background:#3c402c"></i>';
+  $('distLegend').innerHTML=parts.length
+    ? parts.map(p=>{
+        const pct=(100*(p.share/totalShare)).toFixed(1)+'%';
+        const mem=p.mib!=null?mib(p.mib):'pending MiB';
+        return `<span><em>${esc(p.label)}</em> · ${pct} · ${esc(mem)}</span>`;
+      }).join('')
+    : '<span>No allocation yet · optimize or deploy</span>';
+  $('benchAllocNote').textContent=parts.length?`${parts.length} shares · ${weightMib?mib(weightMib):'weight pending'}`:'no plan';
+}
+
+function renderLive(data){
+  const llama=data.llama||{};
+  const info=llama.model_info||{};
+  const pick=pickGguf(data);
+  const model=llama.model||info.name||info.id||(llama.running?'(running)':'—');
+  const quant=info.quant||(pick&&pick.quant)||(data.inference&&data.inference.quant)||null;
+  const ctx=info.ctx||llama.ctx||(data.inference&&data.inference.ctx)||null;
+  const rates=data.inference||data.metrics||{};
+  const light=(data.benchmark&&data.benchmark.light)||rates.light||{};
+  const decode=rates.decode_tok_s??rates.decode??light.decode_tok_s??null;
+  const prefill=rates.prefill_tok_s??rates.prefill??light.prefill_tok_s??null;
+  $('liveModel').textContent=model;
+  $('liveQuant').innerHTML=quant?esc(quant):pending();
+  $('liveCtx').innerHTML=ctx!=null?esc(String(ctx)):pending();
+  $('liveEngine').textContent='RPC';
+  $('liveDecode').innerHTML=rateText(decode);
+  $('livePrefill').innerHTML=rateText(prefill);
+  const profileSelection=data.schedule_profiles&&data.schedule_profiles.selected;
+  const selected=profileSelection&&typeof profileSelection==='object'
+    ? (profileSelection.id||profileSelection.profile_id||null)
+    : profileSelection||data.selected_profile||data.profile_selected||data.schedule_mode||null;
+  const active=data.active_profile||data.profile_active||llama.schedule_mode||(llama.placement&&llama.placement.mode)||null;
+  $('profileSelected').textContent=selected?String(selected):'Unknown';
+  $('profileSelectedNote').textContent=selected?'':' · selection not reported';
+  $('profileActive').innerHTML=active?esc(active):pending();
+  $('profileActiveNote').textContent=active?'':' · awaiting launch fingerprint';
+  const roles=(data.machines||[]).map(m=>roleForMachine(m,data));
+  const serving=roles.filter(r=>r.label==='SERVING').length;
+  const standby=roles.filter(r=>r.label==='STANDBY').length;
+  $('liveDevices').textContent=`${serving} serving · ${standby} standby · ${(data.machines||[]).length} known`;
+  $('liveStamp').textContent=`ENGINE · RPC · ${(data.updated||'—')} · workers_up ${data.workers_up??'—'}`;
+  $('workerRoles').innerHTML=(data.machines||[]).map(m=>{
+    const role=roleForMachine(m,data);
+    return `<span class="role-chip ${role.cls}">${esc(shortName(m.name))} ${esc(role.label)}</span>`;
+  }).join('')||'<span class="detail">No workers reported.</span>';
+  renderDistribution(data);
+}
+
+function fillBenchDl(el, block, keys){
+  if(!el) return;
+  el.innerHTML=keys.map(([k,label])=>{
+    const v=block&&block[k];
+    const text=v==null||v===''?pending():esc(typeof v==='number'?String(Number(v).toFixed(v>=10?1:3)):String(v));
+    return `<dt>${esc(label)}</dt><dd>${text}</dd>`;
+  }).join('');
+}
+
+function renderBench(data){
+  const b=data.benchmark||{};
+  const light=b.light||data.stage_a||{};
+  const sust=b.sustained||{};
+  fillBenchDl($('benchLight'), light, [
+    ['decode_tok_s','Decode tok/s'],
+    ['wall_tok_s','Wall tok/s'],
+    ['samples','Samples'],
+    ['first_visible_ms','First visible text'],
+  ]);
+  fillBenchDl($('benchSustained'), sust, [
+    ['decode_tok_s','Decode tok/s'],
+    ['wall_tok_s','Wall tok/s'],
+    ['duty_cycle','Duty cycle'],
+    ['duration_s','Soak duration'],
+  ]);
+}
+
+function renderWatchdog(data){
+  const rows=data.workers_status||[];
+  $('watchdogBoard').innerHTML=rows.length
+    ? rows.map(w=>{
+        const st=String(w.state||'?').toUpperCase();
+        let cls='discovered';
+        if(st==='READY'||st==='RECOVERING') cls='standby';
+        if(st==='COMPUTING'||st==='LOADING') cls='serving';
+        if(st==='HANDSHAKE_FAILED'||st==='FAILED'||st==='DEGRADED') cls='unverified';
+        if(st==='OFFLINE') cls='offline';
+        return `<span class="role-chip ${cls}" title="${esc(w.detail||'')}">${esc(shortName(w.name||w.endpoint))} ${esc(st)}</span>`;
+      }).join('')
+    : '<span class="detail">No workers_status rows.</span>';
+  const ages=rows.map(w=>{
+    const last=w.last_ok||w.updated_at||w.probe_age_s;
+    if(last==null) return null;
+    if(typeof last==='number'&&last>1e12) return null;
+    if(typeof last==='number'&&last>1e9){
+      const age=Math.max(0, Date.now()/1000 - last);
+      return `${shortName(w.name||w.endpoint)} ${age<120?age.toFixed(0)+'s':(age/60).toFixed(1)+'m'}`;
+    }
+    if(typeof last==='number'&&last<1e6) return `${shortName(w.name||w.endpoint)} ${last}s`;
+    return null;
+  }).filter(Boolean);
+  $('diagProbe').textContent=ages.length
+    ? ('Probe age · '+ages.join(' · '))
+    : 'Probe age · pending API (last_ok present but epoch skew / not exposed as age)';
+  $('diagNote').textContent=data.layer_note||'Watchdog rows from /api/state.workers_status.';
+  const mesh=$('meshStatus');
+  if(mesh){
+    mesh.textContent=(data.online||0)>0?'MESH ONLINE':'MESH QUIET';
+    mesh.className='status'+((data.online||0)>0?'':' off');
+  }
+}
+
+function displayNumber(value,digits=2){
+  if(value==null||value===''||!Number.isFinite(Number(value))) return 'Unknown';
+  return Number(value).toLocaleString(undefined,{maximumFractionDigits:digits});
+}
+
+function renderWorkerMonitor(data){
+  const machines=Array.isArray(data.machines)?data.machines:[];
+  const reportedAvailable=displayNumber(data.workers_up,0)==='Unknown'?null:Number(data.workers_up);
+  const available=reportedAvailable!=null
+    ? reportedAvailable
+    : (machines.some(m=>m.worker!=null)?machines.filter(m=>m.worker==='up').length:null);
+  const reportedTotal=displayNumber(data.total_machines,0)==='Unknown'?null:Number(data.total_machines);
+  const total=reportedTotal!=null?reportedTotal:(machines.length||null);
+  const members=Array.isArray(data.inference_members)?data.inference_members:null;
+  $('availableWorkers').textContent=available==null?'Unknown':`${displayNumber(available,0)}${total==null?'':` / ${displayNumber(total,0)}`}`;
+  $('activeWorkers').textContent=members==null?'Unknown':displayNumber(members.length,0);
+  $('workerMonitorNote').textContent=available==null
+    ? 'Available-worker count is not reported by /api/state.'
+    : `Available RPC workers are reported by workers_up${members==null?'; active inference membership is not reported.':'; active count comes from inference_members.'}`;
+
+  const llama=data.llama&&typeof data.llama==='object'?data.llama:{};
+  const pidKnown=llama.pid!=null&&String(llama.pid).trim()!==''&&Number.isFinite(Number(llama.pid))&&Number(llama.pid)>0;
+  const pid=pidKnown?String(llama.pid):null;
+  const orphaned=llama.orphan===true;
+  const orphanSuspected=llama.orphan==null&&llama.running===false&&members!=null&&members.length>0;
+  if(orphaned){
+    $('coordinatorStatus').textContent=pidKnown?'Orphaned':'Orphaned · Unverified';
+    $('orphanedWorkers').textContent=members==null?'Unknown':displayNumber(members.length,0);
+    $('coordinatorNote').textContent=`The coordinator is reported orphaned${pidKnown?` (PID ${pid})`:'; PID missing'}. A running health flag does not establish ownership.`;
+  }else if(orphanSuspected){
+    $('coordinatorStatus').textContent='Orphaned · Unverified';
+    $('orphanedWorkers').textContent=displayNumber(members.length,0);
+    $('coordinatorNote').textContent=`Coordinator reports stopped while inference members remain; orphan flag is unreported${pidKnown?` (PID ${pid})`:' and PID is missing'}.`;
+  }else if(!pidKnown){
+    $('coordinatorStatus').textContent='Unverified';
+    $('orphanedWorkers').textContent=llama.orphan===false?'0':'Unknown';
+    $('coordinatorNote').textContent=`Coordinator PID is missing${typeof llama.running==='boolean'?`; running=${llama.running}`:''}; health alone does not establish process ownership.`;
+  }else if(llama.running===false){
+    $('coordinatorStatus').textContent='Stopped';
+    $('orphanedWorkers').textContent=llama.orphan===false?'0':members==null?'Unknown':'0';
+    $('coordinatorNote').textContent=`Coordinator reports stopped (PID ${pid}); ownership is not inferred from this status.`;
+  }else if(llama.running===true&&llama.orphan===false){
+    $('coordinatorStatus').textContent='Running · Ownership unverified';
+    $('orphanedWorkers').textContent='0';
+    $('coordinatorNote').textContent=`Coordinator reports running with PID ${pid}; running health does not prove process ownership.`;
+  }else{
+    $('coordinatorStatus').textContent='Unverified';
+    $('orphanedWorkers').textContent='Unknown';
+    $('coordinatorNote').textContent=`Coordinator reports running with PID ${pid}, but orphan status is not verified.`;
+  }
+}
+
+function allocationCell(value){
+  if(value==null||value===''||!Number.isFinite(Number(value))) return '<span class="pending">unmeasured</span>';
+  const share=Number(value);
+  const percent=(share*100).toFixed(1)+'%';
+  return `${bars(share)}<em>${esc(percent)}</em>`;
+}
+
+function renderAllocationCompare(data){
+  const machines=Array.isArray(data.machines)?data.machines:[];
+  const rows=machines.filter(m=>m.layer_actual!=null||m.layer_predicted!=null);
+  $('allocationCompare').innerHTML=rows.length
+    ? rows.map(m=>`<div class="allocation-row"><span class="allocation-name">${esc(m.name||'Worker')}</span><div class="allocation-cell">${allocationCell(m.layer_actual)}</div><div class="allocation-cell">${allocationCell(m.layer_predicted)}</div></div>`).join('')
+    : '<div class="history-empty">Actual and predicted allocation are unmeasured.</div>';
+}
+
+function renderBenchmarkHistory(data){
+  const history=Array.isArray(data.benchmark_history)?data.benchmark_history:null;
+  if(history==null){
+    $('benchmarkHistoryCount').textContent='History unavailable';
+    $('benchmarkHistory').innerHTML='<tr><td colspan="6" class="history-empty">Benchmark history is not reported.</td></tr>';
+    return;
+  }
+  $('benchmarkHistoryCount').textContent=`${history.length} reported ${history.length===1?'run':'runs'}`;
+  $('benchmarkHistory').innerHTML=history.length
+    ? history.map(item=>{
+        const run=item&&typeof item==='object'?item:{};
+        return `<tr><td>${esc(run.created_at==null?'Unknown':String(run.created_at))}</td><td>${esc(run.config_id==null?'Unknown':String(run.config_id))}</td><td>${esc(displayNumber(run.ttft_ms))}</td><td>${esc(displayNumber(run.prefill_tok_s))}</td><td>${esc(displayNumber(run.decode_tok_s))}</td><td>${esc(displayNumber(run.e2e_s))}</td></tr>`;
+      }).join('')
+    : '<tr><td colspan="6" class="history-empty">No benchmark runs reported.</td></tr>';
+}
+
+function renderScheduleProfiles(data){
+  const schedule=data.schedule_profiles;
+  if(!schedule||!Array.isArray(schedule.profiles)){
+    $('scheduleProfiles').innerHTML='<div class="history-empty">Profile availability and measurements are not reported.</div>';
+    return;
+  }
+  const profiles=schedule.profiles;
+  const selected=typeof schedule.selected==='object'&&schedule.selected
+    ? (schedule.selected.id||schedule.selected.profile_id||null)
+    : schedule.selected;
+  $('scheduleProfiles').innerHTML=profiles.length
+    ? profiles.map(item=>{
+        const profile=item&&typeof item==='object'?item:{};
+        const isSelected=profile.selected===true||(selected!=null&&profile.id===selected);
+        const availability=typeof profile.available==='boolean'?(profile.available?'Available':'Unavailable'):'Availability unknown';
+        const metricEntries=profile.metrics&&typeof profile.metrics==='object'&&!Array.isArray(profile.metrics)
+          ? Object.entries(profile.metrics)
+          : [];
+        const metrics=metricEntries.length
+          ? metricEntries.map(([key,value])=>`<span class="profile-metric">${esc(key)}: <b>${esc(value==null?'unmeasured':typeof value==='object'?JSON.stringify(value):String(value))}</b></span>`).join('')
+          : '<span class="profile-metric">Metrics: unmeasured</span>';
+        const reason=profile.reason==null?'':String(profile.reason);
+        return `<article class="profile-card${isSelected?' selected':''}"><h3>${esc(profile.label||profile.id||'Profile')}</h3><p>${esc(availability)}${isSelected?' · Selected':''}</p>${reason?`<p>${esc(reason)}</p>`:''}<div class="profile-metrics">${metrics}</div></article>`;
+      }).join('')
+    : '<div class="history-empty">No scheduling profiles reported.</div>';
+}
+
+function renderRecoveryStatus(data){
+  const ladder=Array.isArray(data.worker_ladder)?data.worker_ladder:null;
+  if(ladder==null){
+    $('recoveryStatus').innerHTML='<div class="history-empty">Recovery state is not reported by /api/state.worker_ladder.</div>';
+    return;
+  }
+  const quarantined=ladder.filter(worker=>String(worker.state||'').toUpperCase()==='QUARANTINED');
+  if(!quarantined.length){
+    $('recoveryStatus').innerHTML=`<div class="health-row"><span>Tracked workers</span><b>${displayNumber(ladder.length,0)}</b></div><div class="history-empty">No quarantined workers reported.</div>`;
+    return;
+  }
+  $('recoveryStatus').innerHTML=quarantined.map(worker=>{
+    const attempts=worker.recovery_attempts;
+    const maximum=worker.max_recovery_attempts;
+    const budget=attempts!=null&&maximum!=null?`${displayNumber(attempts,0)} / ${displayNumber(maximum,0)} attempts`:'attempt budget unknown';
+    const status=typeof worker.can_recover==='boolean'?(worker.can_recover?'Recovery available':'Recovery exhausted'):'Recovery availability unknown';
+    return `<div class="health-row"><span>${esc(worker.name||worker.endpoint||'Worker')} · ${esc(budget)}</span><b>${esc(status)}</b></div>`;
+  }).join('');
+}
+
+function renderDeploy(data){
+  const llama=data.llama||{};
+  const gguf=data.gguf_models||[];
+  const sel=$('model');
+  const current=sel.value;
+  sel.innerHTML=gguf.map(m=>{
+    const label=[m.name||m.id,m.params||m.approx_params,m.quant,m.size_bytes!=null?gb(m.size_bytes):'',m.ready?'ready':'missing'].filter(Boolean).join(' · ');
+    return `<option value="${esc(m.id)}">${esc(label)}</option>`;
+  }).join('')||`<option value="">No GGUF models listed</option>`;
+  if([...sel.options].some(o=>o.value===current)) sel.value=current;
+  else if(llama.model_info&&llama.model_info.id&&[...sel.options].some(o=>o.value===llama.model_info.id)) sel.value=llama.model_info.id;
+  const pick=gguf.find(m=>m.id===sel.value);
+  $('readyRam').textContent=gb(data.memory_online_workers_bytes!=null?data.memory_online_workers_bytes:data.memory_total_free_bytes);
+  $('modelSize').textContent=pick&&pick.size_bytes!=null?gb(pick.size_bytes):'—';
+  const bits=[];
+  if(llama.running){
+    bits.push(`PORT ${llama.port||'?'} / RUNNING`);
+    if(llama.model) bits.push(llama.model);
+  } else {
+    bits.push('STANDBY / IDLE');
+  }
+  if(llama.message) bits.push(llama.message);
+  $('serveLabel').textContent=bits.join(' · ');
+  if($('strategy')&&data.schedule_mode&&[...$('strategy').options].some(o=>o.value===data.schedule_mode)){
+    if(document.activeElement!==$('strategy')) $('strategy').value=data.schedule_mode;
+  }
+  if(typeof data.auto_distribute==='boolean'&&document.activeElement!==$('auto')){
+    $('auto').checked=data.auto_distribute;
+  }
+  const busy=!!(data.job&&data.job.running)||jobBusy;
+  $('deploy').disabled=busy||!sel.value||(pick&&pick.ready===false);
+  $('unload').disabled=busy||!llama.running;
+  $('optimize').disabled=busy;
+  $('model').disabled=busy;
+  $('strategy').disabled=busy;
+  $('auto').disabled=busy;
+  if(data.job&&data.job.message){
+    notice(data.job.message,data.job.ok===false?'warn':(data.job.ok?'good':''));
+  } else if(data.scan_message){
+    notice(data.scan_message,'good');
+  } else if(llama.error&&!llama.running){
+    notice(llama.error,'warn');
+  }
+  loadedName=llama.running&&llama.model?String(llama.model):'';
+  renderChat();
+}
+
+function renderChat(){
+  const box=$('transcript');
+  if(!box) return;
+  box.innerHTML=chat.map(msg=>{
+    const body=msg.content||'';
+    const meta=msg.meta?`<div class="meta">${esc(msg.meta)}</div>`:'';
+    return `<div class="bubble ${msg.role==='user'?'user':'assistant'}">${esc(body)}${meta}</div>`;
+  }).join('')||'<div class="detail">Silence on the airwaves…</div>';
+  box.scrollTop=box.scrollHeight;
+  $('chatWith').textContent=loadedName?`Channel open · ${loadedName}`:'Load a model in Model Factory, then transmit.';
+  const st=$('chatStatus');
+  if(st){
+    st.textContent=chatBusy?'TX':(loadedName?'READY':'STANDBY');
+    st.className='status'+(loadedName&&!chatBusy?'':' wait');
+  }
+  $('chatSend').disabled=!loadedName||chatBusy;
+  $('chatInput').disabled=!loadedName||chatBusy;
+}
+
+async function refresh(){
+  try{
+    const res=await fetch('/api/state');
+    const data=await res.json();
+    lastState=data;
+    renderBackendRelease(data);
+    $('heroStatus').textContent=`${data.online||0} OF ${data.total_machines||0} TAILNET PEERS ONLINE`;
+    $('footerStatus').textContent=data.error?('SERVER CHECK FAILED · '+data.error):`LIVE CLUSTER · ${(data.updated||'—')}`;
+    renderMetrics(data);
+    renderMachines(data);
+    renderDeploy(data);
+    renderLive(data);
+    renderBench(data);
+    renderWatchdog(data);
+    renderWorkerMonitor(data);
+    renderAllocationCompare(data);
+    renderBenchmarkHistory(data);
+    renderScheduleProfiles(data);
+    renderRecoveryStatus(data);
+  }catch(err){
+    $('footerStatus').textContent='LIVE CLUSTER · REFRESH FAILED';
+    const release=$('backendRelease');
+    release.innerHTML=`<strong>BACKEND RELEASE CHECK FAILED</strong> · Unable to read /api/state; release and source freshness cannot be verified.`;
+    release.classList.add('warn');
+    release.hidden=false;
+    renderWorkerMonitor({});
+    renderAllocationCompare({});
+    renderBenchmarkHistory({});
+    renderScheduleProfiles({});
+    renderRecoveryStatus({});
+    notice(String(err.message||err),'warn');
+  }
+}
+
+async function post(url,body){
+  jobBusy=true;
+  try{
+    const res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok) throw new Error(data.error||('HTTP '+res.status));
+    if(data.error&&data.ok===false) notice(data.error,'warn');
+    else if(data.layer_note) notice(data.layer_note,'good');
+    else if(data.message) notice(data.message,'good');
+    return data;
+  } finally {
+    jobBusy=false;
+    await refresh();
+  }
+}
+
+$('optimize').onclick=async()=>{
+  log('SCHEDULER — optimize '+($('strategy').value)+' / '+($('model').value||'model'));
+  try{
+    const body=await post('/api/layers/optimize',{
+      model:$('model').value||'',
+      mode:$('strategy').value||'fastest',
+      auto_distribute:$('auto').checked,
+    });
+    log('SCHEDULER OK — '+(body.layer_note||'plan refreshed'),'ok');
+  }catch(err){log('SCHEDULER FAIL — '+err.message,'warn');}
+};
+$('deploy').onclick=async()=>{
+  log('DEPLOY — '+($('model').value||'model'));
+  try{
+    await post('/api/llama/load',{
+      model:$('model').value,
+      mode:$('strategy').value||'fastest',
+      schedule_mode:$('strategy').value||'fastest',
+      auto_distribute:$('auto').checked,
+    });
+    log('DEPLOY REQUESTED','ok');
+  }catch(err){log('DEPLOY FAIL — '+err.message,'warn');}
+};
+$('unload').onclick=async()=>{
+  log('UNLOAD — clearing cluster model');
+  try{await post('/api/llama/unload');log('UNLOAD REQUESTED','ok');}
+  catch(err){log('UNLOAD FAIL — '+err.message,'warn');}
+};
+$('check').onclick=async()=>{
+  log('CHECK DEVICES — refreshing RPC list');
+  await refresh();
+  const up=(lastState&&lastState.workers_up)||0;
+  const total=(lastState&&(lastState.machines||[]).length)||0;
+  log(`CHECK — ${up} ready / ${total} known`,'ok');
+  notice(`Live snapshot: ${up} workers ready of ${total} machines.`,'good');
+};
+$('scan').onclick=async()=>{
+  log('SCAN TAILNET — probing peers');
+  try{
+    const data=await post('/api/tailnet/scan',{});
+    log('SCAN OK — '+(data.scan_message||data.message||'done'),'ok');
+  }catch(err){log('SCAN FAIL — '+err.message,'warn');}
+};
+$('clear').onclick=()=>{$('log').replaceChildren();log('DISPATCH LOG CLEARED.');};
+$('model').onchange=()=>{notice('Model selected. Optimize distribution.');if(lastState){renderMachines(lastState);renderDeploy(lastState);renderLive(lastState);}};
+$('strategy').onchange=()=>{notice('Scheduler policy changed. Optimize again.');};
+$('pixelToggle').onclick=()=>{const off=document.body.classList.toggle('crisp');$('pixelToggle').textContent='PIXEL: '+(off?'SOFT':'ON');$('pixelToggle').setAttribute('aria-pressed',String(!off));};
+
+$('btnBenchmark').onclick=()=>{
+  setView('bench');
+  log('BENCHMARK — pending API (no /api/benchmark yet)','warn');
+  notice('Benchmark button: pending API. Laboratory shows light vs sustained placeholders.','warn');
+};
+$('btnRebalance').onclick=async()=>{
+  log('REBALANCE — POST /api/layers/rebalance');
+  try{
+    await post('/api/layers/rebalance',{});
+    log('REBALANCE OK','ok');
+  }catch(err){log('REBALANCE FAIL — '+err.message,'warn');}
+};
+$('btnRecovery').onclick=()=>{
+  setView('diag');
+  log('RECOVERY — pending API (recovery state machine not exposed)','warn');
+  notice('Recovery: pending API. Watchdog states are read-only for now.','warn');
+};
+$('btnLogs').onclick=()=>{
+  setView('diag');
+  const llama=(lastState&&lastState.llama)||{};
+  const tail=llama.log_tail||[];
+  if(tail.length){
+    log('—— llama log_tail ——');
+    tail.slice(-12).forEach(line=>log(String(line)));
+  } else {
+    log('LOGS — opened Diagnostics (llama.log_tail empty / pending)','warn');
+  }
+};
+
+$('chatForm').onsubmit=async(ev)=>{
+  ev.preventDefault();
+  const typed=$('chatInput').value.trim();
+  if(!typed||!loadedName||chatBusy) return;
+  $('chatInput').value='';
+  chat.push({role:'user',content:typed});
+  const reply={role:'assistant',content:''};
+  chat.push(reply);
+  chatBusy=true;
+  renderChat();
+  try{
+    const res=await fetch('/api/chat',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({
+        model:loadedName,
+        messages:chat.filter(m=>m!==reply).map(m=>({role:m.role,content:m.content})),
+      }),
+    });
+    if(!res.ok||!res.body){
+      const err=await res.json().catch(()=>({}));
+      reply.content=err.error||(`Chat failed (${res.status})`);
+      return;
+    }
+    const reader=res.body.getReader();
+    const decoder=new TextDecoder();
+    let buffer='';
+    while(true){
+      const step=await reader.read();
+      if(step.done) break;
+      buffer+=decoder.decode(step.value,{stream:true});
+      const lines=buffer.split('\n');
+      buffer=lines.pop()||'';
+      for(const line of lines){
+        if(!line.trim()) continue;
+        const event=JSON.parse(line);
+        if(event.error) throw new Error(event.error);
+        const message=event.message||{};
+        if(message.content) reply.content+=message.content;
+        if(event.eval_count){
+          const gen=event.eval_count&&event.eval_duration?(event.eval_count/(event.eval_duration/1e9)).toFixed(1):'';
+          const prompt=event.prompt_eval_count&&event.prompt_eval_duration?(event.prompt_eval_count/(event.prompt_eval_duration/1e9)).toFixed(1):'';
+          reply.meta=[prompt?`prefill ${prompt} tok/s`:'',gen?`decode ${gen} tok/s`:''].filter(Boolean).join(' · ');
+        }
+        renderChat();
+      }
+    }
+  }catch(err){
+    reply.content=reply.content||String(err.message||err);
+  }finally{
+    chatBusy=false;
+    renderChat();
+  }
+};
+$('chatClear').onclick=()=>{chat.length=0;renderChat();};
+
+function clock(){$('clock').textContent=new Date().toLocaleTimeString('en-GB');}
+clock();setInterval(clock,1000);
+
+/* —— music: loop unless user-muted. Browsers block audible autoplay, so we
+   start muted immediately, then unmute in the same synchronous turn as the
+   first user gesture (await would drop the gesture token). —— */
+const marchButton=$('march');
+const marchAudio=$('march-audio');
+const MARCH_MUTE_KEY='kombinat.marchMuted';
+let marchAudible=false;
+marchAudio.loop=true;
+marchAudio.preload='auto';
+function marchMuted(){return localStorage.getItem(MARCH_MUTE_KEY)==='1';}
+function setMarchUi(muted,needsGesture){
+  if(needsGesture&&!muted){
+    marchButton.textContent='♪ CLICK';
+    marchButton.title='Click to start music';
+  }else{
+    marchButton.textContent=muted?'♪ MUTED':'♪ SOUND';
+    marchButton.title=muted?'Unmute music':'Mute music';
+  }
+  marchButton.setAttribute('aria-pressed',muted?'false':'true');
+}
+function kickMarchPlay(){
+  if(marchAudio.ended) marchAudio.currentTime=0;
+  const p=marchAudio.play();
+  return p&&typeof p.then==='function'?p:Promise.resolve();
+}
+function startMarchMuted(){
+  if(marchMuted()){
+    marchAudio.muted=true;
+    setMarchUi(true,false);
+    kickMarchPlay().catch(()=>{});
+    return;
+  }
+  // Try audible autoplay first (works when the browser already trusts this site).
+  marchAudio.muted=false;
+  setMarchUi(false,false);
+  kickMarchPlay().then(()=>{
+    marchAudible=!marchAudio.paused&&!marchAudio.muted;
+    if(marchAudible) detachMarchGestures();
+    else {
+      // Fall back to muted playback; ♪ CLICK until the first gesture.
+      marchAudio.muted=true;
+      setMarchUi(false,true);
+      kickMarchPlay().catch(()=>{});
+    }
+  }).catch(()=>{
+    marchAudio.muted=true;
+    setMarchUi(false,true);
+    kickMarchPlay().catch(()=>{});
+  });
+}
+function unlockMarchAudible(){
+  if(marchMuted()){
+    marchAudio.muted=true;
+    setMarchUi(true,false);
+    kickMarchPlay().catch(()=>{});
+    return;
+  }
+  // CRITICAL: unmute + play in the same synchronous gesture turn.
+  marchAudio.muted=false;
+  setMarchUi(false,false);
+  kickMarchPlay().then(()=>{
+    marchAudible=!marchAudio.paused&&!marchAudio.muted;
+    if(marchAudible) detachMarchGestures();
+  }).catch(()=>{
+    // Still blocked — keep asking for a gesture.
+    startMarchMuted();
+  });
+}
+function detachMarchGestures(){
+  ['pointerdown','touchstart','mousedown','keydown','click'].forEach(t=>{
+    document.removeEventListener(t,onMarchGesture,true);
+  });
+}
+function onMarchGesture(ev){
+  if(ev&&ev.target&&(ev.target.id==='march'||(ev.target.closest&&ev.target.closest('#march')))) return;
+  unlockMarchAudible();
+}
+marchAudio.addEventListener('ended',()=>{
+  marchAudio.currentTime=0;
+  if(marchMuted()){marchAudio.muted=true;kickMarchPlay().catch(()=>{});}
+  else if(marchAudible){marchAudio.muted=false;kickMarchPlay().catch(()=>{});}
+  else startMarchMuted();
+});
+marchButton.addEventListener('click',ev=>{
+  ev.preventDefault();
+  ev.stopPropagation();
+  const next=!marchMuted();
+  localStorage.setItem(MARCH_MUTE_KEY,next?'1':'0');
+  if(next){
+    marchAudio.muted=true;
+    setMarchUi(true,false);
+    kickMarchPlay().catch(()=>{});
+    marchAudible=false;
+  }else{
+    // Toggle back on — this click IS the gesture.
+    unlockMarchAudible();
+  }
+});
+['pointerdown','touchstart','mousedown','keydown','click'].forEach(t=>{
+  document.addEventListener(t,onMarchGesture,{capture:true,passive:true});
+});
+// Begin playback ASAP (muted). First click/key anywhere restores sound.
+startMarchMuted();
+if(marchAudio.readyState>=2) startMarchMuted();
+else marchAudio.addEventListener('canplay',startMarchMuted,{once:true});
+setTimeout(startMarchMuted,300);
+setTimeout(startMarchMuted,1000);
+
+log('COMPUTE KOMBINAT / public demo online.','ok');
+log('SIMULATED mode — fetch(/api/*) is local JavaScript only. No private cluster.');
+$('heroStatus').textContent='SIMULATED BRIGADE ONLINE';
+$('workerCount').textContent='SIM · workers pending';
+$('allocated').textContent='—';
+$('footerStatus').textContent='PUBLIC DEMO · ALL TELEMETRY SIMULATED';
+refresh();
+setInterval(refresh,5000);
+
+</script></body></html>
