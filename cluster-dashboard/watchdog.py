@@ -242,6 +242,23 @@ def _overlay_llama_states(
         if ep not in rpc_eps:
             continue
         base = row["state"]
+        if ready and ep in placement_eps and base in {OFFLINE, FAILED, DEGRADED}:
+            # Verified placement supersedes transient platform probe failures.
+            row["state"] = READY
+            row["detail"] = "active in verified coordinator placement"
+            try:
+                if worker_states.is_quarantined(ep):
+                    worker_states.requalify(ep, name=str(row.get("name") or ep), detail="verified placement requalification")
+                worker_states.note_individually_verified(ep, name=str(row.get("name") or ep), detail="verified placement")
+                worker_states.note_jointly_verified(ep, name=str(row.get("name") or ep), detail="verified coordinator placement")
+                worker_states.mark_inference_qualified(ep, name=str(row.get("name") or ep), detail="verified coordinator placement")
+                updated = worker_states.get_worker(ep)
+                if updated:
+                    row["membership"] = updated.get("state")
+                    row["membership_detail"] = updated.get("detail")
+            except (ValueError, RuntimeError):
+                pass
+            base = READY
         if base not in {READY, RECOVERING, LOADING, COMPUTING, DEGRADED}:
             # A platform TCP probe can be blocked while the already-loaded
             # coordinator still has a verified RPC placement and serves

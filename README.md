@@ -1,246 +1,201 @@
 # Compute Kombinat
 
-Эта ветка — форк PrivateLM с общим кластером llama.cpp RPC. Дашборд на этом ПК показывает состояние кластера, управляет размещением модели и направляет чат в активный distributed llama-server. Ollama доступен только как явно выбранный backend и не используется как автоматический fallback.
+Forked from [PrivateLM by orailnoor](https://github.com/orailnoor/cross-platform-llm-client), a Flutter client for on-device and cloud AI. Compute Kombinat builds on that foundation with a dashboard, placement planning, and heterogeneous inference through llama.cpp RPC.
 
-![Compute Kombinat](cluster-dashboard/design.png)
+**Put the computers you already own to work as one inference cluster.**
 
-## Как это собрано
+## Why Compute Kombinat?
 
-Приложение PrivateLM на iPhone может работать как воркер llama.cpp RPC через Tailscale. По умолчанию профиль кластера включает только этот ПК и сервер; телефоны исключены и добавляются только после отдельной проверки. На двух компьютерах `ggml-rpc-server` предоставляет доступные backend-устройства: на этом ПК Vulkan-карта и процессор, на сервере своя карта и процессор. Сборка клиента и воркеров — llama.cpp b11200, протокол 7.0.0.
+A useful language model can outgrow the memory of a single device long before that device becomes otherwise obsolete. Meanwhile, an older desktop, a spare laptop, and a home server may each have usable RAM and a small GPU. Compute Kombinat explores how to make those resources available together.
 
-Исторический снимок Stage A распределения весов (не фиксированная конфигурация текущего запуска):
+The idea is a small compute collective: a coordinator loads a GGUF model and assigns portions of its layers to selected CPU and GPU backends exposed by RPC workers. The dashboard brings deployment, chat, memory accounting, and diagnostics into one place. The Flutter application retains its own local and cloud modes and can expose a compatible phone as an optional worker.
 
-- этот ПК, 50%: видеокарта 40%, процессор 10%
-- сервер, 38%: видеокарта 22.8%, процессор 15.2%
-- iPhone, 12%
+The practical advantages are:
 
-Внутри каждого компьютера видеокарта получает больше слоёв, чем процессор. Если устройству не хватает памяти, лишнее уходит тем, у кого место ещё есть. На Pascal и Maxwell используется Vulkan.
+- **More usable model capacity.** Spread model weights across several memory pools when a single device cannot hold them, while budgeting for context, runtime buffers, and system headroom.
+- **Reuse existing hardware.** Combine CPU RAM with supported CUDA or Vulkan devices instead of requiring a new, uniform GPU fleet.
+- **Control where inference runs.** The cluster path runs on your selected machines; cloud providers remain a separate choice in the client.
+- **One place to operate the cluster.** Inspect workers, choose a placement strategy, load or unload a model, and stream responses from the dashboard.
+- **An inspectable experiment.** Compare configurations using recorded timings, configuration identity, diagnostics, and benchmark artifacts.
 
-Чат в дашборде по умолчанию использует активный llama.cpp RPC-кластер, а не локальную Ollama. Ollama можно выбрать отдельно; при сбое кластера автоматического переключения на другой движок нет. В каждый запрос подставляется сегодняшняя дата. Фото отправляется как изображение, PDF и документы — как текст. Под ответом показывается скорость в tokens/s. Иконка справа от часов включает и выключает музыку из папки `music` в корне проекта. Положите туда один файл `.mp3`, `.ogg`, `.wav`, `.m4a` или `.flac`. Текущий трек — 8-bit Soviet March (Red Alert 3), автор [HxBoy9](https://www.youtube.com/@HxBoy9); подробности в `music/README.md`.
+Capacity and speed are separate questions. Layer splitting introduces network transfers, and a slow worker can increase latency. More devices do not automatically mean more tokens per second. This is an experimental inference project; sustained stability, recovery, and speed must be measured for each configuration.
 
-## Дашборд
+## What is included?
 
-Страница открывается на `http://127.0.0.1:8787` после `python cluster-dashboard/server.py`.
+| Part | Purpose |
+| --- | --- |
+| **Cluster dashboard** | Browser UI with machine and memory views, Model Factory deployment controls, and Radio Room chat. Served by a local Python HTTP backend. |
+| **Placement and lifecycle** | A named core profile, joint RPC discovery, device selection, contiguous layer planning, process ownership, watchdog state, and bounded recovery logic. |
+| **Flutter client** | Android/iOS local GGUF inference, cloud and custom API providers, chat persistence, document attachments, and model management. |
+| **Phone cluster controls** | Native worker mode on Android/iOS, with Android master mode and QR/manual pairing. Desktop-cluster participation requires separate qualification. |
+| **Other native features** | LiteRT-LM and image-generation integrations where supported, plus an optional OpenAI-compatible server for a locally loaded model. |
+| **Validation tools** | Read-only diagnostics, integration smoke, sustained-run and benchmark harnesses, mobile qualification, and offline GGUF capacity checks. |
 
-Сверху — Compute Kombinat: машины на связи, память, видеопамять, состояние воркеров и активный профиль. В разделе Model Factory можно проверить устройства, выбрать стратегию распределения и развернуть или выгрузить модель на llama.cpp RPC-кластере. Внизу Radio Room: вложения, сообщение и ответ.
+![Compute Kombinat dashboard design](cluster-dashboard/design.png)
 
-Адреса машин, SSH и пути к llama.cpp лежат в `.env`. Скопируйте `.env.example` и заполните его. Сам `.env` в git не входит.
+*Dashboard design reference. Live allocations and worker states depend on the current deployment.*
 
-Для предварительной двухминутной проверки уже работающего и проверенного кластера:
+## Application architecture
+
+The UML component and deployment overview below shows the Flutter client, the dashboard control path, and the RPC execution path. Component groups summarize related modules; they are not a class-by-class API reference.
+
+![UML component and deployment diagram of Compute Kombinat](docs/architecture.svg)
+
+[Open the full-size SVG](docs/architecture.svg). The diagram is a self-contained, editable SVG with no external fonts or scripts.
+
+The desktop cluster operates as follows:
+
+1. The dashboard discovers workers and reads device memory. The default **core** profile contains the configured PC and server endpoints; discovered phones are excluded.
+2. A joint device probe checks that exact endpoint set. The scheduler chooses a device subset and layer split using the selected mode: `fastest`, `balanced`, `max_capacity`, or `all_workers`.
+3. `distributed.py` launches and owns `llama-server`, preserving the joint probe's device IDs and the matching tensor split. An endpoint can expose both GPU and CPU devices.
+4. Dashboard chat streams through the coordinator's OpenAI-compatible API. The coordinator executes the model through the selected RPC backends.
+5. Watchdog, recovery, diagnostics, and benchmark modules track deployment behavior. Ollama is available as an explicitly selected dashboard backend; cluster errors do not automatically switch inference engines.
+
+The native phone-cluster flow is separate: Flutter's `ClusterService` configures its native llama.cpp plugin, and Android can act as a master for paired workers. There is no implicit Flutter-to-dashboard control connection. A phone being discoverable does not establish that it is qualified to join the desktop core.
+
+### Code map
+
+| Location | Responsibility |
+| --- | --- |
+| [lib/views](lib/views), [lib/controllers](lib/controllers) | Flutter screens and GetX controllers |
+| [lib/services](lib/services) | Inference, cloud APIs, cluster controls, downloads, storage, and credentials |
+| [local_plugins](local_plugins) | Native llama.cpp, LiteRT-LM, and Stable Diffusion integrations |
+| [cluster-dashboard/server.py](cluster-dashboard/server.py), [index.html](cluster-dashboard/index.html) | Dashboard HTTP API, discovery, streaming proxy, and browser UI |
+| [distributed.py](cluster-dashboard/distributed.py), [core_profile.py](cluster-dashboard/core_profile.py) | Coordinator launch, configuration identity, and endpoint membership |
+| [layer_split.py](cluster-dashboard/layer_split.py), [capacity.py](cluster-dashboard/capacity.py), [model_profile.py](cluster-dashboard/model_profile.py) | Scheduling, memory budgets, and GGUF profiling |
+| [watchdog.py](cluster-dashboard/watchdog.py), [worker_states.py](cluster-dashboard/worker_states.py), [recovery.py](cluster-dashboard/recovery.py) | Worker state and recovery lifecycle |
+| [tools](tools) | Cluster operations, validation, benchmarks, and qualification |
+| [INFERENCE_PLAN.md](INFERENCE_PLAN.md) | Validation gates and performance roadmap, including historical progress notes |
+
+## Run the dashboard and cluster
+
+The reference setup is a Windows coordinator with a local CPU/CUDA worker and a Linux CPU/Vulkan worker. Device backends depend on the llama.cpp build and the hardware. Phone workers are optional and remain outside the default core.
+
+You will need Python (CI uses 3.12), compatible RPC-enabled llama.cpp binaries, a local GGUF model, and connectivity between the coordinator and workers. For the supplied remote-management flow, configure SSH key access and Tailscale. Keep RPC endpoints on a trusted private network.
+
+### 1. Configure your machines
+
+From the repository root, copy the example if you do not already have a `.env`:
 
 ```powershell
-python tools\stage_a_plus_sustained.py --smoke --allow-live-inference
+Copy-Item .env.example .env
 ```
 
-Этот режим не загружает и не перезапускает сервер; он отправляет запросы только после проверки dashboard status, coordinator identity и фактического размещения. `--smoke --dry-run` выводит план без подключения. Полноценная live-матрица B1–B10 заблокирована без явного адаптера запуска и проверки размещения для каждого оборудования.
+Edit the values for your installation. In particular:
 
-### Офлайн-проверка вместимости GGUF
+| Settings | What to configure |
+| --- | --- |
+| `LOCAL_LLAMA_CLI`, `LOCAL_LLAMA_SERVER` | Absolute paths to your local RPC-enabled llama.cpp executables |
+| `MODELS_DIR` | Directory containing local GGUF files |
+| `PC_ENDPOINT`, `SERVER_ENDPOINT` | The two core RPC endpoints, including ports |
+| `RPC_ENDPOINTS` | Endpoints used for discovery; keep it consistent with your intended topology |
+| `SSH_HOST`, `LLAMA_CLI` | SSH user/host and remote CLI path |
+| `PC_NAME`, `SERVER_NAME`, `SERVER_HOSTS`, probe settings | Machine labels, host classification, and reachability checks |
+| `SCHEDULE_MODE` | Placement strategy; the default is `fastest` |
 
-Сначала экспортируйте актуальные пулы из локальной панели:
+`.env` is gitignored. SSH uses keys with `BatchMode`; a password is not stored in the repository. If `cluster-dashboard/.env` exists, it takes precedence over the root file. Existing process environment variables take precedence over either file.
+
+### 2. Start compatible RPC workers
+
+For the reference backends, start a worker on each host using your actual binary paths and device names:
 
 ```powershell
-python tools/stage_e_memory_snapshot.py `
-  --output "D:\models\diagnostics\memory-pools.json"
+# Windows PC, example CUDA + CPU worker
+& "C:/path/to/llama.cpp/ggml-rpc-server.exe" -H 0.0.0.0 -p 50052 -t 4 -c -d CUDA0,CPU
 ```
-
-Сборщик читает только `http://127.0.0.1:8787/api/state`, не опрашивает адреса пулов, не меняет конфигурацию и не загружает модель. Он откажется от отсутствующих или устаревших данных, оценочной свободной памяти и неожиданных/мобильных пулов. Для намеренного включения таких пулов укажите точный адрес через `--select-endpoint HOST:PORT`; `--allow-estimated` отдельно разрешает оценки.
-
-Затем сравните вес локального GGUF с полученным JSON-снимком:
-
-```powershell
-python cluster-dashboard/stage_e_preflight.py `
-  --gguf "D:\models\Qwen2.5-32B-Instruct-Q4_K_M.gguf" `
-  --pools-json "D:\models\diagnostics\memory-pools.json" `
-  --context-tokens 2048
-```
-
-Preflight остаётся офлайн-командой: он не подключается к устройствам и не загружает модель; скорость остаётся `unknown`, пока не передано реальное измерение.
-
----
-
-# PrivateLM
-
-[![Live Web App](https://img.shields.io/badge/Live_Demo-Try_Web_App-02569B?style=for-the-badge&logo=flutter&logoColor=white)](https://ai-chat-orailnoor.web.app/)
-
-A production-ready, cross-platform AI chat client built with Flutter. It unifies local on-device LLM inference (Android) with cloud API access, giving users full control over how their models run.
-
-![Image generation tested on Moto G71 (Snapdragon), Oneplus 10r (Mediatek), Pixel 6A (Tensor), Poco F1 (Snapdragon), Samsung s23 (Snapdragon) 4 steps fast](PrivateLM.png)
-_Image generation tested on Moto G71 (Snapdragon), Oneplus 10r (Mediatek), Pixel 6A (Tensor), Poco F1 (Snapdragon), Samsung s23 (Snapdragon) 4 steps fast_
-
-![Generated on pixel 6 with 20 step](IMG_2390.png)
-_Generated on pixel 6 with 20 step_
-
----
-
-## What It Does
-
-- **Local Inference on Android** — Download and run GGUF models directly on your phone using GPU-accelerated inference (Vulkan). No internet required after download.
-- **Cloud API Fallback** — Seamlessly switch to OpenAI, Anthropic, Google Gemini, or Kimi (Moonshot AI) when you need more power or are on unsupported platforms.
-- **Multimodal Chat** — Send text and images in conversations. Vision support works with both local models (Qwen2-VL) and cloud providers.
-- **Persistent Sessions** — Chats and settings are stored locally via Hive. Provider API keys are kept in the operating system keystore on native builds, and only in memory for the current tab on the web. Nothing else leaves your device unless you explicitly choose cloud mode or turn on **Send diagnostics** in Settings. Diagnostics are off by default, and reports are redacted before they are sent.
-- **Background Services** — Firebase Cloud Messaging integration for push updates and background task handling.
-- **Smart Auto-Configuration** — On first launch, the app detects your device's RAM and recommends optimal context size and token limits automatically.
-- **Task Management (in development)** — A task view for structured, multi-step AI workflows is being built. It is not available in the app yet.
-
----
-
-## Technical Architecture
-
-### Stack
-
-- **Framework:** Flutter 3.x (Dart >=3.3.0)
-- **State Management:** GetX
-- **Local Storage:** Hive
-- **Networking:** Dio + `package:http`
-- **Background Execution:** `flutter_background_service` + `flutter_local_notifications`
-- **Push Notifications:** Firebase Core + Firebase Messaging
-
-### Inference Pipeline
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                        UI Layer                              │
-│   ChatView / ModelView / ServerView / SettingsView          │
-└──────────────────────────┬──────────────────────────────────┘
-                           │
-┌──────────────────────────▼──────────────────────────────────┐
-│                    Controllers (GetX)                        │
-│   ChatController · TaskController · ModelController         │
-│   SettingsController · HomeController                       │
-└──────────────────────────┬──────────────────────────────────┘
-                           │
-┌──────────────────────────▼──────────────────────────────────┐
-│                      Services                                │
-│  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────┐ │
-│  │ InferenceService│  │  CloudService   │  │DownloadSvc  │ │
-│  │  (local GGUF)   │  │ (OpenAI/Claude/ │  │ (model dl)  │ │
-│  │                 │  │  Gemini/Kimi)   │  │             │ │
-│  └─────────────────┘  └─────────────────┘  └─────────────┘ │
-│  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────┐ │
-│  │  HiveService    │  │ DeviceInfoSvc   │  │ExecutionSvc │ │
-│  │  ( persistence) │  │  (RAM/GPU tier) │  │ (bg tasks)  │ │
-│  └─────────────────┘  └─────────────────┘  └─────────────┘ │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Local Inference (Android)
-
-The app uses `llama_flutter_android`, a custom Flutter plugin wrapping `llama.cpp` for ARM64 devices. At runtime it:
-
-1. **Detects GPU capabilities** via Vulkan to determine offload layers.
-2. **Selects thread count** based on device tier (ultra / high / mid / low).
-3. **Loads the GGUF model** with progress streaming.
-4. **Generates tokens** via `generateChat()` with native chat-template support (ChatML, Llama-3, Gemma, Phi).
-5. **Falls back** to manual prompt construction if native templates fail.
-
-Idle detection (5s) and hard timeouts (180s) keep the UX responsive even on underpowered hardware.
-
-The optional Android cluster-lockdown service reports settings that Android blocks. Secure/global
-settings may require explicit ADB-granted privileges, and shell-only controls must be provisioned
-separately; the app does not claim those controls are active.
-
-### Cloud Inference
-
-`CloudService` normalizes four different API shapes into a single interface:
-
-- **OpenAI** — standard `/v1/chat/completions`
-- **Anthropic** — Messages API with separate system param
-- **Google Gemini** — `generateContent` with inline image base64
-- **Kimi** — OpenAI-compatible endpoint from Moonshot AI
-
-API keys are stored in Hive and never transmitted anywhere except to the provider's endpoint.
-
-### Cross-Platform Abstraction
-
-Local inference is conditionally compiled:
-
-- **Android** → `inference_android.dart` (full llama.cpp engine)
-- **Web** → `inference_stub.dart` (cloud-only, local coming soon)
-- **iOS** → `inference_android.dart` (full llama.cpp engine via Metal GPU)
-
-The `InferenceService` exposes `supportsLocalInference` so the UI can hide local-model UI on unsupported platforms.
-
----
-
-## Supported Platforms
-
-| Platform | Local Inference | Cloud APIs | Notes                           |
-| -------- | --------------- | ---------- | ------------------------------- |
-| Android  | ✅ Yes          | ✅ Yes     | CPU offload via NEON; minSdk 28 |
-| iOS      | ✅ Yes          | ✅ Yes     | Metal GPU acceleration          |
-| Web      | ❌ No           | ✅ Yes     | Cloud-only (local coming soon)  |
-
-### iOS / iPad (Installation via AltServer)
-The iOS/iPad release is distributed as a sideloadable IPA file. Due to the RAM requirements for local models, iPad is the recommended iOS target, but it can be installed on iPhones.
-
-Here is how you can install the app using AltStore and AltServer:
-
-**Prerequisites:**
-* Ensure **AltServer** is installed and running on your Mac or Windows PC.
-* Your iOS device must be connected to the same Wi-Fi network as your computer, or connected directly via a USB cable.
-* You must have **AltStore** successfully installed on your iOS device.
-
-**Installation Steps:**
-1. **Download the IPA:** Go to the [Releases](https://github.com/orailnoor/cross-platform-llm-client/releases) page on your iOS device (using Safari) and download the latest `PrivateLM-iOS.zip` package, extract it to get the `.ipa` file.
-2. **Open in AltStore:**
-   * Locate the extracted `.ipa` file in your device's "Files" app.
-   * Tap the **Share** button and select **AltStore** from the list of apps.
-   * *Alternatively*, you can open the AltStore app, go to the **My Apps** tab, tap the **"+" (plus)** icon in the top-left corner, and select the downloaded IPA file.
-3. **Install:** AltStore will begin installing the app. You may be prompted to enter your Apple ID credentials if this is your first time.
-4. **Enable Developer Mode:** On iOS 16 and later, ensure "Developer Mode" is enabled in your device's Settings (`Settings > Privacy & Security > Developer Mode`) to launch the sideloaded app.
-5. **Launch:** Once installation is finished, PrivateLM will appear in the **My Apps** tab in AltStore and on your device's home screen!
-
-*Note: Sideloaded apps via AltStore expire after 7 days, but AltStore will attempt to automatically refresh them in the background when connected to the same Wi-Fi as your computer running AltServer.*
-
----
-
-## Build Configuration
-
-### Prerequisites
-
-- Flutter SDK >=3.3.0
-- Android SDK (API 26+)
-- JDK 17
-- NDK (bundled with Android SDK)
-
-### Android
 
 ```bash
+# Linux server, example Vulkan + CPU worker
+/path/to/llama.cpp/ggml-rpc-server -H 0.0.0.0 -p 50053 -t 4 -c -d Vulkan0,CPU
+```
+
+Restrict these listening ports to your private network. Use compatible coordinator/worker builds and adjust the backend names to those exposed by your binaries. The [Windows bring-up helper](tools/start_cluster.ps1) automates the reference installation, but currently contains machine-specific paths and addresses; review those before using it on another system.
+
+### 3. Launch and deploy
+
+```powershell
+python cluster-dashboard/server.py
+```
+
+Open [http://127.0.0.1:8787](http://127.0.0.1:8787). Inspect the workers, choose a local model and placement mode in Model Factory, and deploy it. The coordinator uses `127.0.0.1:8080` by default; its port is separate from the dashboard and the RPC worker ports.
+
+The dashboard exposes backend metadata through `/api/state`. If it displays **BACKEND RELEASE CHECK FAILED**, check that the running process serves the current source and API schema v2. Dashboard chat uses the loaded cluster model; vision and other multimodal features depend on the selected model and backend.
+
+Optional dashboard music is documented in [music/README.md](music/README.md).
+
+## Validate a deployment
+
+Read-only diagnostics:
+
+```powershell
+python tools/diagnose_cluster.py --dashboard-url http://127.0.0.1:8787 --rpc "127.0.0.1:50052,server.example:50053" --output-dir audit_current
+```
+
+Replace the example RPC list with your configured endpoints. The Stage A/A+ harnesses target the repository's reference Qwen2.5-14B Q4_K_M configuration; review their expected model, endpoints, and runtime flags before using them on a different cluster.
+
+To preview the two-minute integration smoke, then explicitly run inference against an already loaded coordinator:
+
+```powershell
+python tools/stage_a_plus_sustained.py --smoke --dry-run
+python tools/stage_a_plus_sustained.py --smoke --allow-live-inference --out-dir audit_current
+```
+
+The smoke verifies the reported coordinator identity and placement, performs a warmup, and streams completions. It does not load or restart the coordinator. `SMOKE_HEALTHY` is an integration result, not a 30- or 60-minute sustained-load qualification.
+
+For an offline capacity estimate, first export observed memory pools from the local dashboard, then compare a local model with that snapshot:
+
+```powershell
+python tools/stage_e_memory_snapshot.py --output audit_current/memory-pools.json
+python cluster-dashboard/stage_e_preflight.py --gguf "D:/models/your-model.gguf" --pools-json audit_current/memory-pools.json --context-tokens 2048
+```
+
+The snapshot exporter validates observation age and pool identity. The preflight reads the GGUF and snapshot without loading the model. A capacity estimate does not establish inference speed.
+
+### Current evidence and limits
+
+As of **2026-12-16**, recorded Qwen2.5-14B-Instruct Q4_K_M runs demonstrate working RPC inference and an [integration smoke](audit_current/stage_a_plus_smoke_20261216-193621_21df4186.md). Earlier Stage A measurements reported approximately **1.5–1.7 decode tokens/s** on the tested mixed CPU/GPU setup. Those results are specific to that hardware and workload; they are not a measured speedup over a matched single-host baseline.
+
+Placement evidence also has a source: `log` is parsed runtime output, while `launch_verified` is derived from the launch plan after a healthy load. The latter is not an independent measurement of actual per-device layers. Current diagnostics can also report a healthy coordinator while a fresh TCP connection to a worker fails; investigate that disagreement before treating a profile as restart-ready.
+
+The remaining qualification work includes sustained 30/60-minute runs, the live B1–B10 comparison matrix, controlled peer-loss recovery, individual mobile joins, and larger-model tests. A successful discovery probe or short smoke does not clear those gates. See the [implementation and validation plan](INFERENCE_PLAN.md).
+
+## Build the Flutter client
+
+The Flutter app remains available alongside the Python dashboard. Android and iOS native builds provide GGUF inference and worker controls; Android additionally supports phone-cluster master mode. The web build uses provider APIs for LLM chat because its native GGUF engine is a stub. Image-generation support follows a separate platform-dependent path.
+
+Use a Flutter SDK compatible with [pubspec.yaml](pubspec.yaml) and the repository's [CI configuration](.github/workflows/ci.yml). Android requires SDK/NDK tooling and JDK 17 (minimum Android API 28). iOS builds require macOS, Xcode, CocoaPods, and signing for installation.
+
+```bash
+git submodule update --init --recursive
 flutter pub get
 flutter build apk --debug
-```
-
-Release APKs require a stable signing key. Copy
-`android/key.properties.example` to `android/key.properties`, fill in the
-keystore values, and keep both the key and its backup. Android accepts an APK
-upgrade only when it is signed with the same key as the installed APK.
-
-```bash
-cp android/key.properties.example android/key.properties
-flutter build apk --release --split-per-abi
-```
-
-Never rotate the signing key between GitHub releases. The per-ABI APKs must
-also keep increasing the build number in `pubspec.yaml`.
-
-### iOS
-
-```bash
-flutter pub get
-cd ios
-pod install
-flutter build ios
-```
-
-### Web
-
-```bash
-flutter pub get
 flutter build web --release
 ```
 
----
+For a release APK, configure `android/key.properties` from [the signing example](android/key.properties.example), then run `flutter build apk --release --split-per-abi`. Keep the same signing key for upgrades and increase the build number in `pubspec.yaml`.
 
-## License
+For iOS, install pods in `ios/`, return to the repository root, and run `flutter build ios`. The [iOS workflow](.github/workflows/build-ios.yml) also offers `worker` and `full` build profiles; the worker profile is intended for RPC participation and does not include all full-build runtimes. Use a bundle ID and signing setup appropriate to your account.
 
-MIT — see [LICENSE](./LICENSE) for details.
+Chats and settings use Hive. Provider credentials use the OS secure-storage backend on native platforms and memory-only storage in a web tab. Cloud requests go to the selected provider; diagnostics reporting is opt-in.
+
+## Development checks
+
+Run the Python unit suites from the repository root:
+
+```powershell
+python -m unittest discover -s cluster-dashboard -p "test_*.py"
+python -m unittest discover -s tools -p "test_*.py"
+```
+
+For the Flutter client:
+
+```bash
+flutter analyze --no-fatal-infos
+flutter test
+```
+
+These checks cover software behavior. Hardware qualification uses the separate live workflows described above.
+
+## License and credits
+
+[MIT License](LICENSE). Compute Kombinat retains the PrivateLM foundation and contributor credits. Native integrations include llama.cpp, Stable Diffusion, and LiteRT-LM; their dependencies retain their respective licenses.
