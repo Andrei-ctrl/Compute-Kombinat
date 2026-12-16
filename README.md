@@ -20,6 +20,8 @@ The practical advantages are:
 
 Capacity and speed are separate questions. Layer splitting introduces network transfers, and a slow worker can increase latency. More devices do not automatically mean more tokens per second. This is an experimental inference project; sustained stability, recovery, and speed must be measured for each configuration.
 
+https://andrei-ctrl.github.io/cross-platform-llm-client/
+
 ## What is included?
 
 | Part | Purpose |
