@@ -1,0 +1,1058 @@
+{
+  "run_id": "stage_a_plus_smoke_20261216-194914_78deb827",
+  "mode": "integration_smoke",
+  "qualification": "not_evaluated",
+  "sustained_qualification_pass": false,
+  "started_utc": "2026-12-16T19:49:14Z",
+  "target_duration_s": 120.0,
+  "duration_s": 130.598,
+  "duration_reached": true,
+  "max_tokens": 256,
+  "prompt": "Write a technical paragraph (~150 words) about heterogeneous CPU+GPU distributed LLM inference using RPC layer splits across two hosts.",
+  "cli": {
+    "smoke": true,
+    "allow_live_inference": true,
+    "max_tokens": 256,
+    "prompt_index": 0,
+    "dashboard_url": "http://127.0.0.1:8787"
+  },
+  "failure_reasons": [],
+  "rows": [
+    {
+      "i": 1,
+      "t": "2026-12-16T19:51:34Z",
+      "t_mono": 328306.8686415,
+      "ok": true,
+      "elapsed_s": 130.563,
+      "completion_tokens": 191,
+      "ttft_ms": 11329.26,
+      "decode_tok_s": 1.594,
+      "error": null
+    }
+  ],
+  "health_start": {
+    "ok": true,
+    "body": "{\"status\":\"ok\"}"
+  },
+  "dashboard_status_start": {
+    "coordinator": {
+      "pid": 57132,
+      "running": true,
+      "ready": true,
+      "healthy": true,
+      "model": "Qwen2.5 14B Instruct Q4_K_M",
+      "rpc": [
+        "127.0.0.1:50052",
+        "100.119.147.60:50053"
+      ]
+    },
+    "workers": [
+      {
+        "name": "andruserver",
+        "endpoint": "100.119.147.60:50053",
+        "state": "READY",
+        "detail": "active in verified coordinator placement",
+        "last_ok": 1797450311.5956173,
+        "membership": "InferenceQualified",
+        "membership_detail": "verified coordinator placement",
+        "inference_member": false
+      },
+      {
+        "name": "galaxy-s10",
+        "endpoint": "100.64.110.84:50052",
+        "state": "READY",
+        "detail": "1 device(s)",
+        "last_ok": 1797450494.3412595,
+        "membership": "IndividuallyVerified",
+        "membership_detail": "1 device(s)",
+        "inference_member": false
+      },
+      {
+        "name": "galaxy-s23",
+        "endpoint": "100.87.95.74:50052",
+        "state": "READY",
+        "detail": "1 device(s)",
+        "last_ok": 1797450494.3412595,
+        "membership": "IndividuallyVerified",
+        "membership_detail": "1 device(s)",
+        "inference_member": false
+      },
+      {
+        "name": "desktop-nbm87lt",
+        "endpoint": "127.0.0.1:50052",
+        "state": "READY",
+        "detail": "2 device(s)",
+        "last_ok": 1797450494.3412595,
+        "membership": "ActiveWorker",
+        "membership_detail": "2 device(s)",
+        "inference_member": true
+      }
+    ],
+    "placement_check": "match",
+    "placement": {
+      "ok": true,
+      "mode": "fastest",
+      "tensor_split": "1,47",
+      "predicted_devices": [
+        {
+          "id": "RPC2",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-gpu",
+          "total_mib": 2294,
+          "free_mib": 2229,
+          "usable_mib": 1301.0,
+          "weight_budget_mib": 1301.0,
+          "weight": 1301,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ],
+          "estimated_weight_mib": 584.08984375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC2",
+          "predicted": true
+        },
+        {
+          "id": "RPC3",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-cpu",
+          "total_mib": 15880,
+          "free_mib": 15880,
+          "usable_mib": 14824.0,
+          "weight_budget_mib": 14824.0,
+          "weight": 14824,
+          "share": 0.9791666666666666,
+          "split": 47,
+          "layers": 47,
+          "layer_range": [
+            1,
+            48
+          ],
+          "estimated_weight_mib": 7981.94921875,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC3",
+          "predicted": true
+        }
+      ],
+      "devices": [
+        {
+          "id": "RPC2",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-gpu",
+          "total_mib": 2294,
+          "free_mib": 2229,
+          "usable_mib": 1301.0,
+          "weight_budget_mib": 1301.0,
+          "weight": 1301,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ],
+          "estimated_weight_mib": 584.08984375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC2",
+          "predicted": true
+        },
+        {
+          "id": "RPC3",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-cpu",
+          "total_mib": 15880,
+          "free_mib": 15880,
+          "usable_mib": 14824.0,
+          "weight_budget_mib": 14824.0,
+          "weight": 14824,
+          "share": 0.9791666666666666,
+          "split": 47,
+          "layers": 47,
+          "layer_range": [
+            1,
+            48
+          ],
+          "estimated_weight_mib": 7981.94921875,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC3",
+          "predicted": true
+        }
+      ],
+      "excluded": [
+        {
+          "endpoint": "127.0.0.1:50052",
+          "kind": "gpu",
+          "reason": "Not selected by scheduler for this mode"
+        },
+        {
+          "endpoint": "127.0.0.1:50052",
+          "kind": "pc-cpu",
+          "reason": "Not selected by scheduler for this mode"
+        }
+      ],
+      "n_layers": 48,
+      "estimated_time_ms": 48.0,
+      "rpc_overhead_ms": 0.0,
+      "need_mib": 9462.0390625,
+      "weight_mib": 8566.0390625,
+      "kv_mib": 896.0,
+      "margin_mib": 256.0,
+      "have_mib": 22062.0,
+      "min_devices": 2,
+      "error": "",
+      "predicted": true
+    },
+    "actual_allocation": {
+      "tensor_split": "1,47",
+      "devices": [
+        {
+          "id": "RPC2",
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ]
+        },
+        {
+          "id": "RPC3",
+          "layers": 47,
+          "layer_range": [
+            1,
+            48
+          ]
+        }
+      ],
+      "source": "launch_verified"
+    },
+    "ok": true,
+    "reasons": []
+  },
+  "identity_status_start": {
+    "expected": {
+      "rpc": [
+        "127.0.0.1:50052",
+        "100.119.147.60:50053"
+      ],
+      "device": [
+        "RPC2",
+        "RPC3"
+      ],
+      "ctx": 2048,
+      "batch": 128,
+      "ubatch": 64,
+      "np": 1,
+      "model_path": "D:\\models\\Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+      "tensor_split": null,
+      "source": "expected_stage_a"
+    },
+    "actual": {
+      "rpc": [
+        "127.0.0.1:50052",
+        "100.119.147.60:50053"
+      ],
+      "device": [
+        "RPC2",
+        "RPC3"
+      ],
+      "ctx": 2048,
+      "batch": 128,
+      "ubatch": 64,
+      "np": 1,
+      "model_path": "D:\\models\\Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+      "tensor_split": "1,47",
+      "source": "status_dict+props+launch_command"
+    },
+    "ok": true,
+    "reasons": []
+  },
+  "meta": {
+    "pid": 57132,
+    "model": "Qwen2.5 14B Instruct Q4_K_M",
+    "model_info": {
+      "id": "qwen2.5-14b-instruct-q4_k_m",
+      "name": "Qwen2.5 14B Instruct Q4_K_M",
+      "filename": "Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+      "quant": "Q4_K_M",
+      "batch": 128,
+      "ubatch": 64,
+      "n_parallel": 1,
+      "path": "D:\\models\\Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+      "ctx": 2048,
+      "schedule_mode": "fastest",
+      "profile": "core",
+      "endpoints": [
+        "127.0.0.1:50052",
+        "100.119.147.60:50053"
+      ],
+      "device_ids": [
+        "RPC0",
+        "RPC1",
+        "RPC2",
+        "RPC3"
+      ],
+      "tensor_split": "1,47",
+      "runtime_flags": {
+        "ctx": 2048,
+        "batch": 128,
+        "ubatch": 64,
+        "parallel": 1,
+        "ngl": 999,
+        "split_mode": "layer",
+        "jinja": true
+      },
+      "actual_placement": {
+        "tensor_split": "1,47",
+        "device_ids": [
+          "RPC2",
+          "RPC3"
+        ],
+        "layers": [
+          1,
+          47
+        ]
+      }
+    },
+    "rpc": [
+      "127.0.0.1:50052",
+      "100.119.147.60:50053"
+    ],
+    "placement": {
+      "ok": true,
+      "mode": "fastest",
+      "tensor_split": "1,47",
+      "predicted_devices": [
+        {
+          "id": "RPC2",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-gpu",
+          "total_mib": 2294,
+          "free_mib": 2229,
+          "usable_mib": 1301.0,
+          "weight_budget_mib": 1301.0,
+          "weight": 1301,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ],
+          "estimated_weight_mib": 584.08984375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC2",
+          "predicted": true
+        },
+        {
+          "id": "RPC3",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-cpu",
+          "total_mib": 15880,
+          "free_mib": 15880,
+          "usable_mib": 14824.0,
+          "weight_budget_mib": 14824.0,
+          "weight": 14824,
+          "share": 0.9791666666666666,
+          "split": 47,
+          "layers": 47,
+          "layer_range": [
+            1,
+            48
+          ],
+          "estimated_weight_mib": 7981.94921875,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC3",
+          "predicted": true
+        }
+      ],
+      "devices": [
+        {
+          "id": "RPC2",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-gpu",
+          "total_mib": 2294,
+          "free_mib": 2229,
+          "usable_mib": 1301.0,
+          "weight_budget_mib": 1301.0,
+          "weight": 1301,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ],
+          "estimated_weight_mib": 584.08984375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC2",
+          "predicted": true
+        },
+        {
+          "id": "RPC3",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-cpu",
+          "total_mib": 15880,
+          "free_mib": 15880,
+          "usable_mib": 14824.0,
+          "weight_budget_mib": 14824.0,
+          "weight": 14824,
+          "share": 0.9791666666666666,
+          "split": 47,
+          "layers": 47,
+          "layer_range": [
+            1,
+            48
+          ],
+          "estimated_weight_mib": 7981.94921875,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC3",
+          "predicted": true
+        }
+      ],
+      "excluded": [
+        {
+          "endpoint": "127.0.0.1:50052",
+          "kind": "gpu",
+          "reason": "Not selected by scheduler for this mode"
+        },
+        {
+          "endpoint": "127.0.0.1:50052",
+          "kind": "pc-cpu",
+          "reason": "Not selected by scheduler for this mode"
+        }
+      ],
+      "n_layers": 48,
+      "estimated_time_ms": 48.0,
+      "rpc_overhead_ms": 0.0,
+      "need_mib": 9462.0390625,
+      "weight_mib": 8566.0390625,
+      "kv_mib": 896.0,
+      "margin_mib": 256.0,
+      "have_mib": 22062.0,
+      "min_devices": 2,
+      "error": "",
+      "predicted": true
+    },
+    "placement_check": "match",
+    "actual_allocation": {
+      "tensor_split": "1,47",
+      "devices": [
+        {
+          "id": "RPC2",
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ]
+        },
+        {
+          "id": "RPC3",
+          "layers": 47,
+          "layer_range": [
+            1,
+            48
+          ]
+        }
+      ],
+      "source": "launch_verified"
+    }
+  },
+  "warmup": {
+    "ok": true,
+    "http": 200,
+    "elapsed_s": 9.128,
+    "completion_tokens": 2,
+    "prompt_tokens": 32,
+    "wall_tok_s": 0.219,
+    "decode_tok_s": 1.067,
+    "prompt_tok_s": 3.929,
+    "prompt_ms": 8144.087,
+    "predicted_ms": 937.331,
+    "ttft_ms": 8189.655,
+    "finish_reason": "stop",
+    "truncated": false,
+    "empty_content": false,
+    "content_len": 2,
+    "preview": "OK",
+    "prompt": "Say OK.",
+    "max_tokens": 8,
+    "failure_reason": null,
+    "timings": {
+      "cache_n": 0,
+      "prompt_n": 32,
+      "prompt_ms": 8144.087,
+      "prompt_per_token_ms": 254.50271875,
+      "prompt_per_second": 3.929231109638195,
+      "predicted_n": 2,
+      "predicted_ms": 937.331,
+      "predicted_per_token_ms": 937.331,
+      "predicted_per_second": 1.0668589857798365
+    },
+    "usage": {
+      "completion_tokens": 2,
+      "prompt_tokens": 32,
+      "total_tokens": 34,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    }
+  },
+  "health_last": {
+    "ok": true,
+    "body": "{\"status\":\"ok\"}"
+  },
+  "dashboard_status_last": {
+    "coordinator": {
+      "pid": 57132,
+      "running": true,
+      "ready": true,
+      "healthy": true,
+      "model": "Qwen2.5 14B Instruct Q4_K_M",
+      "rpc": [
+        "127.0.0.1:50052",
+        "100.119.147.60:50053"
+      ]
+    },
+    "workers": [
+      {
+        "name": "andruserver",
+        "endpoint": "100.119.147.60:50053",
+        "state": "READY",
+        "detail": "active in verified coordinator placement",
+        "last_ok": 1797450311.5956173,
+        "membership": "InferenceQualified",
+        "membership_detail": "verified coordinator placement",
+        "inference_member": false
+      },
+      {
+        "name": "galaxy-s10",
+        "endpoint": "100.64.110.84:50052",
+        "state": "READY",
+        "detail": "1 device(s)",
+        "last_ok": 1797450689.4274447,
+        "membership": "IndividuallyVerified",
+        "membership_detail": "1 device(s)",
+        "inference_member": false
+      },
+      {
+        "name": "galaxy-s23",
+        "endpoint": "100.87.95.74:50052",
+        "state": "READY",
+        "detail": "1 device(s)",
+        "last_ok": 1797450689.4274447,
+        "membership": "IndividuallyVerified",
+        "membership_detail": "1 device(s)",
+        "inference_member": false
+      },
+      {
+        "name": "iphone-15",
+        "endpoint": "100.94.144.119:50052",
+        "state": "READY",
+        "detail": "1 device(s)",
+        "last_ok": 1797450689.4274447,
+        "membership": "IndividuallyVerified",
+        "membership_detail": "1 device(s)",
+        "inference_member": false
+      },
+      {
+        "name": "desktop-nbm87lt",
+        "endpoint": "127.0.0.1:50052",
+        "state": "READY",
+        "detail": "2 device(s)",
+        "last_ok": 1797450689.4274447,
+        "membership": "ActiveWorker",
+        "membership_detail": "2 device(s)",
+        "inference_member": true
+      }
+    ],
+    "placement_check": "match",
+    "placement": {
+      "ok": true,
+      "mode": "fastest",
+      "tensor_split": "1,47",
+      "predicted_devices": [
+        {
+          "id": "RPC2",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-gpu",
+          "total_mib": 2294,
+          "free_mib": 2229,
+          "usable_mib": 1301.0,
+          "weight_budget_mib": 1301.0,
+          "weight": 1301,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ],
+          "estimated_weight_mib": 584.08984375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC2",
+          "predicted": true
+        },
+        {
+          "id": "RPC3",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-cpu",
+          "total_mib": 15880,
+          "free_mib": 15880,
+          "usable_mib": 14824.0,
+          "weight_budget_mib": 14824.0,
+          "weight": 14824,
+          "share": 0.9791666666666666,
+          "split": 47,
+          "layers": 47,
+          "layer_range": [
+            1,
+            48
+          ],
+          "estimated_weight_mib": 7981.94921875,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC3",
+          "predicted": true
+        }
+      ],
+      "devices": [
+        {
+          "id": "RPC2",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-gpu",
+          "total_mib": 2294,
+          "free_mib": 2229,
+          "usable_mib": 1301.0,
+          "weight_budget_mib": 1301.0,
+          "weight": 1301,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ],
+          "estimated_weight_mib": 584.08984375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC2",
+          "predicted": true
+        },
+        {
+          "id": "RPC3",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-cpu",
+          "total_mib": 15880,
+          "free_mib": 15880,
+          "usable_mib": 14824.0,
+          "weight_budget_mib": 14824.0,
+          "weight": 14824,
+          "share": 0.9791666666666666,
+          "split": 47,
+          "layers": 47,
+          "layer_range": [
+            1,
+            48
+          ],
+          "estimated_weight_mib": 7981.94921875,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC3",
+          "predicted": true
+        }
+      ],
+      "excluded": [
+        {
+          "endpoint": "127.0.0.1:50052",
+          "kind": "gpu",
+          "reason": "Not selected by scheduler for this mode"
+        },
+        {
+          "endpoint": "127.0.0.1:50052",
+          "kind": "pc-cpu",
+          "reason": "Not selected by scheduler for this mode"
+        }
+      ],
+      "n_layers": 48,
+      "estimated_time_ms": 48.0,
+      "rpc_overhead_ms": 0.0,
+      "need_mib": 9462.0390625,
+      "weight_mib": 8566.0390625,
+      "kv_mib": 896.0,
+      "margin_mib": 256.0,
+      "have_mib": 22062.0,
+      "min_devices": 2,
+      "error": "",
+      "predicted": true
+    },
+    "actual_allocation": {
+      "tensor_split": "1,47",
+      "devices": [
+        {
+          "id": "RPC2",
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ]
+        },
+        {
+          "id": "RPC3",
+          "layers": 47,
+          "layer_range": [
+            1,
+            48
+          ]
+        }
+      ],
+      "source": "launch_verified"
+    },
+    "ok": true,
+    "reasons": []
+  },
+  "identity_status_last": {
+    "expected": {
+      "rpc": [
+        "127.0.0.1:50052",
+        "100.119.147.60:50053"
+      ],
+      "device": [
+        "RPC2",
+        "RPC3"
+      ],
+      "ctx": 2048,
+      "batch": 128,
+      "ubatch": 64,
+      "np": 1,
+      "model_path": "D:\\models\\Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+      "tensor_split": null,
+      "source": "expected_stage_a"
+    },
+    "actual": {
+      "rpc": [
+        "127.0.0.1:50052",
+        "100.119.147.60:50053"
+      ],
+      "device": [
+        "RPC2",
+        "RPC3"
+      ],
+      "ctx": 2048,
+      "batch": 128,
+      "ubatch": 64,
+      "np": 1,
+      "model_path": "D:\\models\\Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+      "tensor_split": "1,47",
+      "source": "status_dict+props+launch_command"
+    },
+    "ok": true,
+    "reasons": []
+  },
+  "health_end": {
+    "ok": true,
+    "body": "{\"status\":\"ok\"}"
+  },
+  "dashboard_status_end": {
+    "coordinator": {
+      "pid": 57132,
+      "running": true,
+      "ready": true,
+      "healthy": true,
+      "model": "Qwen2.5 14B Instruct Q4_K_M",
+      "rpc": [
+        "127.0.0.1:50052",
+        "100.119.147.60:50053"
+      ]
+    },
+    "workers": [
+      {
+        "name": "andruserver",
+        "endpoint": "100.119.147.60:50053",
+        "state": "READY",
+        "detail": "active in verified coordinator placement",
+        "last_ok": 1797450311.5956173,
+        "membership": "InferenceQualified",
+        "membership_detail": "verified coordinator placement",
+        "inference_member": false
+      },
+      {
+        "name": "galaxy-s10",
+        "endpoint": "100.64.110.84:50052",
+        "state": "READY",
+        "detail": "1 device(s)",
+        "last_ok": 1797450689.4274447,
+        "membership": "IndividuallyVerified",
+        "membership_detail": "1 device(s)",
+        "inference_member": false
+      },
+      {
+        "name": "galaxy-s23",
+        "endpoint": "100.87.95.74:50052",
+        "state": "READY",
+        "detail": "1 device(s)",
+        "last_ok": 1797450689.4274447,
+        "membership": "IndividuallyVerified",
+        "membership_detail": "1 device(s)",
+        "inference_member": false
+      },
+      {
+        "name": "iphone-15",
+        "endpoint": "100.94.144.119:50052",
+        "state": "READY",
+        "detail": "1 device(s)",
+        "last_ok": 1797450689.4274447,
+        "membership": "IndividuallyVerified",
+        "membership_detail": "1 device(s)",
+        "inference_member": false
+      },
+      {
+        "name": "desktop-nbm87lt",
+        "endpoint": "127.0.0.1:50052",
+        "state": "READY",
+        "detail": "2 device(s)",
+        "last_ok": 1797450689.4274447,
+        "membership": "ActiveWorker",
+        "membership_detail": "2 device(s)",
+        "inference_member": true
+      }
+    ],
+    "placement_check": "match",
+    "placement": {
+      "ok": true,
+      "mode": "fastest",
+      "tensor_split": "1,47",
+      "predicted_devices": [
+        {
+          "id": "RPC2",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-gpu",
+          "total_mib": 2294,
+          "free_mib": 2229,
+          "usable_mib": 1301.0,
+          "weight_budget_mib": 1301.0,
+          "weight": 1301,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ],
+          "estimated_weight_mib": 584.08984375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC2",
+          "predicted": true
+        },
+        {
+          "id": "RPC3",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-cpu",
+          "total_mib": 15880,
+          "free_mib": 15880,
+          "usable_mib": 14824.0,
+          "weight_budget_mib": 14824.0,
+          "weight": 14824,
+          "share": 0.9791666666666666,
+          "split": 47,
+          "layers": 47,
+          "layer_range": [
+            1,
+            48
+          ],
+          "estimated_weight_mib": 7981.94921875,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC3",
+          "predicted": true
+        }
+      ],
+      "devices": [
+        {
+          "id": "RPC2",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-gpu",
+          "total_mib": 2294,
+          "free_mib": 2229,
+          "usable_mib": 1301.0,
+          "weight_budget_mib": 1301.0,
+          "weight": 1301,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ],
+          "estimated_weight_mib": 584.08984375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC2",
+          "predicted": true
+        },
+        {
+          "id": "RPC3",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-cpu",
+          "total_mib": 15880,
+          "free_mib": 15880,
+          "usable_mib": 14824.0,
+          "weight_budget_mib": 14824.0,
+          "weight": 14824,
+          "share": 0.9791666666666666,
+          "split": 47,
+          "layers": 47,
+          "layer_range": [
+            1,
+            48
+          ],
+          "estimated_weight_mib": 7981.94921875,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC3",
+          "predicted": true
+        }
+      ],
+      "excluded": [
+        {
+          "endpoint": "127.0.0.1:50052",
+          "kind": "gpu",
+          "reason": "Not selected by scheduler for this mode"
+        },
+        {
+          "endpoint": "127.0.0.1:50052",
+          "kind": "pc-cpu",
+          "reason": "Not selected by scheduler for this mode"
+        }
+      ],
+      "n_layers": 48,
+      "estimated_time_ms": 48.0,
+      "rpc_overhead_ms": 0.0,
+      "need_mib": 9462.0390625,
+      "weight_mib": 8566.0390625,
+      "kv_mib": 896.0,
+      "margin_mib": 256.0,
+      "have_mib": 22062.0,
+      "min_devices": 2,
+      "error": "",
+      "predicted": true
+    },
+    "actual_allocation": {
+      "tensor_split": "1,47",
+      "devices": [
+        {
+          "id": "RPC2",
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ]
+        },
+        {
+          "id": "RPC3",
+          "layers": 47,
+          "layer_range": [
+            1,
+            48
+          ]
+        }
+      ],
+      "source": "launch_verified"
+    },
+    "ok": true,
+    "reasons": []
+  },
+  "identity_status_end": {
+    "expected": {
+      "rpc": [
+        "127.0.0.1:50052",
+        "100.119.147.60:50053"
+      ],
+      "device": [
+        "RPC2",
+        "RPC3"
+      ],
+      "ctx": 2048,
+      "batch": 128,
+      "ubatch": 64,
+      "np": 1,
+      "model_path": "D:\\models\\Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+      "tensor_split": null,
+      "source": "expected_stage_a"
+    },
+    "actual": {
+      "rpc": [
+        "127.0.0.1:50052",
+        "100.119.147.60:50053"
+      ],
+      "device": [
+        "RPC2",
+        "RPC3"
+      ],
+      "ctx": 2048,
+      "batch": 128,
+      "ubatch": 64,
+      "np": 1,
+      "model_path": "D:\\models\\Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+      "tensor_split": "1,47",
+      "source": "status_dict+props+launch_command"
+    },
+    "ok": true,
+    "reasons": []
+  },
+  "meta_end": {
+    "pid": 57132,
+    "model": "Qwen2.5 14B Instruct Q4_K_M",
+    "rpc": [
+      "127.0.0.1:50052",
+      "100.119.147.60:50053"
+    ],
+    "placement_check": "match",
+    "actual_allocation": {
+      "tensor_split": "1,47",
+      "devices": [
+        {
+          "id": "RPC2",
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ]
+        },
+        {
+          "id": "RPC3",
+          "layers": 47,
+          "layer_range": [
+            1,
+            48
+          ]
+        }
+      ],
+      "source": "launch_verified"
+    }
+  },
+  "checks": {
+    "health_start_end": true,
+    "coordinator_status_start_end": true,
+    "coordinator_identity_stable": true,
+    "coordinator_pid_stable": true,
+    "warmup": true,
+    "streamed_completions": true,
+    "duration_reached": true,
+    "final_healthy_state": true
+  },
+  "ended_utc": "2026-12-16T19:51:34Z",
+  "smoke_healthy": true,
+  "verdict": "SMOKE_HEALTHY"
+}
