@@ -53,6 +53,27 @@ class WorkerAgentTests(unittest.TestCase):
         payload = {"config": config.__dict__, "metrics": agent.collect_metrics(config)}
         self.assertEqual(payload["config"]["device_id"], "desktop")
 
+    def test_token_file_survives_agent_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            token_file = Path(directory) / "worker.token"
+            responses = iter([{"registration_token": "persisted"}, {"ok": True}])
+            requests = []
+
+            def opener(request, timeout):
+                requests.append(json.loads(request.data.decode()))
+                return FakeResponse(next(responses))
+
+            first = agent.WorkerApiClient(self.config(), opener=opener)
+            first.config = agent.AgentConfig(**{**first.config.__dict__, "token_file": token_file})
+            first.register()
+            self.assertEqual(token_file.read_text(encoding="utf-8").strip(), "persisted")
+
+            second_config = agent.AgentConfig(**{**self.config().__dict__, "token_file": token_file})
+            second = agent.WorkerApiClient(second_config, opener=opener)
+            self.assertEqual(second.token, "persisted")
+            second.register()
+            self.assertEqual(requests[1]["registration_token"], "persisted")
+
 
 if __name__ == "__main__":
     unittest.main()

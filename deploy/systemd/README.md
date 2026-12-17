@@ -35,3 +35,8 @@ sudo systemctl enable --now compute-kombinat.target
 The model coordinator remains an explicit dashboard action until runtime
 placement evidence and recovery checks pass. `compute-kombinat-rpc.service`
 only starts the local worker.
+
+The dashboard stays on loopback unless `COMPUTE_KOMBINAT_BIND_HOST` names a
+LAN address and `COMPUTE_KOMBINAT_AUTH_TOKEN` is set. The server refuses an
+unauthenticated non-loopback bind. Add HTTPS termination and a trusted LAN
+firewall rule before exposing the dashboard to other devices.

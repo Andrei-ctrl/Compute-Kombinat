@@ -31,6 +31,7 @@ class AgentConfig:
     interval_s: float = 5.0
     reserve_ram_gib: float = 4.0
     pause_file: Path | None = None
+    token_file: Path | None = None
 
 
 def available_memory_mib() -> int | None:
@@ -62,8 +63,30 @@ def collect_metrics(config: AgentConfig) -> dict[str, Any]:
 class WorkerApiClient:
     def __init__(self, config: AgentConfig, *, opener: Callable[..., Any] | None = None) -> None:
         self.config = config
-        self.token: str | None = None
+        self.token: str | None = self._load_token()
         self._opener = opener or urllib.request.urlopen
+
+    def _load_token(self) -> str | None:
+        path = self.config.token_file
+        if not path:
+            return None
+        try:
+            token = path.read_text(encoding="utf-8").strip()
+        except (FileNotFoundError, OSError, UnicodeError):
+            return None
+        return token or None
+
+    def _save_token(self) -> None:
+        path = self.config.token_file
+        if not path or not self.token:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(self.token + "\n", encoding="utf-8")
+        try:
+            # Restrict POSIX token files. Windows inherits the directory ACL.
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
 
     def _request(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         body = json.dumps(payload).encode("utf-8")
@@ -89,8 +112,11 @@ class WorkerApiClient:
             "capabilities": {"rpc": bool(self.config.rpc_endpoint), "target": bool(self.config.rpc_endpoint), "draft": False},
             "resource_policy": {"reserve_ram_gib": self.config.reserve_ram_gib},
         }
+        if self.token:
+            payload["registration_token"] = self.token
         result = self._request("/api/v1/workers/register", payload)
         self.token = str(result.get("registration_token") or "") or None
+        self._save_token()
         return result
 
     def heartbeat(self, state: str) -> dict[str, Any]:
@@ -130,12 +156,13 @@ def main() -> int:
     parser.add_argument("--interval", type=float, default=5.0)
     parser.add_argument("--reserve-ram-gib", type=float, default=4.0)
     parser.add_argument("--pause-file", type=Path)
+    parser.add_argument("--token-file", type=Path, help="Optional local file for the worker registration token")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     if args.interval <= 0 or args.reserve_ram_gib < 0:
         parser.error("interval must be positive and reserve-ram-gib cannot be negative")
-    config = AgentConfig(args.server_url, args.device_id, args.lan_endpoint, args.tailscale_endpoint, args.rpc_endpoint, args.interval, args.reserve_ram_gib, args.pause_file)
+    config = AgentConfig(args.server_url, args.device_id, args.lan_endpoint, args.tailscale_endpoint, args.rpc_endpoint, args.interval, args.reserve_ram_gib, args.pause_file, args.token_file)
     if args.dry_run:
         print(json.dumps({"config": config.__dict__, "metrics": collect_metrics(config)}, default=str, indent=2))
         return 0

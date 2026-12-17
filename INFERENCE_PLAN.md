@@ -137,3 +137,23 @@ The first implementation wave is complete and has passed its offline gates.
 The next live gate is full-device discovery and calibration. It must run under normal workstation load, qualify Android and iOS workers individually, and collect RPC and prefill timing before adaptive scheduling or speculative decoding is promoted. The latest A+ run remains a stability result. Its placement is not a valid runtime allocation result when the active llama.cpp build emits no device-level allocation evidence.
 
 The latest read-only probes discover S23, S10 and iPhone individually and jointly with the restored PC/server core. Joint identity validation now treats `endpoint + backend/device id` as the identity, so CUDA+CPU backends on one host are not incorrectly rejected as duplicates. These are discovery/capacity results only: no mobile was joined to the running model, and live qualification still requires an explicit launch adapter, model identity, thermal evidence and recovery checks.
+
+## Server-centric architecture and LAN migration status
+
+The server-centric migration is now in implementation waves. The LAN audit and
+read-only benchmark are available in `docs/LAN_MIGRATION_AUDIT_2026-12-17.md`
+and `tools/lan_network_audit.py`. Transport-independent device identity is
+implemented in `cluster-dashboard/transport.py` with explicit `lan`,
+`tailscale` and `auto` policies. The Linux deployment templates in
+`deploy/systemd/` are opt-in and start the local RPC worker before the
+dashboard. The worker registry and authenticated lifecycle API are available
+under `/api/v1/workers`; registration and telemetry do not promote a device to
+inference membership. The Windows worker agent is opt-in and reports resource
+reserve information without starting or stopping llama.cpp.
+
+The active deployment remains on Windows with Tailscale selected by default.
+The current Linux RPC service has one established coordinator connection and a
+listen backlog of one. A controlled maintenance window is required before
+testing LAN-only RPC or restarting that worker. The dashboard refuses a
+non-loopback bind without an explicit bearer token. No LAN endpoint has been
+promoted to serving placement, and no mobile live-join has been performed.
