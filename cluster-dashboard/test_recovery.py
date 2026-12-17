@@ -468,6 +468,44 @@ class RecoveryMachineTests(unittest.TestCase):
         self.assertTrue(recovery.is_quarantined("cluster-server:50052"))
         self.assertEqual(recovery.recovery_status()["reload_count_session"], 1)
 
+    def test_canary_timeout_stops_without_replaying_interrupted_request(self) -> None:
+        started = threading.Event()
+        release = threading.Event()
+        messages = [{"role": "user", "content": "single request"}]
+
+        def hangs(**_kwargs: Any) -> dict[str, Any]:
+            started.set()
+            release.wait(1)
+            return {"ok": True, "text": "late"}
+
+        try:
+            result = recovery.handle_worker_loss(
+                failed_endpoint="cluster-server:50052",
+                loss_phase=recovery.LOSS_MID_GENERATION,
+                generation_active=True,
+                conversation_messages=messages,
+                partial_assistant_text="partial",
+                core_profile=_core(),
+                active_endpoints=list(_core().endpoints),
+                deps=_ok_deps(run_canary=hangs, canary_timeout_seconds=0.02),
+            )
+        finally:
+            release.set()
+
+        self.assertTrue(started.is_set())
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["accepting_requests"])
+        self.assertIn("canary completion failed", result["reason"])
+        self.assertTrue(
+            any("timed out" in str(step).lower() for step in result["steps"])
+        )
+        handoff = result["conversation_handoff"]
+        self.assertEqual(handoff["messages"], messages)
+        self.assertEqual(handoff["partial_assistant_text"], "partial")
+        self.assertFalse(handoff["auto_replay"])
+        self.assertFalse(handoff["user_request_replayed"])
+        self.assertTrue(recovery.is_quarantined("cluster-server:50052"))
+
     def test_never_silently_switches_engine(self) -> None:
         result = recovery.handle_worker_loss(
             failed_endpoint="cluster-server:50052",
