@@ -24,6 +24,7 @@ Performance numbers without verified placement can certify the wrong machine, so
 - `tools/quality_suite.py` and `tools/quality_eval.py` define and score the fixed offline 30-case quality gate.
 - `tools/speculation_profitability.py` classifies speculative runs using committed-token throughput and full cycle cost.
 - `tools/qualify_mobile.py` validates joint RPC membership by stable `endpoint + backend/device id`, allowing multiple backends on one host while rejecting repeated identities.
+- `tools/lan_network_audit.py` records read-only LAN/Tailscale TCP and ICMP baselines without changing transport or placement.
 - Diagnostic exports are redacted before they become public artifacts.
 
 Citations: `INFERENCE_PLAN.md:1`, `tools/bench_matrix.py:580`, `tools/performance_report.py:47`
