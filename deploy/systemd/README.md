@@ -40,3 +40,6 @@ The dashboard stays on loopback unless `COMPUTE_KOMBINAT_BIND_HOST` names a
 LAN address and `COMPUTE_KOMBINAT_AUTH_TOKEN` is set. The server refuses an
 unauthenticated non-loopback bind. Add HTTPS termination and a trusted LAN
 firewall rule before exposing the dashboard to other devices.
+
+Use `LAN_MIGRATION_RUNBOOK.md` for the controlled transport change and rollback
+sequence. It requires a maintenance window while an active RPC session exists.
