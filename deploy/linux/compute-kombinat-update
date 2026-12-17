@@ -18,22 +18,25 @@ fi
 
 install -d -m 0750 "$BACKUP_DIR"
 cp -a "$TARGET_DIR/." "$BACKUP_DIR/"
-cleanup() {
+rollback() {
   rm -rf "$TARGET_DIR"
   install -d -o compute-kombinat -g compute-kombinat "$TARGET_DIR"
   cp -a "$BACKUP_DIR/." "$TARGET_DIR/"
   chown -R compute-kombinat:compute-kombinat "$TARGET_DIR"
   systemctl restart "$SERVICE" || true
 }
-trap cleanup ERR
 
-cp -a "$SOURCE_DIR/." "$TARGET_DIR/"
-chown -R compute-kombinat:compute-kombinat "$TARGET_DIR"
-systemctl restart "$SERVICE"
+if ! cp -a "$SOURCE_DIR/." "$TARGET_DIR" ||
+   ! chown -R compute-kombinat:compute-kombinat "$TARGET_DIR" ||
+   ! systemctl restart "$SERVICE"; then
+  rollback
+  echo "dashboard update failed, restored backup: $BACKUP_DIR" >&2
+  exit 1
+fi
 sleep 2
 if ! curl --fail --silent --show-error --max-time 10 "$HEALTH_URL" >/dev/null; then
+  rollback
   echo "dashboard health check failed, restored backup: $BACKUP_DIR" >&2
   exit 1
 fi
-trap - ERR
 echo "compute-kombinat update applied and healthy"
