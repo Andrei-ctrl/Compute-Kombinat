@@ -10,7 +10,7 @@ Demo https://andrei-ctrl.github.io/cross-platform-llm-client/
 
 A useful language model can outgrow the memory of a single device long before that device becomes otherwise obsolete. Meanwhile, an older desktop, a spare laptop, and a home server may each have usable RAM and a small GPU. Compute Kombinat explores how to make those resources available together.
 
-The idea is a small compute collective: a coordinator loads a GGUF model and assigns portions of its layers to selected CPU and GPU backends exposed by RPC workers. The dashboard brings deployment, chat, memory accounting, and diagnostics into one place. The Flutter application retains its own local and cloud modes and can expose a compatible phone as an optional worker.
+The idea is a small compute collective: a coordinator loads a GGUF model and assigns portions of its layers to selected CPU and GPU backends exposed by RPC workers. The dashboard brings deployment, chat, memory accounting, and diagnostics into one place. Android and iOS are first-class compute targets in the product, with mobile workers joining the cluster through the same qualification and recovery controls as desktop workers.
 
 The practical advantages are:
 
@@ -29,7 +29,7 @@ Capacity and speed are separate questions. Layer splitting introduces network tr
 | **Cluster dashboard** | Browser UI with machine and memory views, Model Factory deployment controls, and Radio Room chat. Served by a local Python HTTP backend. |
 | **Placement and lifecycle** | A named core profile, joint RPC discovery, device selection, contiguous layer planning, process ownership, watchdog state, and bounded recovery logic. |
 | **Flutter client** | Android/iOS local GGUF inference, cloud and custom API providers, chat persistence, document attachments, and model management. |
-| **Phone cluster controls** | Native worker mode on Android/iOS, with Android master mode and QR/manual pairing. Desktop-cluster participation requires separate qualification. |
+| **Phone cluster controls** | First-class Android/iOS worker mode, Android master mode, and QR/manual pairing. Mobile membership is qualified per device and participates in the same placement and recovery model. |
 | **Other native features** | LiteRT-LM and image-generation integrations where supported, plus an optional OpenAI-compatible server for a locally loaded model. |
 | **Validation tools** | Read-only diagnostics, integration smoke, sustained-run and benchmark harnesses, mobile qualification, offline GGUF capacity checks, and runtime-verified performance reports. |
 
@@ -47,13 +47,13 @@ The updated UML component and deployment overview below shows the Flutter client
 
 The desktop cluster operates as follows:
 
-1. The dashboard discovers workers and reads device memory. The default **core** profile contains the configured PC and server endpoints; discovered phones are excluded.
+1. The dashboard discovers workers and reads device memory. The default **core** profile starts with the configured PC and server endpoints; qualified Android and iOS workers can be promoted into the active profile.
 2. A joint device probe checks that exact endpoint set. The scheduler chooses a device subset and layer split using the selected mode: `fastest`, `balanced`, `max_capacity`, or `all_workers`.
 3. `distributed.py` launches and owns `llama-server`, preserving the joint probe's device IDs and the matching tensor split. An endpoint can expose both GPU and CPU devices.
 4. Dashboard chat streams through the coordinator's OpenAI-compatible API. The coordinator executes the model through the selected RPC backends.
 5. Watchdog, recovery, diagnostics, and benchmark modules track deployment behavior. Ollama is available as an explicitly selected dashboard backend; cluster errors do not automatically switch inference engines.
 
-The native phone-cluster flow is separate: Flutter's `ClusterService` configures its native llama.cpp plugin, and Android can act as a master for paired workers. There is no implicit Flutter-to-dashboard control connection. A phone being discoverable does not establish that it is qualified to join the desktop core.
+The native phone-cluster flow uses Flutter's `ClusterService` and native llama.cpp plugin, with Android able to act as a master for paired workers. There is no implicit Flutter-to-dashboard control connection. A phone becomes eligible for active placement after its device, memory, inference, and recovery checks pass.
 
 ### Code map
 
@@ -72,7 +72,7 @@ The native phone-cluster flow is separate: Flutter's `ClusterService` configures
 
 ## Run the dashboard and cluster
 
-The reference setup is a Windows coordinator with a local CPU/CUDA worker and a Linux CPU/Vulkan worker. Device backends depend on the llama.cpp build and the hardware. Phone workers are optional and remain outside the default core.
+The reference setup is a Windows coordinator with a local CPU/CUDA worker and a Linux CPU/Vulkan worker. Android and iOS workers are supported members of the same architecture. Device backends depend on the llama.cpp build and the hardware, so each mobile device must pass qualification before it is promoted into a serving profile.
 
 You will need Python (CI uses 3.12), compatible RPC-enabled llama.cpp binaries, a local GGUF model, and connectivity between the coordinator and workers. For the supplied remote-management flow, configure SSH key access and Tailscale. Keep RPC endpoints on a trusted private network.
 

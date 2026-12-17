@@ -18,7 +18,7 @@ The allocation table in stage_a_baseline.md totals 8,148 MiB of weights, includi
 
 ## 1. Make the known configuration reproducible
 
-- In server.py and distributed.py introduce a named core profile for PC and cluster-server only. Resolve addresses from configuration. Keep discovered phones outside the launch set by default. Preserve the current working server if candidate validation fails.
+- In server.py and distributed.py introduce named profiles for the desktop baseline and qualified mobile workers. Resolve addresses from configuration. Keep unqualified phones out of serving placement until their device and recovery checks pass. Preserve the current working server if candidate validation fails.
 - Freeze an ordered endpoint list per launch. Require a successful joint probe with expected device identities on that exact list. Per-peer fallback is diagnostic only. Reject missing or duplicate IDs and guessed four-slot mappings. Build --rpc, --device and --tensor-split from the same ordered snapshot. Verify actual buffers and layers after load. Include endpoint order and placement in reuse checks.
 - Add mock tests for a phone appearing during refresh, a missing required server, individual successes with joint failure, reordered IDs and changing profiles while the same model is loaded. No unapproved endpoint may enter the command.
 - Bring the separate diagnostics/stage_a_runner.py behavior into tools/stage_a_workload.py. Keep original reports immutable. Save unique JSON and Markdown per run with hashes, builds, flags, prompts, effective device order, placement, coordinator PID, logs and failure reasons. Verify identity on --skip-load. Mark skipped phases incomplete.
@@ -48,9 +48,9 @@ Test the recovery state machine with mocks first. In an isolated test session ad
 
 On loss, mark interrupted output incomplete, save diagnostics, quarantine the failed peer and perform at most one clean reload of the validated core profile if it fits. Require health, placement and a canary completion before accepting requests. Otherwise stop with an actionable error. Never replay a user request automatically or switch engines. Require explicit requalification before rejoining. Repeat independently for S10 and iPhone before any combined test.
 
-## 5. Evaluate larger models independently of mobile rollout
+## 5. Evaluate larger models with mobile participation isolated
 
-After the core passes sustained testing and excludes optional workers reliably, evaluate a specific 30–32B GGUF on the two computers first. Check build support and per-device free memory against actual weights, KV, compute buffers, process overhead and OS reserve. Avoid double-counting shared pools. If insufficient, defer. If sufficient, test load, verified allocation, valid short and long outputs, then 60 minutes sustained with no paging pressure or restarts. Report capacity and interactive speed separately. Restore 14B on failure. A phone-dependent profile requires prior recovery qualification.
+After the desktop baseline passes sustained testing and mobile membership is isolated by profile, evaluate a specific 30–32B GGUF across the qualified hardware. Check build support and per-device free memory against actual weights, KV, compute buffers, process overhead and OS reserve. Avoid double-counting shared pools. If insufficient, defer. If sufficient, test load, verified allocation, valid short and long outputs, then 60 minutes sustained with no paging pressure or restarts. Report capacity and interactive speed separately. Restore 14B on failure. A mobile-inclusive profile requires prior device and recovery qualification.
 
 ## Dashboard and documentation
 
@@ -91,7 +91,7 @@ Related existing modules used (not owned exclusively by this wave): `model_profi
 ## Latest execution status
 
 - Dashboard was restarted from the current source. `/api/state` now reports `backend_info.api_schema_version=2` and `source_stale=false`; the release warning is resolved.
-- The local RPC worker was restarted with `CUDA0,CPU` and passed a real `--list-devices` handshake. The cluster-server Vulkan worker was started with `Vulkan0,CPU` and passed an endpoint probe. Phones remain outside the core profile.
+- The local RPC worker was restarted with `CUDA0,CPU` and passed a real `--list-devices` handshake. The cluster-server Vulkan worker was started with `Vulkan0,CPU` and passed an endpoint probe. Mobile devices are first-class targets, but remain in a separate unqualified profile until their live placement and recovery checks pass.
 - The RPC probe now requests `--verbose`. Recent llama.cpp builds otherwise omit RPC devices from the listing and can produce an incomplete placement snapshot.
 - The launch command now renumbers selected subsets to `RPC0..RPCN` and deduplicates endpoint lists. This fixes the mismatch where a scheduler-selected `RPC2,RPC3` subset was launched against a shortened RPC list.
 - Local dashboard and tools suites pass after these changes. No valid A+ result exists yet. 14B loading still needs a dashboard-owned coordinator and a confirmed post-load placement. The current external coordinator is orphaned and the live load attempt did not produce owned placement, so B, C+, D and E remain gated.

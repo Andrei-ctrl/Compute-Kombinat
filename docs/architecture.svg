@@ -2,6 +2,7 @@
   <title id="title">Compute Kombinat — UML component and deployment overview</title>
   <desc id="description">Two application surfaces: a Flutter client with GetX services, native inference plugins, local storage and optional provider APIs; and a browser dashboard with a Python API, scheduler, watchdog, recovery and diagnostics. The dashboard manages a llama.cpp coordinator, which assigns work to selected CPU and GPU devices on a PC and a Linux server over RPC. Android and iOS phone workers are optional and excluded from the default core profile. The native phone-master flow is separate from the desktop dashboard. Solid arrows are runtime calls; dashed arrows are control dependencies or optional participation. Device selection and layer allocation vary per launch.</desc>
   <defs>
+    <desc id="mobile-policy">Android and iOS are first-class compute targets. A device enters a serving profile after its runtime placement, memory, inference, and recovery checks pass.</desc>
     <style>
       text { font-family: Arial, Helvetica, sans-serif; fill: #172b3a; }
       .title { font-size: 34px; font-weight: 700; letter-spacing: -0.8px; }
@@ -127,7 +128,7 @@
   <text x="724" y="754" class="body">GGUF profiles · logs / diagnostics · benchmark database · run reports</text>
 
   <rect x="704" y="780" width="680" height="18" fill="#fffaf0" stroke="#d4bd86" stroke-width="1"/>
-  <text x="716" y="794" class="small">Current evidence path: runtime placement → telemetry freshness → offline performance report</text>
+  <text x="716" y="794" class="small">Current evidence path: runtime placement → telemetry freshness → offline performance report · mobile promotion</text>
 
   <!-- Package-level connector covers the process control and chat paths. -->
   <path d="M1044 800 V870" class="call"/>
@@ -157,7 +158,7 @@
   <circle cx="1044" cy="1150" r="4" fill="#347968"/>
   <text x="276" y="1183" class="small">RPC / TCP</text>
   <text x="732" y="1183" class="small">RPC / TCP</text>
-  <text x="1192" y="1183" class="small">optional RPC</text>
+  <text x="1192" y="1183" class="small">qualified mobile RPC</text>
 
   <!-- UML deployment nodes: front, top and side faces. -->
   <path d="M56 1210 L70 1198 H478 L464 1210 Z M464 1210 L478 1198 V1359 L464 1371 Z" fill="#d2e6dd" stroke="#347968" stroke-width="1.5"/>
@@ -178,17 +179,17 @@
 
   <path d="M968 1210 L982 1198 H1398 L1384 1210 Z M1384 1210 L1398 1198 V1359 L1384 1371 Z" fill="#dce8e3" stroke="#65897b" stroke-width="1.5" stroke-dasharray="6 4"/>
   <rect x="968" y="1210" width="416" height="161" fill="#f5faf7" stroke="#65897b" stroke-width="1.5" stroke-dasharray="6 4"/>
-  <text x="988" y="1238" class="stereo">«device» · optional, separately qualified</text>
+  <text x="988" y="1238" class="stereo">«device» · first-class target, separately qualified</text>
   <text x="988" y="1268" class="name">Android / iOS phone worker</text>
   <text x="988" y="1295" class="body">Flutter app + native llama.cpp plugin</text>
   <text x="988" y="1322" class="body">Supported mobile compute / memory</text>
-  <text x="988" y="1348" class="small">Excluded from the desktop core by default</text>
+  <text x="988" y="1348" class="small">Promoted into serving profiles after qualification</text>
 
   <path d="M56 1445 H98" class="call"/>
   <text x="111" y="1451" class="small">Runtime call</text>
   <path d="M270 1445 H312" class="depend"/>
   <text x="325" y="1451" class="small">Control dependency</text>
   <path d="M539 1445 H581" class="optional"/>
-  <text x="594" y="1451" class="small">Optional participation</text>
+  <text x="594" y="1451" class="small">Qualified mobile participation</text>
   <text x="56" y="1480" class="small">Logical architecture, not a fixed layer allocation. Backend support and qualification depend on the deployed build and hardware.</text>
 </svg>
