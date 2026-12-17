@@ -104,6 +104,7 @@ from memory_accounting import (  # noqa: E402
     correct_mobile_device_memory,
     estimate_mobile_available_mib,
 )
+from transport import normalize_transport  # noqa: E402
 OLLAMA = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
 TAILSCALE = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe"
 SSH_HOST = env("SSH_HOST")
@@ -123,6 +124,7 @@ SERVER_PROBE_PORT = int(env("SERVER_PROBE_PORT", "50053") or "50053")
 PHONE_PROBE_HOST = env("PHONE_PROBE_HOST")
 PHONE_PROBE_PORT = int(env("PHONE_PROBE_PORT", "50052") or "50052")
 PC_PROBE_PORT = int(env("PC_PROBE_PORT", "50052") or "50052")
+TRANSPORT_MODE = env("TRANSPORT_MODE", "tailscale") or "tailscale"
 # stories15M-q4_0.gguf. Small enough that every live device can hold it,
 # so the shares stay on the power weights until a larger model is selected.
 SPLIT_MODEL_MIB = 18.2
@@ -251,6 +253,12 @@ def backend_info_payload() -> dict:
         or current_mtime_ns != _LOADED_SOURCE_MTIME_NS
         or bool(errors)
     )
+    try:
+        transport_mode = normalize_transport(TRANSPORT_MODE)
+        transport_config_error = None
+    except ValueError as exc:
+        transport_mode = "tailscale"
+        transport_config_error = str(exc)
     return {
         "api_schema_version": 2,
         "source_stale": stale,
@@ -258,6 +266,8 @@ def backend_info_payload() -> dict:
         "current_source_mtime_ns": current_mtime_ns,
         "started_at": _BACKEND_STARTED_AT,
         "source_error": "; ".join(errors) if errors else None,
+        "transport_mode": transport_mode,
+        "transport_config_error": transport_config_error,
     }
 
 
