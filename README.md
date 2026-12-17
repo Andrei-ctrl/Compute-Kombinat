@@ -4,7 +4,8 @@ Forked from [PrivateLM by orailnoor](https://github.com/orailnoor/cross-platform
 
 **Put the computers and phones you already own to work as one inference cluster.**
 
-Demo https://andrei-ctrl.github.io/cross-platform-llm-client/ 
+**Demo** 
+https://andrei-ctrl.github.io/Compute-Kombinat/
 
 ## Why Compute Kombinat?
 
