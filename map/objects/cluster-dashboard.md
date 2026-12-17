@@ -31,6 +31,9 @@ The dashboard is the coordination boundary: it turns worker observations into sa
   device-level timing maps for the scheduler.
 - `worker_states.py` keeps advisory platform, capability, resource and qualification
   metadata separate from inference membership.
+- `worker_registry.py` provides stable device registration, token-protected
+  heartbeat/metrics lifecycle and optional atomic JSON persistence. Registration
+  does not promote a worker into inference membership.
 - Recovery and diagnostics are separate modules consumed by the server.
 - `deploy/systemd/` contains source templates for a Linux dashboard service,
   local RPC service and ordered platform target. Templates are opt-in and do
@@ -62,6 +65,7 @@ Citations: `README.md:65`, `cluster-dashboard/server.py:1600`, `cluster-dashboar
 | `cluster-dashboard/transport.py` | resolves LAN/Tailscale endpoints by stable device identity |
 | `cluster-dashboard/device_profiles.py` | persists measured backend and network costs |
 | `cluster-dashboard/worker_states.py` | tracks qualification and device metadata |
+| `cluster-dashboard/worker_registry.py` | registers worker identity and telemetry |
 | `cluster-dashboard/recovery.py` | records recovery actions |
 | `deploy/systemd/` | Linux service and startup templates |
 
