@@ -25,6 +25,7 @@ The evidence gate must stay in the same movement as the measurement so a fast bu
 3. Write qualification evidence in `../../tools/stage_a_plus_sustained.py:589`.
 4. Compare saved evidence offline with freshness gates in `../../tools/performance_report.py:47`.
 5. Run the dry-run TTFT plan with `python tools/ttft_profile.py`; use `--live` only during an approved measurement window.
+6. Evaluate saved responses with `python tools/quality_eval.py --input responses.json`; use `--suite` to export the fixed case set.
 
 ## If you change this
 

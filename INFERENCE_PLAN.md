@@ -52,6 +52,14 @@ time, and failed or empty responses for each length. The default sweep covers
 16, 64, 128, 256, 512 and 1024 target tokens with three repetitions. TTFT and
 prefill results stay separate from decode throughput rankings.
 
+### Offline quality gate
+
+`tools/quality_suite.py` defines the fixed 30-case suite and
+`tools/quality_eval.py` evaluates saved responses without contacting a model.
+The suite covers math, logic, language, coding, structured JSON and inference
+operations. A configuration is eligible for quality comparison only when all
+cases are present and pass. Missing or empty responses fail closed.
+
 ## 4. Qualify recovery before expanding membership
 
 Test the recovery state machine with mocks first. In an isolated test session add S23 alone to the core, verify it holds layers, run a short and long correctness check, then a 30-minute sustained soak. Simulate worker loss during load and generation separately. Record detection and restoration times.
