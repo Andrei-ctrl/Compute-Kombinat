@@ -136,8 +136,16 @@ class BackendCompatibilityTests(unittest.TestCase):
                 "current_source_mtime_ns",
                 "started_at",
                 "source_error",
+                "transport_mode",
+                "transport_config_error",
             },
         )
+
+    def test_backend_info_reports_invalid_transport_without_crashing(self):
+        with mock.patch("server.TRANSPORT_MODE", "invalid"):
+            payload = server.backend_info_payload()
+        self.assertEqual(payload["transport_mode"], "tailscale")
+        self.assertIn("unsupported transport mode", payload["transport_config_error"])
 
     def test_backend_info_marks_changed_source_stale(self):
         source = mock.Mock()
