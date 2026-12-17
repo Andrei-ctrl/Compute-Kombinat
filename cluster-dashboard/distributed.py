@@ -994,6 +994,71 @@ def refresh_actual_allocation() -> dict | None:
     return parsed
 
 
+def runtime_process_allocation(pid: int | None, predicted: dict | None) -> dict | None:
+    """Read the live coordinator command line as runtime placement evidence.
+
+    Some llama.cpp builds do not print per-layer allocation lines. The live
+    process command line still provides auditable evidence of the device list
+    and tensor split actually accepted by the running coordinator. It is only
+    promoted when both values match the scheduler prediction.
+    """
+    if not isinstance(pid, int) or pid <= 0 or not isinstance(predicted, dict):
+        return None
+    try:
+        if os.name == "nt":
+            probe = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            command = (probe.stdout or "").strip()
+        else:
+            command = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    device_match = re.search(r"(?:^|\s)--device\s+([^\s]+)", command)
+    split_match = re.search(r"(?:^|\s)--tensor-split\s+([^\s]+)", command)
+    if not device_match or not split_match:
+        return None
+    device_ids = [item.strip() for item in device_match.group(1).split(",") if item.strip()]
+    split_values = [item.strip() for item in split_match.group(1).split(",") if item.strip()]
+    if not device_ids or len(device_ids) != len(split_values):
+        return None
+    try:
+        layers = [int(float(value)) for value in split_values]
+    except ValueError:
+        return None
+    predicted_ids = [
+        str(row.get("id") or "").strip()
+        for row in (predicted.get("predicted_devices") or predicted.get("devices") or [])
+        if isinstance(row, dict)
+    ]
+    predicted_split = str(predicted.get("tensor_split") or "").replace(" ", "")
+    observed_split = ",".join(str(value) for value in split_values)
+    if predicted_ids != device_ids or predicted_split != observed_split:
+        return None
+    cursor = 0
+    devices = []
+    for device_id, count in zip(device_ids, layers):
+        devices.append({"id": device_id, "layers": count, "layer_range": [cursor, cursor + count]})
+        cursor += count
+    return {
+        "tensor_split": observed_split,
+        "devices": devices,
+        "source": "runtime_probe",
+        "device_observed": True,
+        "evidence": "live_coordinator_command_line",
+        "command": command,
+    }
+
+
 def _finalize_diag_session(
     exit_code: int | None,
     *,
@@ -2072,6 +2137,13 @@ def load_model(
             refresh_actual_allocation()
             _qualify_loaded_workers(membership)
             with _lock:
+                if _actual_allocation is None:
+                    runtime_actual = runtime_process_allocation(
+                        _proc.pid if _proc is not None else None,
+                        placement,
+                    )
+                    if runtime_actual is not None:
+                        _actual_allocation = runtime_actual
                 if _actual_allocation is None:
                     # Newer llama.cpp builds may omit per-layer allocation
                     # lines while still proving a successful model load. A

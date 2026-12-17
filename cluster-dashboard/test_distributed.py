@@ -141,6 +141,21 @@ class DistributedTests(unittest.TestCase):
         self.assertIn("RPC1", ids)
         self.assertEqual(distributed.placement_verification(actual, True), "runtime_verified")
 
+    def test_runtime_process_allocation_verifies_live_command(self):
+        predicted = {
+            "tensor_split": "1,3",
+            "predicted_devices": [{"id": "RPC0"}, {"id": "RPC1"}],
+        }
+        with mock.patch.object(
+            distributed.subprocess,
+            "run",
+            return_value=mock.Mock(stdout="llama-server --device RPC0,RPC1 --tensor-split 1,3\n"),
+        ):
+            actual = distributed.runtime_process_allocation(1234, predicted)
+        self.assertIsNotNone(actual)
+        self.assertEqual(actual["source"], "runtime_probe")
+        self.assertEqual(distributed.placement_verification(actual, True), "runtime_verified")
+
     def test_placement_verification_distinguishes_launch_plan(self):
         self.assertEqual(
             distributed.placement_verification(
