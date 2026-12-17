@@ -40,9 +40,25 @@ Windows deployment until LAN validation is complete.
 
 Rollback never replays an interrupted user request automatically.
 
-## Current blocker
+## Validation result (2026-12-17)
 
-The current Linux RPC process has one established Tailscale coordinator
-connection and a listen backlog of one. Do not restart it during an active
-session. A maintenance window is required before the LAN-only steps above can
-be executed.
+The controlled migration was completed on the Windows coordinator with
+`TRANSPORT_MODE=lan` and the Linux RPC endpoint `192.168.250.14:50053`.
+
+- Dashboard backend reported `transport_mode=lan` and `source_stale=false`.
+- LAN TCP reachability passed before model launch.
+- Qwen2.5 14B Q4_K_M loaded successfully with `max_capacity` placement.
+- `/health` returned `status=ok`.
+- A live canary completed successfully at approximately 1.51 decode tok/s.
+- The reduced TTFT profile is archived at
+  `audit_current/lan_ttft_profile.json`.
+
+The LAN path is therefore usable for controlled inference. Full A+ LAN
+qualification still requires the longer workload and a clean runtime placement
+probe. Keep the Tailscale values available for rollback.
+
+## Operational blocker
+
+Installing or enabling the Linux `systemd` units still requires a maintenance
+account with passwordless `sudo` or an operator-supplied sudo session. The
+deployment templates are ready, but this privilege boundary was not bypassed.
