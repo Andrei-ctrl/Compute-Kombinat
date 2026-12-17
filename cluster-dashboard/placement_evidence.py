@@ -131,7 +131,7 @@ def placement_verification(actual: dict | None, match: bool | None) -> str:
     if not actual:
         return "unavailable"
     source = str(actual.get("source") or "").lower()
-    if source == "log" and actual.get("device_observed") is True:
+    if source in {"log", "runtime_probe"} and actual.get("device_observed") is True:
         return "runtime_verified" if match is True else "runtime_mismatch"
     if source == "log":
         return "runtime_split_only"
