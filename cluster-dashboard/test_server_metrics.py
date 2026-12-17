@@ -276,6 +276,7 @@ class AdaptiveStateApiTests(unittest.TestCase):
             "healthy": True,
             "orphan": False,
             "placement_match": True,
+            "placement_verification": "runtime_verified",
             "actual_allocation": {"devices": [{"id": "RPC0"}, {"id": "RPC1"}]},
             "model_info": {
                 "id": "qwen2.5-14b-instruct-q4_k_m",
