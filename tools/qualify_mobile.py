@@ -1078,7 +1078,17 @@ def run_qualification(
         missing_core = required_core.difference(eps)
         expected_endpoints = required_core | {cfg.phone_endpoint}
         unexpected_endpoints = eps.difference(expected_endpoints)
-        duplicate_endpoints = len(discovered_endpoints) != len(eps)
+        # One RPC endpoint may legitimately expose multiple backends, such as
+        # CUDA0 plus CPU. Uniqueness belongs to endpoint + device identity.
+        discovered_identities = [
+            (
+                str(device.get("endpoint") or ""),
+                str(device.get("id") or "").strip(),
+            )
+            for device in joint_devices
+            if device.get("endpoint")
+        ]
+        duplicate_endpoints = len(discovered_identities) != len(set(discovered_identities))
         ok = (
             bool(joint.get("ok"))
             and cfg.phone_endpoint in eps
