@@ -5,6 +5,7 @@ SOURCE_DIR="${COMPUTE_KOMBINAT_SOURCE:-/home/ckoperator/src/cross-platform-llm-c
 TARGET_DIR="${COMPUTE_KOMBINAT_TARGET:-/opt/compute-kombinat/application/cluster-dashboard}"
 BACKUP_DIR="/var/lib/compute-kombinat/backup/cluster-dashboard-$(date +%Y%m%d-%H%M%S)"
 SERVICE="compute-kombinat-dashboard.service"
+RPC_SERVICE="compute-kombinat-rpc.service"
 HEALTH_URL="${COMPUTE_KOMBINAT_HEALTH_URL:-http://127.0.0.1:8787/api/state}"
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -28,6 +29,7 @@ rollback() {
 
 if ! cp -a "$SOURCE_DIR/." "$TARGET_DIR" ||
    ! chown -R compute-kombinat:compute-kombinat "$TARGET_DIR" ||
+   ! systemctl restart "$RPC_SERVICE" ||
    ! systemctl restart "$SERVICE"; then
   rollback
   echo "dashboard update failed, restored backup: $BACKUP_DIR" >&2
