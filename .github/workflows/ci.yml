@@ -55,6 +55,11 @@ jobs:
       - name: Compile Python modules
         run: python -m compileall -q cluster-dashboard tools
 
+      - name: Validate System Map
+        run: |
+          python -I map/_tools/schema_check.py
+          python -I map/_tools/links.py
+
   web:
     runs-on: ubuntu-latest
     timeout-minutes: 10

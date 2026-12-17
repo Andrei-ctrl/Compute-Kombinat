@@ -38,6 +38,10 @@ Require all requests valid, no peer loss, restart or RPC error, verified placeme
 4. Store results in benchmark_db.py. Rank successful configurations by median end-to-end latency at matched output length. Report time to first visible text separately. Retain failed repetitions for audit, but exclude them from rankings and adaptive-profile eligibility. RPC adapters must report the ordered active endpoints so persisted network fingerprints can be compared with the dashboard's verified coordinator.
 5. Populate device_profiles.py only with measured device data. Never assign one aggregate decode rate to each device. Invalidate profiles after model, context, runtime, network or hardware changes. Keep manual selection and rollback.
 
+### Offline performance evidence gate
+
+Use `tools/performance_report.py` to compare saved benchmark JSON without probing workers or changing hardware. The report rejects records older than the selected freshness window, future-dated records, measurement errors, incomplete model/context identity and any placement evidence below `runtime_verified`. Rankings use median end-to-end latency and report decode throughput separately. Pass `--now` explicitly when generating a report so the result is reproducible in CI and audits.
+
 ## 4. Qualify recovery before expanding membership
 
 Test the recovery state machine with mocks first. In an isolated test session add S23 alone to the core, verify it holds layers, run a short and long correctness check, then a 30-minute sustained soak. Simulate worker loss during load and generation separately. Record detection and restoration times.

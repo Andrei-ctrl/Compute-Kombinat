@@ -1,0 +1,49 @@
+---
+type: object
+cluster: cluster
+universe: live
+status: verified
+verified_at: fe3d65f
+entity: ../../cluster-dashboard/server.py
+---
+
+# Cluster dashboard
+
+The Python dashboard exposes operator APIs for worker health, placement, capacity, scheduling and recovery.
+
+## Why this shape
+
+The dashboard is the coordination boundary: it turns worker observations into safe placement and recovery decisions without hiding runtime evidence.
+
+## Shape
+
+- `server.py` serves the dashboard and API.
+- `distributed.py` owns distributed placement, profile selection and coordinator state.
+- Recovery and diagnostics are separate modules consumed by the server.
+
+Citations: `README.md:65`, `cluster-dashboard/server.py:1600`, `cluster-dashboard/distributed.py:2139`
+
+## Connected to
+
+- **owns:** operator API and cluster state presentation
+- **owned-by:** RPC workers and runtime observations
+- **joins:** native runtimes and inference validation
+- **looks-like-but-is-not:** the simulated GitHub Pages demo
+
+## If you change this
+
+- **Hits:** dashboard API tests, runtime evidence gates and operator workflows.
+- **Does not hit:** Flutter rendering unless a public API schema changes.
+
+## Surfaces
+
+| Surface | Role |
+|---|---|
+| `cluster-dashboard/server.py` | serves APIs and UI |
+| `cluster-dashboard/distributed.py` | places and schedules work |
+| `cluster-dashboard/recovery.py` | records recovery actions |
+
+## See
+
+- Source: `../../cluster-dashboard/server.py`
+- Source: `../../cluster-dashboard/distributed.py`

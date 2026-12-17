@@ -150,6 +150,15 @@ class DistributedTests(unittest.TestCase):
         )
         self.assertEqual(distributed.placement_verification(None, None), "unavailable")
 
+    def test_tensor_split_only_log_is_not_runtime_verified(self):
+        actual = distributed.parse_actual_allocation(["load_tensors: tensor_split = 8,8"])
+        self.assertEqual(distributed.placement_verification(actual, True), "runtime_split_only")
+
+    def test_placement_match_rejects_different_device_identity(self):
+        predicted = {"predicted_devices": [{"id": "RPC0", "layers": 4}]}
+        actual = {"devices": [{"id": "RPC9", "layers": 4}]}
+        self.assertFalse(distributed.placement_match(predicted, actual))
+
     def test_placement_match_scale_invariant(self):
         predicted = {"tensor_split": "1,1"}
         actual = {"tensor_split": "8,8"}

@@ -34,6 +34,7 @@ def dashboard_snapshot() -> dict:
                 "devices": [{"id": device} for device in devices],
             },
             "placement_match": True,
+            "placement_verification": "runtime_verified",
         },
         "workers_status": [
             {"endpoint": endpoint, "state": "READY"} for endpoint in rpc
@@ -89,6 +90,7 @@ def sustained_dashboard_snapshot() -> dict:
                 "devices": [{"id": device} for device in devices],
             },
             "placement_match": True,
+            "placement_verification": "runtime_verified",
         },
         "workers_status": [
             {"endpoint": endpoint, "state": "READY"} for endpoint in rpc

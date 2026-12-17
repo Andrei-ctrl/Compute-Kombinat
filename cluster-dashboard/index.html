@@ -96,7 +96,7 @@
 @media(max-width:900px){.live-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.bench-grid{grid-template-columns:1fr}}
 @media(max-width:550px){.live-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.nav button{padding:6px 8px;font-size:9px}}
 
-</style><style>.emblem{content:url('/robot-emblem.png');width:93px;height:96px;object-fit:contain;image-rendering:pixelated}@media(max-width:550px){.emblem{width:59px;height:66px}}</style></head><body>
+</style><style>.emblem{content:url('/robot-emblem.png');width:93px;height:96px;object-fit:contain;image-rendering:pixelated}@media(max-width:550px){.emblem{width:59px;height:66px}}.freshness-card{grid-column:span 3}.freshness-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.freshness-value{display:block;font-size:13px;color:var(--cream);margin-top:4px}.freshness-value.warn{color:#e8b383}.freshness-value.good{color:var(--green)}.freshness-detail{margin:8px 0 0;color:var(--muted);font-size:10px;line-height:1.45}.evidence-pill{display:inline-block;border:1px solid #77613a;padding:3px 6px;font-size:10px;letter-spacing:.3px}.evidence-pill.runtime{border-color:#76994e;color:#c4d894}.evidence-pill.launch,.evidence-pill.unknown{border-color:#9e7541;color:#e8b383}.evidence-pill.unavailable{border-color:#7f4935;color:#d08b70}@media(max-width:900px){.freshness-card{grid-column:span 2}}@media(max-width:550px){.freshness-card{grid-column:span 2}.freshness-grid{grid-template-columns:1fr 1fr}.freshness-grid>div:last-child{grid-column:span 2}}</style></head><body>
 <aside class="poster" aria-hidden="true"><img src="data:image/png;base64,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" alt=""></aside>
 <main class="shell">
 <div class="topline"><span><b>CCK / 01</b> &nbsp;·&nbsp; DISTRIBUTED COMPUTE NETWORK</span><div class="mode"><button id="march" type="button" aria-pressed="true" title="Mute music">♪ SOUND</button><button id="pixelToggle" aria-pressed="true">PIXEL: ON</button><span id="clock">00:00:00</span></div></div>
@@ -153,6 +153,7 @@
   <section class="panel monitor-card"><div class="panel-title"><h2>WORKER AVAILABILITY</h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="monitor-values"><div class="monitor-value"><small>Available RPC workers</small><b id="availableWorkers">—</b></div><div class="monitor-value"><small>Active inference members</small><b id="activeWorkers">—</b></div></div><p class="monitor-detail" id="workerMonitorNote">Waiting for /api/state worker telemetry.</p></div></section>
   <section class="panel monitor-card"><div class="panel-title"><h2>COORDINATOR HEALTH</h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="monitor-values"><div class="monitor-value"><small>Coordinator</small><b id="coordinatorStatus">Unknown</b></div><div class="monitor-value"><small>Orphaned members</small><b id="orphanedWorkers">—</b></div></div><p class="monitor-detail" id="coordinatorNote">Coordinator state is not reported.</p></div></section>
   <section class="panel monitor-card"><div class="panel-title"><h2>ACTUAL VS PREDICTED</h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="allocation-head"><span>Worker</span><span>Actual</span><span>Predicted</span></div><div id="allocationCompare" class="health-list"><div class="history-empty">Allocation not measured.</div></div></div></section>
+  <section class="panel monitor-card freshness-card"><div class="panel-title"><h2>TELEMETRY &amp; PLACEMENT EVIDENCE</h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="freshness-grid"><div><small>SNAPSHOT AGE</small><b id="snapshotAge" class="freshness-value">Unknown</b></div><div><small>REFRESH STATE</small><b id="refreshState" class="freshness-value">Unknown</b></div><div><small>PLACEMENT EVIDENCE</small><b id="placementEvidence" class="freshness-value"><span class="evidence-pill unavailable">UNAVAILABLE</span></b></div></div><p class="freshness-detail" id="telemetryNote">Waiting for telemetry freshness metadata.</p></div></section>
 </section>
 <div class="main"><section class="panel"><div class="panel-title"><h2><span data-icon="gear"></span><span data-pixel="MACHINES OF THE COLLECTIVE">MACHINES OF THE COLLECTIVE</span></h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="subline"><span>BRIGADE 01 / NODE REGISTRY</span><span class="status" id="meshStatus">MESH ONLINE</span></div><table class="machine-table"><thead><tr><th>MACHINE</th><th>MEMORY / RAM</th><th>ACCELERATOR</th><th>TAILNET / RPC</th></tr></thead><tbody id="machineRows"></tbody></table><div class="table-foot"><span>■ TAILSCALE PEERS &nbsp; / &nbsp; RPC WORKERS</span><span id="workerCount">4 / 5 READY</span></div></div></section>
 <section class="panel"><div class="panel-title"><h2><span data-icon="helmet"></span><span data-pixel="DUTY BOARD">DUTY BOARD</span></h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="subline"><span>SERVING · STANDBY · RESERVE</span><span class="status wait" id="dutyStamp">WATCHDOG</span></div><div id="dutyBoard" class="workers"></div><div class="notice" id="opsNote">Operations view. Deploy models in Model Factory. Rates appear when the benchmark API publishes them.</div></div></section></div>
@@ -768,6 +769,33 @@ function renderChat(){
   $('chatInput').disabled=!loadedName||chatBusy;
 }
 
+function renderTelemetry(data){
+  const age=data&&data.snapshot_age_ms!=null?Number(data.snapshot_age_ms):null;
+  const stale=data&&data.telemetry_stale===true;
+  const refreshing=data&&data.refresh_in_progress===true;
+  const ageBox=$('snapshotAge'), refreshBox=$('refreshState'), evidenceBox=$('placementEvidence'), note=$('telemetryNote');
+  if(!ageBox||!refreshBox||!evidenceBox||!note) return;
+  ageBox.textContent=age!=null&&Number.isFinite(age)?(age<1000?`${Math.round(age)} ms`:`${(age/1000).toFixed(1)} s`):'Unknown';
+  ageBox.className=`freshness-value ${stale?'warn':'good'}`;
+  refreshBox.textContent=refreshing?'Refreshing':(stale?'Stale':'Current');
+  refreshBox.className=`freshness-value ${stale?'warn':'good'}`;
+  const llama=data&&data.llama&&typeof data.llama==='object'?data.llama:{};
+  const placement=llama.placement&&typeof llama.placement==='object'?llama.placement:{};
+  const verification=String(llama.placement_verification||placement.verification||'unavailable').toLowerCase();
+  const mismatch=llama.placement_match===false||verification==='runtime_mismatch';
+  const label=mismatch?'MISMATCH':verification.split('_').join(' ').toUpperCase();
+  const cls=mismatch?'unavailable':verification==='runtime_verified'?'runtime':verification==='launch_verified'?'launch':'unknown';
+  evidenceBox.innerHTML=`<span class="evidence-pill ${cls}">${esc(label)}</span>`;
+  const parts=[];
+  if(data&&data.snapshot_timestamp) parts.push(`captured ${esc(String(data.snapshot_timestamp))}`);
+  if(data&&data.last_refresh_error) parts.push(`refresh error: ${esc(String(data.last_refresh_error))}`);
+  else if(refreshing) parts.push('background refresh in progress');
+  else if(stale) parts.push('snapshot exceeded the freshness window');
+  else parts.push('snapshot is within the freshness window');
+  parts.push(`placement evidence ${esc(label.toLowerCase())}`);
+  note.innerHTML=parts.join(' Â· ');
+}
+
 async function refresh(){
   try{
     const res=await fetch('/api/state');
@@ -787,6 +815,7 @@ async function refresh(){
     renderBenchmarkHistory(data);
     renderScheduleProfiles(data);
     renderRecoveryStatus(data);
+    renderTelemetry(data);
   }catch(err){
     $('footerStatus').textContent='LIVE CLUSTER · REFRESH FAILED';
     const release=$('backendRelease');
@@ -798,6 +827,7 @@ async function refresh(){
     renderBenchmarkHistory({});
     renderScheduleProfiles({});
     renderRecoveryStatus({});
+    renderTelemetry({});
     notice(String(err.message||err),'warn');
   }
 }

@@ -148,6 +148,10 @@ def validate_dashboard_status(
         reasons.append("dashboard cannot verify actual layer placement")
         placement_check = "unverified"
 
+    placement_verification = llama.get("placement_verification")
+    if placement_verification != "runtime_verified":
+        reasons.append("dashboard placement evidence is not runtime verified")
+
     detail = {
         "coordinator": {
             "pid": pid,
@@ -159,6 +163,7 @@ def validate_dashboard_status(
         },
         "workers": worker_rows,
         "placement_check": placement_check,
+        "placement_verification": placement_verification,
         "placement": placement,
         "actual_allocation": actual_allocation,
     }

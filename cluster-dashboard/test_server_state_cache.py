@@ -1,0 +1,59 @@
+import unittest
+from unittest import mock
+
+import server
+
+
+class StateCacheMetadataTests(unittest.TestCase):
+    def setUp(self):
+        self.original = {
+            "state": server._cache.get("state"),
+            "state_at": server._cache.get("state_at"),
+            "state_refresh_error": server._cache.get("state_refresh_error"),
+        }
+        server._cache["state"] = {"llama": {"running": True}}
+        server._cache["state_at"] = 100.0
+        server._cache["state_refresh_error"] = None
+
+    def tearDown(self):
+        for key, value in self.original.items():
+            server._cache[key] = value
+
+    def test_snapshot_includes_age_and_freshness_fields(self):
+        with mock.patch("server.time.time", return_value=100.5):
+            snapshot = server._state_snapshot(server._cache["state"])
+
+        self.assertEqual(snapshot["snapshot_timestamp"], "1970-01-01T00:01:40Z")
+        self.assertEqual(snapshot["snapshot_age_ms"], 500.0)
+        self.assertFalse(snapshot["telemetry_stale"])
+        self.assertEqual(snapshot["telemetry"]["snapshot_age_ms"], 500.0)
+        self.assertIn("llama", snapshot)
+
+    def test_expired_snapshot_is_explicitly_stale(self):
+        with mock.patch("server.time.time", return_value=103.0):
+            snapshot = server._state_snapshot(server._cache["state"])
+
+        self.assertTrue(snapshot["telemetry_stale"])
+        self.assertTrue(snapshot["telemetry"]["stale"])
+
+    def test_refresh_error_is_exposed_while_last_snapshot_survives(self):
+        server._cache["state_refresh_error"] = "TimeoutError: worker probe timed out"
+        with mock.patch("server.time.time", return_value=100.2):
+            snapshot = server._state_snapshot(server._cache["state"])
+
+        self.assertTrue(snapshot["telemetry_stale"])
+        self.assertEqual(
+            snapshot["last_refresh_error"], "TimeoutError: worker probe timed out"
+        )
+
+    def test_background_refresh_failure_keeps_cached_state(self):
+        with mock.patch.object(server, "build_state", side_effect=RuntimeError("offline")):
+            server._refresh_state_background()
+
+        self.assertEqual(server._cache["state"], {"llama": {"running": True}})
+        self.assertIn("RuntimeError: offline", server._cache["state_refresh_error"])
+        self.assertFalse(server._state_refreshing)
+
+
+if __name__ == "__main__":
+    unittest.main()
