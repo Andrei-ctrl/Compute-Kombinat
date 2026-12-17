@@ -580,6 +580,11 @@ def verify_observed_placement(
         raise ValueError(f"{cfg.id} coordinator/workers are not ready.")
     if observed.get("placement_match") is not True:
         raise ValueError(f"{cfg.id} observed allocation does not match its prediction.")
+    verification = observed.get("placement_verification")
+    if verification is not None and verification != "runtime_verified":
+        raise ValueError(
+            f"{cfg.id} placement evidence is {verification!r}; runtime_verified is required."
+        )
     allocation = observed.get("actual_layer_alloc")
     if not isinstance(allocation, dict) or not allocation:
         raise ValueError(f"{cfg.id} did not report observed layer/device allocation.")
