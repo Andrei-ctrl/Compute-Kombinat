@@ -11,6 +11,7 @@ import json
 from datetime import datetime, timezone
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -109,7 +110,12 @@ from transport import normalize_transport  # noqa: E402
 from worker_registry import WorkerRegistry  # noqa: E402
 from security import authorize_api_request, validate_bind_configuration  # noqa: E402
 OLLAMA = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
-TAILSCALE = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe"
+_TAILSCALE_DEFAULT = (
+    shutil.which("tailscale")
+    if os.name != "nt"
+    else str(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe")
+)
+TAILSCALE = Path(env("TAILSCALE_BIN") or _TAILSCALE_DEFAULT or "tailscale")
 SSH_HOST = env("SSH_HOST")
 RPC_ENDPOINTS = env("RPC_ENDPOINTS")
 LAN_RPC_ENDPOINTS = env("LAN_RPC_ENDPOINTS")
@@ -213,6 +219,18 @@ def run(args: list[str], timeout: float = 12) -> subprocess.CompletedProcess:
 
 
 def memory_status() -> tuple[int, int]:
+    if os.name != "nt":
+        # Linux and other POSIX hosts expose the same values through
+        # sysconf. Keep this path dependency-free for the server service.
+        page_size = int(os.sysconf("SC_PAGE_SIZE"))
+        total_pages = int(os.sysconf("SC_PHYS_PAGES"))
+        available_pages = int(
+            os.sysconf("SC_AVPHYS_PAGES")
+            if "SC_AVPHYS_PAGES" in os.sysconf_names
+            else os.sysconf("SC_PHYS_PAGES")
+        )
+        return page_size * total_pages, page_size * available_pages
+
     import ctypes
 
     class MEMORYSTATUSEX(ctypes.Structure):
