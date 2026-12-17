@@ -126,6 +126,9 @@
   <text x="724" y="726" class="stereo">«artifact group»</text>
   <text x="724" y="754" class="body">GGUF profiles · logs / diagnostics · benchmark database · run reports</text>
 
+  <rect x="704" y="780" width="680" height="18" fill="#fffaf0" stroke="#d4bd86" stroke-width="1"/>
+  <text x="716" y="794" class="small">Current evidence path: runtime placement → telemetry freshness → offline performance report</text>
+
   <!-- Package-level connector covers the process control and chat paths. -->
   <path d="M1044 800 V870" class="call"/>
   <text x="1060" y="829" class="small">spawn / monitor</text>

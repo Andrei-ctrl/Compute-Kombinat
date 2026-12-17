@@ -33,13 +33,13 @@ Capacity and speed are separate questions. Layer splitting introduces network tr
 | **Other native features** | LiteRT-LM and image-generation integrations where supported, plus an optional OpenAI-compatible server for a locally loaded model. |
 | **Validation tools** | Read-only diagnostics, integration smoke, sustained-run and benchmark harnesses, mobile qualification, and offline GGUF capacity checks. |
 
-![Compute Kombinat dashboard design](cluster-dashboard/design.png)
+![Compute Kombinat robot emblem](docs/robot-emblem.png)
 
-*Dashboard design reference. Live allocations and worker states depend on the current deployment.*
+*Current Compute Kombinat emblem. Live allocations and worker states depend on the current deployment.*
 
 ## Application architecture
 
-The UML component and deployment overview below shows the Flutter client, the dashboard control path, and the RPC execution path. Component groups summarize related modules; they are not a class-by-class API reference.
+The updated UML component and deployment overview below shows the Flutter client, dashboard control path, RPC execution path, runtime placement evidence, telemetry freshness and offline performance evidence. Component groups summarize related modules; they are not a class-by-class API reference.
 
 ![UML component and deployment diagram of Compute Kombinat](docs/architecture.svg)
 
