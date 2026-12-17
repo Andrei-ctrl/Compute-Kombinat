@@ -1,0 +1,33 @@
+from pathlib import Path
+import unittest
+
+
+ROOT = Path(__file__).resolve().parent
+
+
+class SystemdTemplateTests(unittest.TestCase):
+    def read(self, name: str) -> str:
+        return (ROOT / name).read_text(encoding="utf-8")
+
+    def test_target_orders_rpc_before_dashboard(self):
+        text = self.read("compute-kombinat.target")
+        self.assertIn("Requires=compute-kombinat-rpc.service compute-kombinat-dashboard.service", text)
+        self.assertIn("After=network-online.target compute-kombinat-rpc.service", text)
+
+    def test_services_are_unprivileged_and_restartable(self):
+        for name in ("compute-kombinat-rpc.service", "compute-kombinat-dashboard.service"):
+            text = self.read(name)
+            self.assertIn("User=compute-kombinat", text)
+            self.assertIn("NoNewPrivileges=true", text)
+            self.assertIn("Restart=on-failure", text)
+            self.assertIn("EnvironmentFile=-/etc/compute-kombinat/compute-kombinat.env", text)
+
+    def test_rpc_wrapper_is_explicit_and_fail_closed(self):
+        text = self.read("start-rpc.sh")
+        self.assertIn('set -eu', text)
+        self.assertIn('if [ ! -x "$rpc_binary" ]; then', text)
+        self.assertIn('exec "$rpc_binary"', text)
+
+
+if __name__ == "__main__":
+    unittest.main()

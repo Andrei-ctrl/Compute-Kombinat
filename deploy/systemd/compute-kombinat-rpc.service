@@ -1,0 +1,23 @@
+[Unit]
+Description=Compute Kombinat local llama.cpp RPC worker
+Wants=network-online.target
+After=network-online.target
+Before=compute-kombinat-dashboard.service
+
+[Service]
+Type=simple
+User=compute-kombinat
+Group=compute-kombinat
+WorkingDirectory=/opt/compute-kombinat
+EnvironmentFile=-/etc/compute-kombinat/compute-kombinat.env
+ExecStart=/usr/local/lib/compute-kombinat/start-rpc.sh
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/compute-kombinat
+
+[Install]
+WantedBy=multi-user.target

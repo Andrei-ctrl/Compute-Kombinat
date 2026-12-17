@@ -1,0 +1,8 @@
+[Unit]
+Description=Compute Kombinat server platform
+Requires=compute-kombinat-rpc.service compute-kombinat-dashboard.service
+After=network-online.target compute-kombinat-rpc.service
+Wants=network-online.target
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,24 @@
+[Unit]
+Description=Compute Kombinat dashboard and cluster manager
+Wants=network-online.target
+After=network-online.target compute-kombinat-rpc.service
+Requires=compute-kombinat-rpc.service
+
+[Service]
+Type=simple
+User=compute-kombinat
+Group=compute-kombinat
+WorkingDirectory=/opt/compute-kombinat/application/cluster-dashboard
+EnvironmentFile=-/etc/compute-kombinat/compute-kombinat.env
+ExecStart=/usr/bin/python3 server.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/compute-kombinat
+
+[Install]
+WantedBy=multi-user.target
