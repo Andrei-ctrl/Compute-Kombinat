@@ -191,6 +191,19 @@ class DiagnoseClusterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unique"):
             dc.parse_endpoints("host:50052,host:50052")
 
+    def test_redact_report_hosts_preserves_ports(self) -> None:
+        report = dc.build_report(
+            dashboard_url="http://127.0.0.1:8787",
+            expected_endpoints=RPC,
+            tcp_results=tcp_rows(),
+            state=healthy_snapshot(),
+        )
+        redacted = dc.redact_report_hosts(report)
+        serialized = json.dumps(redacted)
+        self.assertNotIn("100.120.220.60", serialized)
+        self.assertIn("[REDACTED]:50053", serialized)
+        self.assertEqual(redacted["rpc_endpoints"][0]["endpoint"], "[REDACTED]:50052")
+
     def test_write_reports_emits_json_and_markdown(self) -> None:
         report = dc.build_report(
             dashboard_url="http://127.0.0.1:8787",

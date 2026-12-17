@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import re
@@ -108,6 +109,49 @@ def parse_host_port(endpoint: str) -> tuple[str, int]:
     if not 1 <= port <= 65535:
         raise ValueError("invalid endpoint port")
     return host, port
+
+
+def redact_endpoint(endpoint: Any) -> str:
+    """Hide a worker host while retaining the port useful for diagnostics."""
+    text = str(endpoint)
+    try:
+        _host, port = parse_host_port(text)
+    except ValueError:
+        return redact_text(text)
+    return f"[REDACTED]:{port}"
+
+
+def redact_report_hosts(report: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy safe for sharing outside the private cluster."""
+    result = copy.deepcopy(report)
+    original_endpoints = {
+        str(endpoint)
+        for endpoint in report.get("rpc_endpoints", [])
+        if isinstance(endpoint, dict) and endpoint.get("endpoint")
+    }
+
+    def scrub(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                key: (
+                    redact_endpoint(item)
+                    if key == "endpoint"
+                    else [redact_endpoint(x) for x in item]
+                    if key in {"active_rpc_endpoints", "expected_rpc_endpoints"} and isinstance(item, list)
+                    else scrub(item)
+                )
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [scrub(item) for item in value]
+        if isinstance(value, str):
+            text = value
+            for endpoint in original_endpoints:
+                text = text.replace(endpoint, redact_endpoint(endpoint))
+            return text
+        return value
+
+    return scrub(result)
 
 
 def probe_tcp(endpoint: str, timeout_s: float) -> dict[str, Any]:
@@ -514,6 +558,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rpc", default=DEFAULT_RPC_ENDPOINTS, help="comma-separated expected host:port endpoints")
     parser.add_argument("--timeout", type=_positive_timeout, default=DEFAULT_TIMEOUT_S, help="per-request/connect timeout (max 30s)")
     parser.add_argument("--output-dir", type=Path, default=Path("diagnostics"))
+    parser.add_argument(
+        "--redact-hosts",
+        action="store_true",
+        help="replace worker hostnames and IP addresses in exported reports",
+    )
     args = parser.parse_args(argv)
     try:
         endpoints = parse_endpoints(args.rpc)
@@ -534,6 +583,8 @@ def main(argv: list[str] | None = None) -> int:
         state=state,
         dashboard_error=dashboard_error,
     )
+    if args.redact_hosts:
+        report = redact_report_hosts(report)
     json_path, markdown_path = write_reports(report, args.output_dir)
     print(f"Verdict: {report['verdict']}")
     print(f"JSON: {json_path}")
