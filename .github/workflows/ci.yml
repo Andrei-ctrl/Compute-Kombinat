@@ -47,5 +47,39 @@ jobs:
           python-version: "3.12"
 
       - name: Test cluster dashboard
-        working-directory: cluster-dashboard
-        run: python -m unittest test_layer_split.py test_server_limits.py
+        run: python -m unittest discover -s cluster-dashboard -p "test_*.py"
+
+      - name: Test offline tools and report sanitization
+        run: python -m unittest discover -s tools -p "test_*.py"
+
+      - name: Compile Python modules
+        run: python -m compileall -q cluster-dashboard tools
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Check demo JavaScript
+        run: node --check docs/sim.js
+
+      - name: Check demo assets
+        run: |
+          test -s docs/robot-emblem.png
+          test -s docs/march.mp3
+          python - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          ElementTree.parse(Path("docs/architecture.svg"))
+          html = Path("docs/index.html").read_text(encoding="utf-8")
+          assert 'src="sim.js' in html
+          assert 'id="march-audio"' in html
+          PY
