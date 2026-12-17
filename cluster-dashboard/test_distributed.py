@@ -139,6 +139,16 @@ class DistributedTests(unittest.TestCase):
         ids = {d["id"] for d in actual["devices"]}
         self.assertIn("RPC0", ids)
         self.assertIn("RPC1", ids)
+        self.assertEqual(distributed.placement_verification(actual, True), "runtime_verified")
+
+    def test_placement_verification_distinguishes_launch_plan(self):
+        self.assertEqual(
+            distributed.placement_verification(
+                {"source": "launch_verified", "tensor_split": "8,8"}, True
+            ),
+            "launch_verified",
+        )
+        self.assertEqual(distributed.placement_verification(None, None), "unavailable")
 
     def test_placement_match_scale_invariant(self):
         predicted = {"tensor_split": "1,1"}
@@ -580,6 +590,40 @@ class DistributedTests(unittest.TestCase):
 
             placement["tensor_split"] = "0.5,0.5"
             self.assertIsNone(distributed._capture_last_known_good())
+
+    def test_coordinator_state_round_trips_for_dashboard_restart(self):
+        loaded = {"id": "known-good", "path": r"D:\models\known-good.gguf", "ctx": 2048}
+        placement = {"ok": True, "predicted_devices": [{"id": "RPC0", "layers": 12}]}
+        actual = {"source": "runtime", "devices": [{"id": "RPC0", "layers": 12}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "coordinator.json"
+            with (
+                mock.patch.object(distributed, "COORDINATOR_STATE_PATH", state_path),
+                mock.patch.object(distributed, "_loaded", loaded),
+                mock.patch.object(distributed, "_placement", placement),
+                mock.patch.object(distributed, "_actual_allocation", actual),
+                mock.patch.object(distributed, "_launch_membership", {"profile": "core"}),
+                mock.patch.object(distributed, "_tensor_split", "1"),
+                mock.patch.object(distributed, "_rpc_used", "RPC0"),
+                mock.patch.object(distributed, "_schedule_mode", "fastest"),
+            ):
+                distributed._persist_coordinator_state()
+                self.assertTrue(state_path.is_file())
+                with mock.patch.object(distributed, "_loaded", None), mock.patch.object(
+                    distributed, "_placement", None
+                ), mock.patch.object(distributed, "_actual_allocation", None):
+                    distributed._restore_coordinator_state()
+                    self.assertEqual(distributed._loaded["id"], "known-good")
+                    self.assertEqual(distributed._actual_allocation["source"], "runtime")
+
+    def test_coordinator_state_ignores_invalid_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "coordinator.json"
+            state_path.write_text(json.dumps({"schema_version": 99}), encoding="utf-8")
+            with mock.patch.object(distributed, "COORDINATOR_STATE_PATH", state_path):
+                with mock.patch.object(distributed, "_loaded", None):
+                    distributed._restore_coordinator_state()
+                    self.assertIsNone(distributed._loaded)
 
 
 if __name__ == "__main__":
