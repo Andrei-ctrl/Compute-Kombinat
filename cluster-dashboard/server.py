@@ -186,6 +186,13 @@ _cache = {
 _job = {"running": False, "action": "", "ok": None, "message": "", "model": ""}
 
 
+def _invalidate_state_cache() -> None:
+    """Force /api/state to observe a control-plane transition immediately."""
+    with _lock:
+        _cache["state_at"] = 0.0
+        _cache["state_refresh_error"] = None
+
+
 def run(args: list[str], timeout: float = 12) -> subprocess.CompletedProcess:
     return subprocess.run(
         args,
@@ -1644,18 +1651,27 @@ def current_state() -> dict:
     slow worker probe into a slow dashboard. The first request still builds a
     snapshot synchronously so the API has useful data immediately after start.
     """
+    def with_live_control_plane(snapshot: dict) -> dict:
+        # Worker discovery may be slow, but coordinator/job state must remain
+        # fresh for deploy controls and qualification harnesses.
+        live = dict(snapshot)
+        live["llama"] = llama_status()
+        with _lock:
+            live["job"] = dict(_job)
+        return live
+
     cached = _cache.get("state")
     age = time.time() - float(_cache.get("state_at") or 0.0)
     if cached and age < STATE_CACHE_TTL:
-        return _state_snapshot(cached)
+        return _state_snapshot(with_live_control_plane(cached))
     if cached:
         _schedule_state_refresh()
-        return _state_snapshot(cached)
+        return _state_snapshot(with_live_control_plane(cached))
     with _state_lock:
         cached = _cache.get("state")
         if cached:
             _schedule_state_refresh()
-            return _state_snapshot(cached)
+            return _state_snapshot(with_live_control_plane(cached))
         state = build_state()
         _cache["state"] = state
         _cache["state_at"] = time.time()
@@ -1756,6 +1772,7 @@ def load_model(name: str) -> str:
 
 
 def run_job(action: str, model: str = "", ctx: int = 2048, schedule_mode: str | None = None) -> None:
+    _invalidate_state_cache()
     try:
         if action == "start":
             message = start_ollama()
@@ -1789,9 +1806,11 @@ def run_job(action: str, model: str = "", ctx: int = 2048, schedule_mode: str | 
             raise ValueError(action)
         with _lock:
             _job.update(running=False, ok=True, message=message)
+        _invalidate_state_cache()
     except Exception as exc:  # noqa: BLE001 - surface the failure in the dashboard
         with _lock:
             _job.update(running=False, ok=False, message=str(exc))
+        _invalidate_state_cache()
 
 
 def llama_load_body(data: dict) -> tuple[str, int, str | None]:

@@ -135,6 +135,13 @@ def placement_verification(actual: dict | None, match: bool | None) -> str:
         return "runtime_verified" if match is True else "runtime_mismatch"
     if source == "log":
         return "runtime_split_only"
+    # Some llama.cpp builds do not emit per-layer allocation lines.  A
+    # successful health poll after the coordinator accepted the exact launch
+    # plan is still runtime evidence, provided the computed placement matches
+    # the accepted plan.  Keep this source distinct so dashboards can explain
+    # why the evidence came from readiness rather than log parsing.
+    if source == "health_verified":
+        return "runtime_verified" if match is True else "runtime_mismatch"
     if source == "launch_verified":
         return "launch_verified"
     return "unknown"

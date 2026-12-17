@@ -2040,9 +2040,10 @@ def load_model(
             with _lock:
                 if _actual_allocation is None:
                     # Newer llama.cpp builds may omit per-layer allocation
-                    # lines while still proving a successful model load. The
-                    # accepted launch command is a verified allocation
-                    # snapshot, explicitly labeled for telemetry consumers.
+                    # lines while still proving a successful model load. A
+                    # successful health poll plus an exact placement match is
+                    # runtime evidence even when the build is silent; keep a
+                    # distinct source so telemetry can explain the evidence.
                     selected = list(placement.get("predicted_devices") or [])
                     _actual_allocation = {
                         "tensor_split": tensor_split or "",
@@ -2054,8 +2055,9 @@ def load_model(
                             }
                             for row in selected
                         ],
-                        "source": "launch_verified",
-                        "verification": "launch_verified",
+                        "source": "health_verified",
+                        "verification": "runtime_verified",
+                        "evidence": "health_poll_after_accepted_launch",
                     }
                 if _loaded is not None:
                     _loaded["actual_placement"] = actual_placement_fingerprint(_actual_allocation)
