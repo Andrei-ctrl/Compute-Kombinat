@@ -222,6 +222,20 @@ class BenchMatrixTests(unittest.TestCase):
         self.assertIn("placement mismatch", result["results"][0]["errors"][0])
         self.assertIn(("restore", "B1", {"original": "B1"}), adapter.events)
 
+    def test_launch_verified_evidence_is_rejected_for_measurement(self):
+        cfg = bench_matrix.MATRIX_BY_ID["B1"]
+        observed = {
+            "configuration": {**cfg.runtime_config(), "operator": operator_values("B1")["B1"]},
+            "ready": True,
+            "placement_match": True,
+            "placement_verification": "launch_verified",
+            "actual_layer_alloc": {"mock-device": 1},
+        }
+        with self.assertRaisesRegex(ValueError, "runtime_verified"):
+            bench_matrix.verify_observed_placement(
+                cfg, observed, operator_values("B1")["B1"]
+            )
+
     def test_absent_operator_values_fail_before_adapter_or_measurement(self):
         adapter = MockPreparationAdapter()
         calls = []
