@@ -581,7 +581,7 @@ def verify_observed_placement(
     if observed.get("placement_match") is not True:
         raise ValueError(f"{cfg.id} observed allocation does not match its prediction.")
     verification = observed.get("placement_verification")
-    if verification is not None and verification != "runtime_verified":
+    if verification != "runtime_verified":
         raise ValueError(
             f"{cfg.id} placement evidence is {verification!r}; runtime_verified is required."
         )

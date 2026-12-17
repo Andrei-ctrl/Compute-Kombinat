@@ -1,0 +1,51 @@
+---
+type: object
+cluster: validation
+universe: live
+status: verified
+verified_at: fe3d65f
+entity: ../../tools/
+---
+
+# Inference validation
+
+The validation harness measures inference and qualifies configurations only when runtime placement evidence is present.
+
+## Why this shape
+
+Performance numbers without verified placement can certify the wrong machine, so benchmarks and evidence gates travel together.
+
+## Shape
+
+- `INFERENCE_PLAN.md` defines Stage A+ and B1-B10 gates.
+- `tools/` contains matrix, sustained-soak and evidence runners.
+- `tools/performance_report.py` compares saved evidence offline with freshness and runtime-verification gates.
+- Diagnostic exports are redacted before they become public artifacts.
+
+Citations: `INFERENCE_PLAN.md:1`, `tools/bench_matrix.py:580`, `tools/performance_report.py:47`
+
+## Connected to
+
+- **owns:** benchmark evidence and qualification reports
+- **owned-by:** cluster runtime observations
+- **joins:** dashboard placement and release checks
+- **looks-like-but-is-not:** a raw throughput sample without placement evidence
+
+## If you change this
+
+- **Hits:** benchmark tests, qualification gates and release evidence.
+- **Does not hit:** UI-only layout changes.
+
+## Surfaces
+
+| Surface | Role |
+|---|---|
+| `tools/` | runs measurements |
+| `audit_current/` | stores generated reports |
+| `INFERENCE_PLAN.md` | defines gates |
+
+## See
+
+- Source: `../../tools/`
+- Source: `../../INFERENCE_PLAN.md`
+- Source: `../../tools/performance_report.py`

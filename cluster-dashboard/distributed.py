@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator
 
 from envfile import env
 from layer_split import schedule_layers
+import placement_evidence as _placement_evidence
+from placement_evidence import DEVICE_LAYERS_RE, LAYER_RANGE_RE, TENSOR_SPLIT_LOG_RE
 
 if TYPE_CHECKING:
     from core_profile import LaunchProfile as LaunchProfileAnnotation
@@ -935,125 +937,16 @@ def build_server_command(
     return args
 
 
-def parse_actual_allocation(lines: Iterable[str]) -> dict | None:
-    """Best-effort parse of runtime layer / tensor-split allocation from logs."""
-    tensor_split: str | None = None
-    by_device: dict[str, dict[str, Any]] = {}
-    for raw in lines:
-        line = raw.strip()
-        if not line:
-            continue
-        split_match = TENSOR_SPLIT_LOG_RE.search(line)
-        if split_match:
-            parts = [p.strip() for p in split_match.group(1).split(",") if p.strip()]
-            if parts:
-                tensor_split = ",".join(parts)
-        for match in DEVICE_LAYERS_RE.finditer(line):
-            device_id = match.group(1)
-            layers = int(match.group(2))
-            entry = by_device.setdefault(device_id, {"id": device_id, "layers": 0})
-            entry["layers"] = layers
-        range_match = LAYER_RANGE_RE.search(line)
-        if range_match:
-            start = int(range_match.group(1))
-            end = int(range_match.group(2))
-            device_id = range_match.group(3)
-            # Treat logged ranges as inclusive endpoints.
-            layers = max(0, end - start + 1)
-            entry = by_device.setdefault(device_id, {"id": device_id})
-            entry["layers"] = layers
-            entry["layer_range"] = [start, end + 1]
-    if not tensor_split and not by_device:
-        return None
-    devices = list(by_device.values())
-    if tensor_split and not devices:
-        # Relative weights only — synthesize device stubs from split parts.
-        parts = [p.strip() for p in tensor_split.split(",") if p.strip()]
-        devices = [{"id": f"RPC{i}", "split": _coerce_split_part(p)} for i, p in enumerate(parts)]
-    elif tensor_split and devices:
-        parts = [p.strip() for p in tensor_split.split(",") if p.strip()]
-        for i, device in enumerate(devices):
-            if i < len(parts) and "split" not in device:
-                device["split"] = _coerce_split_part(parts[i])
-    return {
-        "tensor_split": tensor_split,
-        "devices": devices,
-        "source": "log",
-    }
 
 
-def _coerce_split_part(value: str) -> float | int:
-    try:
-        number = float(value)
-    except ValueError:
-        return value  # type: ignore[return-value]
-    if number.is_integer():
-        return int(number)
-    return number
-
-
-def placement_match(predicted: dict | None, actual: dict | None) -> bool | None:
-    """Compare predicted vs actual tensor_split / layer counts. None if incomparable."""
-    if not predicted or not actual:
-        return None
-    pred_split = (predicted.get("tensor_split") or "").replace(" ", "")
-    actual_split = (actual.get("tensor_split") or "").replace(" ", "")
-    if pred_split and actual_split:
-        return _splits_equivalent(pred_split, actual_split)
-    pred_devices = predicted.get("predicted_devices") or predicted.get("devices") or []
-    actual_devices = actual.get("devices") or []
-    if not pred_devices or not actual_devices:
-        return None
-    pred_layers = [_device_layer_count(d) for d in pred_devices]
-    actual_layers = [_device_layer_count(d) for d in actual_devices]
-    if None in pred_layers or None in actual_layers:
-        return None
-    if len(pred_layers) != len(actual_layers):
-        return False
-    return pred_layers == actual_layers
-
-
-def _device_layer_count(device: dict) -> int | None:
-    if device.get("layers") is not None:
-        return int(device["layers"])
-    if device.get("split") is not None:
-        try:
-            return int(float(device["split"]))
-        except (TypeError, ValueError):
-            return None
-    return None
-
-
-def _splits_equivalent(left: str, right: str) -> bool:
-    """True when relative tensor-split weights match (scale-invariant)."""
-    try:
-        a = [float(x) for x in left.split(",") if x]
-        b = [float(x) for x in right.split(",") if x]
-    except ValueError:
-        return left == right
-    if len(a) != len(b) or not a:
-        return False
-    sa, sb = sum(a), sum(b)
-    if sa <= 0 or sb <= 0:
-        return a == b
-    return all(abs(x / sa - y / sb) < 1e-3 for x, y in zip(a, b))
-
-
-def placement_verification(actual: dict | None, match: bool | None) -> str:
-    """Return the evidence level behind a placement comparison.
-
-    A launch plan can describe the intended split, but it cannot prove that
-    the runtime accepted that split. Runtime log evidence is required for a
-    fully verified placement.
-    """
-    if not actual:
-        return "unavailable"
-    source = str(actual.get("source") or "").lower()
-    if source == "log":
-        return "runtime_verified" if match is True else "runtime_mismatch"
-    if source == "launch_verified":
-        return "launch_verified"
-    return "unknown"
+# Keep the historical distributed.* API stable while routing calls through the
+# focused evidence module.
+parse_actual_allocation = _placement_evidence.parse_actual_allocation
+placement_match = _placement_evidence.placement_match
+placement_verification = _placement_evidence.placement_verification
+_coerce_split_part = _placement_evidence._coerce_split_part
+_device_layer_count = _placement_evidence._device_layer_count
+_splits_equivalent = _placement_evidence._splits_equivalent
 
 
 def refresh_actual_allocation() -> dict | None:

@@ -170,6 +170,8 @@ _cache = {
     "server": None,
     "state": None,
     "state_at": 0.0,
+    "state_refresh_started_at": 0.0,
+    "state_refresh_error": None,
     "endpoints": "",
     "extra": [],
     "scanned_ips": [],
@@ -1599,6 +1601,41 @@ def extract_attachment(name: str, data: bytes) -> str:
     return text
 
 
+def _state_snapshot(state: dict, captured_at: float | None = None) -> dict:
+    """Return a state copy annotated with cache freshness metadata.
+
+    The dashboard may serve the last complete snapshot while a background
+    refresh is running.  Keep that compatibility behaviour, while making the
+    age and refresh outcome explicit to API consumers and benchmark gates.
+    """
+    now = time.time()
+    captured = float(captured_at or _cache.get("state_at") or now)
+    age_ms = max(0.0, (now - captured) * 1000.0)
+    refreshing = bool(_state_refreshing)
+    error = _cache.get("state_refresh_error")
+    stale = age_ms > STATE_CACHE_TTL * 1000.0 or bool(error)
+    result = dict(state)
+    result.update(
+        {
+            "snapshot_timestamp": datetime.fromtimestamp(
+                captured, tz=timezone.utc
+            ).isoformat().replace("+00:00", "Z"),
+            "snapshot_age_ms": round(age_ms, 1),
+            "refresh_in_progress": refreshing,
+            "last_refresh_error": str(error) if error else None,
+            "telemetry_stale": stale,
+        }
+    )
+    result["telemetry"] = {
+        "snapshot_timestamp": result["snapshot_timestamp"],
+        "snapshot_age_ms": result["snapshot_age_ms"],
+        "refresh_in_progress": refreshing,
+        "last_refresh_error": result["last_refresh_error"],
+        "stale": stale,
+    }
+    return result
+
+
 def current_state() -> dict:
     """Return a cached snapshot and refresh it asynchronously when stale.
 
@@ -1610,19 +1647,20 @@ def current_state() -> dict:
     cached = _cache.get("state")
     age = time.time() - float(_cache.get("state_at") or 0.0)
     if cached and age < STATE_CACHE_TTL:
-        return cached
+        return _state_snapshot(cached)
     if cached:
         _schedule_state_refresh()
-        return cached
+        return _state_snapshot(cached)
     with _state_lock:
         cached = _cache.get("state")
         if cached:
             _schedule_state_refresh()
-            return cached
+            return _state_snapshot(cached)
         state = build_state()
         _cache["state"] = state
         _cache["state_at"] = time.time()
-        return state
+        _cache["state_refresh_error"] = None
+        return _state_snapshot(state)
 
 
 def _schedule_state_refresh() -> None:
@@ -1631,6 +1669,7 @@ def _schedule_state_refresh() -> None:
         if _state_refreshing:
             return
         _state_refreshing = True
+        _cache["state_refresh_started_at"] = time.time()
     thread = threading.Thread(target=_refresh_state_background, name="state-refresh", daemon=True)
     thread.start()
 
@@ -1642,6 +1681,9 @@ def _refresh_state_background() -> None:
             state = build_state()
             _cache["state"] = state
             _cache["state_at"] = time.time()
+            _cache["state_refresh_error"] = None
+    except Exception as exc:  # noqa: BLE001 - preserve the last complete snapshot
+        _cache["state_refresh_error"] = f"{type(exc).__name__}: {exc}"
     finally:
         with _state_refresh_lock:
             _state_refreshing = False

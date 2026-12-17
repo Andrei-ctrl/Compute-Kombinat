@@ -55,6 +55,7 @@ class MockPreparationAdapter:
             "configuration": {**cfg.runtime_config(), "operator": cell},
             "ready": True,
             "placement_match": True,
+            "placement_verification": "runtime_verified",
             "actual_layer_alloc": {"mock-device": 1},
         }
         if cfg.use_rpc:
@@ -452,16 +453,14 @@ class BenchMatrixTests(unittest.TestCase):
             "configuration": {**cfg.runtime_config(), "operator": operator},
             "ready": True,
             "placement_match": True,
+            "placement_verification": "runtime_verified",
             "actual_layer_alloc": {"RPC0": 16},
         }
         with self.assertRaisesRegex(ValueError, "network_endpoints"):
             bench_matrix.verify_observed_placement(cfg, observed, operator)
 
         observed["network_endpoints"] = ["10.0.0.1:50052", "10.0.0.2:50053"]
-        self.assertIs(
-            bench_matrix.verify_observed_placement(cfg, observed, operator),
-            observed,
-        )
+        self.assertIs(bench_matrix.verify_observed_placement(cfg, observed, operator), observed)
 
     def test_streaming_ttft_is_captured_before_response_end(self):
         clock = {"now": 10.0}

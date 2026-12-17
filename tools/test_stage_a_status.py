@@ -38,6 +38,7 @@ def dashboard_snapshot() -> dict:
                 "devices": [{"id": f"RPC{i}", "layers": n} for i, n in enumerate((4, 10, 4, 31))]
             },
             "placement_match": True,
+            "placement_verification": "runtime_verified",
         },
         "workers_status": [
             {"endpoint": endpoint, "state": "READY"} for endpoint in RPC
