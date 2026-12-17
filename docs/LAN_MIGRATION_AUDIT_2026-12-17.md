@@ -36,6 +36,23 @@ ICMP averages from the workstation (four samples) were:
 
 A single `llama-cli --list-devices` invocation is dominated by process startup, so it is not a useful transport benchmark by itself; repeated persistent TCP and RPC workload measurements are required.
 
+## Wave 1 automated baseline
+
+The read-only runner `tools/lan_network_audit.py` recorded ten TCP connect
+probes and four ICMP samples per endpoint in
+`audit_current/lan_network_audit_wave1.json`.
+
+The Linux RPC endpoint was the critical failure in this wave. ICMP reached
+`192.168.1.14` and `100.119.147.60`, while all TCP probes to port 50053
+failed. This confirms that the problem is transport or service acceptance at
+the RPC port and does not indicate a missing IP route.
+
+The mobile results were variable. S10 accepted all ten LAN probes and none of
+the Tailscale probes during this run. S23 and iPhone accepted all probes on
+both transports, with LAN median TCP connect times of about 15 ms. These
+results are suitable for discovery diagnostics, but they are not inference
+qualification because no model load or layer placement was performed.
+
 ## Decision
 
 LAN migration is feasible, but not yet safe to make default. The server and S10 are the first candidates. S23 and iPhone must be benchmarked separately because their Wi-Fi latency/jitter can make a distributed layer split slower than the existing core profile. Tailscale remains enabled as rollback and management access.
