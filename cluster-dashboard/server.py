@@ -105,6 +105,7 @@ from memory_accounting import (  # noqa: E402
     estimate_mobile_available_mib,
 )
 from transport import normalize_transport  # noqa: E402
+from worker_registry import WorkerRegistry  # noqa: E402
 OLLAMA = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
 TAILSCALE = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe"
 SSH_HOST = env("SSH_HOST")
@@ -125,6 +126,8 @@ PHONE_PROBE_HOST = env("PHONE_PROBE_HOST")
 PHONE_PROBE_PORT = int(env("PHONE_PROBE_PORT", "50052") or "50052")
 PC_PROBE_PORT = int(env("PC_PROBE_PORT", "50052") or "50052")
 TRANSPORT_MODE = env("TRANSPORT_MODE", "tailscale") or "tailscale"
+WORKER_REGISTRY_PATH = env("WORKER_REGISTRY_PATH")
+WORKER_REGISTRY = WorkerRegistry(WORKER_REGISTRY_PATH or None)
 # stories15M-q4_0.gguf. Small enough that every live device can hold it,
 # so the shares stay on the power weights until a larger model is selected.
 SPLIT_MODEL_MIB = 18.2
@@ -1949,6 +1952,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
+        if path == "/api/v1/workers":
+            self._send(200, {"schema_version": 1, "workers": WORKER_REGISTRY.snapshot()}, "application/json")
+            return
+        if path.startswith("/api/v1/workers/"):
+            device_id = urllib.parse.unquote(path.rsplit("/", 1)[-1])
+            row = next((item for item in WORKER_REGISTRY.snapshot() if item.get("device_id") == device_id), None)
+            if row is None:
+                self._send(404, {"error": "worker not found"}, "application/json")
+            else:
+                self._send(200, row, "application/json")
+            return
         if path in ("/", "/index.html"):
             html = (ROOT / "index.html").read_text(encoding="utf-8")
             html = re.sub(r'<img class="emblem"[^>]*>', '<img class="emblem" src="/robot-emblem.png" alt="Compute Kombinat robot emblem">', html, count=1)
@@ -2042,9 +2056,13 @@ class Handler(BaseHTTPRequestHandler):
         except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
             self._send(400, {"error": "JSON object required."}, "application/json")
             return
+        if self.path.startswith("/api/v1/workers/"):
+            self._worker_route(data)
+            return
         if self.path == "/api/layers/rebalance":
             self._with_slot(self._rebalance)
             return
+
         if self.path == "/api/layers/optimize":
             self._with_slot(lambda: self._optimize_layers(data))
             return
@@ -2087,6 +2105,37 @@ class Handler(BaseHTTPRequestHandler):
 
         threading.Thread(target=_run, daemon=True).start()
         self._send(202, {"ok": True, "message": "Started."}, "application/json")
+
+    def _worker_route(self, data: dict) -> None:
+        """Handle worker lifecycle and telemetry without changing inference membership."""
+        path = self.path.split("?", 1)[0]
+        parts = path.split("/")
+        device_id = urllib.parse.unquote(parts[4]) if len(parts) > 4 else ""
+        try:
+            if path == "/api/v1/workers/register":
+                row = WORKER_REGISTRY.register(data)
+                self._send(201, row, "application/json")
+                return
+            token = str(data.get("registration_token") or "")
+            if not device_id:
+                self._send(400, {"error": "worker id is required"}, "application/json")
+                return
+            if path.endswith("/heartbeat"):
+                row = WORKER_REGISTRY.heartbeat(device_id, token=token, observed_at=data.get("observed_at"), state=str(data.get("state") or "ready"))
+            elif path.endswith("/metrics"):
+                row = WORKER_REGISTRY.metrics(device_id, data.get("metrics") or {}, token=token, observed_at=data.get("observed_at"))
+            elif path.endswith("/unregister"):
+                row = WORKER_REGISTRY.unregister(device_id, token=token)
+            else:
+                self._send(404, {"error": "worker route not found"}, "application/json")
+                return
+            self._send(200, row, "application/json")
+        except PermissionError as exc:
+            self._send(401, {"error": str(exc)}, "application/json")
+        except KeyError:
+            self._send(404, {"error": "worker not found"}, "application/json")
+        except (TypeError, ValueError) as exc:
+            self._send(400, {"error": str(exc)}, "application/json")
 
     def _llama_route(self, data: dict) -> None:
         if not try_acquire_work():

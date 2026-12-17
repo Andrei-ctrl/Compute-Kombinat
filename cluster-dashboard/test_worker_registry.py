@@ -1,0 +1,64 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from worker_registry import WorkerRegistry
+
+
+class WorkerRegistryTests(unittest.TestCase):
+    def _payload(self):
+        return {
+            "device_id": "galaxy-s23",
+            "platform": "android",
+            "endpoints": {"lan": "192.168.1.16:50052", "tailscale": "100.87.95.74:50052"},
+            "capabilities": {"rpc": True, "backends": ["Vulkan"]},
+        }
+
+    def test_register_is_idempotent_across_endpoints(self):
+        registry = WorkerRegistry()
+        first = registry.register(self._payload())
+        second = registry.register({**self._payload(), "registration_token": first["registration_token"], "endpoints": {"lan": "192.168.1.16:50052"}})
+        self.assertEqual(first["device_id"], second["device_id"])
+        self.assertEqual(len(registry.snapshot()), 1)
+        self.assertEqual(second["endpoints"]["tailscale"], "100.87.95.74:50052")
+        self.assertNotIn("token_hash", registry.snapshot()[0])
+
+    def test_heartbeat_and_metrics_do_not_qualify_inference(self):
+        registry = WorkerRegistry()
+        registered = registry.register(self._payload())
+        token = registered["registration_token"]
+        row = registry.heartbeat("galaxy-s23", token=token, observed_at=100.0)
+        row = registry.metrics("galaxy-s23", {"memory_available_mib": 4096}, token=token, observed_at=101.0)
+        self.assertEqual(row["agent_state"], "ready")
+        self.assertNotIn("membership", row)
+        self.assertEqual(row["metrics"]["memory_available_mib"], 4096)
+
+    def test_stale_expiry_is_explicit(self):
+        registry = WorkerRegistry(heartbeat_ttl_s=10)
+        token = registry.register(self._payload())["registration_token"]
+        registry.heartbeat("galaxy-s23", token=token, observed_at=100.0)
+        self.assertEqual(registry.expire_stale(now=105.0), [])
+        expired = registry.expire_stale(now=111.0)
+        self.assertEqual(expired[0]["agent_state"], "stale")
+
+    def test_persistence_is_atomic_and_reloadable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "workers.json"
+            registry = WorkerRegistry(path)
+            registered = registry.register(self._payload())
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["schema_version"], 1)
+            reloaded = WorkerRegistry(path)
+            self.assertEqual(reloaded.snapshot()[0]["device_id"], "galaxy-s23")
+            self.assertTrue(reloaded.authenticate("galaxy-s23", registered["registration_token"]))
+
+    def test_invalid_token_is_rejected(self):
+        registry = WorkerRegistry()
+        registry.register(self._payload())
+        with self.assertRaises(PermissionError):
+            registry.heartbeat("galaxy-s23", token="wrong")
+
+
+if __name__ == "__main__":
+    unittest.main()
