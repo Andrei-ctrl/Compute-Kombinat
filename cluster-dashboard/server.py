@@ -112,6 +112,8 @@ OLLAMA = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "oll
 TAILSCALE = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe"
 SSH_HOST = env("SSH_HOST")
 RPC_ENDPOINTS = env("RPC_ENDPOINTS")
+LAN_RPC_ENDPOINTS = env("LAN_RPC_ENDPOINTS")
+TAILSCALE_RPC_ENDPOINTS = env("TAILSCALE_RPC_ENDPOINTS")
 LLAMA_CLI = env("LLAMA_CLI")
 LOCAL_LLAMA_CLI = env("LOCAL_LLAMA_CLI")
 MODEL_PATH = env("MODEL_PATH")
@@ -414,7 +416,15 @@ def server_stats() -> dict:
 
 
 def configured_rpc_endpoints() -> list[str]:
-    return [part.strip() for part in RPC_ENDPOINTS.split(",") if part.strip()]
+    mode = TRANSPORT_MODE
+    selected = RPC_ENDPOINTS
+    if mode == "lan" and LAN_RPC_ENDPOINTS:
+        selected = LAN_RPC_ENDPOINTS
+    elif mode == "tailscale" and TAILSCALE_RPC_ENDPOINTS:
+        selected = TAILSCALE_RPC_ENDPOINTS
+    elif mode == "auto" and LAN_RPC_ENDPOINTS:
+        selected = LAN_RPC_ENDPOINTS
+    return [part.strip() for part in selected.split(",") if part.strip()]
 
 
 def endpoint_host_port(endpoint: str) -> tuple[str, int] | None:

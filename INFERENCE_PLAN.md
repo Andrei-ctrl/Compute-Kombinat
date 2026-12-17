@@ -157,3 +157,7 @@ listen backlog of one. A controlled maintenance window is required before
 testing LAN-only RPC or restarting that worker. The dashboard refuses a
 non-loopback bind without an explicit bearer token. No LAN endpoint has been
 promoted to serving placement, and no mobile live-join has been performed.
+The server accepts explicit `LAN_RPC_ENDPOINTS` and
+`TAILSCALE_RPC_ENDPOINTS` lists. `TRANSPORT_MODE=tailscale` remains the
+compatibility default, while `lan` and `auto` are opt-in until the migration
+benchmark and RPC maintenance gate pass.
