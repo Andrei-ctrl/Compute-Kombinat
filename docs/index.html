@@ -1016,15 +1016,17 @@ function unlockMarchAudible(){
     kickMarchPlay().catch(()=>{});
     return;
   }
-  // CRITICAL: unmute + play in the same synchronous gesture turn.
+  localStorage.removeItem(MARCH_MUTE_KEY);
   marchAudio.muted=false;
+  marchAudio.volume=1;
   setMarchUi(false,false);
-  kickMarchPlay().then(()=>{
+  const playPromise=kickMarchPlay();
+  playPromise.then(()=>{
     marchAudible=!marchAudio.paused&&!marchAudio.muted;
     if(marchAudible) detachMarchGestures();
   }).catch(()=>{
     // Still blocked — keep asking for a gesture.
-    startMarchMuted();
+    setMarchUi(false,true);
   });
 }
 function detachMarchGestures(){
