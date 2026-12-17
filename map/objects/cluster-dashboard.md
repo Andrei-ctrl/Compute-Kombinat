@@ -32,6 +32,9 @@ The dashboard is the coordination boundary: it turns worker observations into sa
 - `worker_states.py` keeps advisory platform, capability, resource and qualification
   metadata separate from inference membership.
 - Recovery and diagnostics are separate modules consumed by the server.
+- `deploy/systemd/` contains source templates for a Linux dashboard service,
+  local RPC service and ordered platform target. Templates are opt-in and do
+  not change the current Windows deployment.
 
 Citations: `README.md:65`, `cluster-dashboard/server.py:1600`, `cluster-dashboard/distributed.py:2139`
 
@@ -60,6 +63,7 @@ Citations: `README.md:65`, `cluster-dashboard/server.py:1600`, `cluster-dashboar
 | `cluster-dashboard/device_profiles.py` | persists measured backend and network costs |
 | `cluster-dashboard/worker_states.py` | tracks qualification and device metadata |
 | `cluster-dashboard/recovery.py` | records recovery actions |
+| `deploy/systemd/` | Linux service and startup templates |
 
 ## See
 
