@@ -61,6 +61,13 @@ both transports, with LAN median TCP connect times of about 15 ms. These
 results are suitable for discovery diagnostics, but they are not inference
 qualification because no model load or layer placement was performed.
 
+A later wave after the Linux RPC restart restored ten-of-ten TCP success for
+the server LAN and Tailscale endpoints. Mobile availability changed during
+the same window: S10 accepted five of ten LAN probes, S23 accepted ten of ten
+LAN probes, and iPhone accepted none. This variability is evidence for keeping
+mobile workers outside the serving profile until their foreground, network and
+recovery behavior is measured over a sustained window.
+
 ## Decision
 
 LAN migration is feasible, but not yet safe to make default. The server and S10 are the first candidates. S23 and iPhone must be benchmarked separately because their Wi-Fi latency/jitter can make a distributed layer split slower than the existing core profile. Tailscale remains enabled as rollback and management access.
