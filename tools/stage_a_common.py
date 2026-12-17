@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import statistics
 import time
@@ -21,7 +22,10 @@ EXPECTED_BATCH = 128
 EXPECTED_UBATCH = 64
 EXPECTED_NP = 1
 EXPECTED_DEVICE = "RPC0,RPC1,RPC2,RPC3"
-EXPECTED_RPC = "127.0.0.1:50052,100.120.220.60:50053"
+EXPECTED_RPC = os.environ.get(
+    "STAGE_A_EXPECTED_RPC",
+    "127.0.0.1:50052,100.120.220.60:50053",
+).strip()
 EXPECTED_MODEL_NAME = "Qwen2.5-14B-Instruct-Q4_K_M.gguf"
 MODEL_SPEC = "qwen2.5-14b-instruct-q4_k_m"
 
