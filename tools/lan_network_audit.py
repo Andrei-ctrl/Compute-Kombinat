@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import platform
 import re
 import socket
@@ -64,7 +65,7 @@ def tcp_sample(endpoint: str, *, samples: int, timeout_s: float) -> dict[str, An
         "failures": failures,
         "success_rate": round(len(timings) / samples, 4) if samples else 0.0,
         "median_ms": round(statistics.median(timings), 3) if timings else None,
-        "p95_ms": round(ordered[max(0, int(len(ordered) * 0.95) - 1)], 3) if ordered else None,
+        "p95_ms": round(ordered[max(0, math.ceil(len(ordered) * 0.95) - 1)], 3) if ordered else None,
         "min_ms": round(min(timings), 3) if timings else None,
         "max_ms": round(max(timings), 3) if timings else None,
     }
@@ -87,7 +88,7 @@ def icmp_sample(endpoint: str, *, count: int, timeout_ms: int) -> dict[str, Any]
         "ok": completed.returncode == 0 and bool(values),
         "samples": values,
         "median_ms": round(statistics.median(values), 3) if values else None,
-        "p95_ms": round(sorted(values)[max(0, int(len(values) * 0.95) - 1)], 3) if values else None,
+        "p95_ms": round(sorted(values)[max(0, math.ceil(len(values) * 0.95) - 1)], 3) if values else None,
         "packet_loss_unknown": not bool(values),
     }
 
