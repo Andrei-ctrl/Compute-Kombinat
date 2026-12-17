@@ -62,6 +62,9 @@ The native phone-cluster flow uses Flutter's `ClusterService` and native llama.c
 | [distributed.py](cluster-dashboard/distributed.py), [placement_evidence.py](cluster-dashboard/placement_evidence.py), [core_profile.py](cluster-dashboard/core_profile.py) | Coordinator launch, runtime placement evidence, configuration identity, and endpoint membership |
 | [layer_split.py](cluster-dashboard/layer_split.py), [capacity.py](cluster-dashboard/capacity.py), [model_profile.py](cluster-dashboard/model_profile.py) | Scheduling, memory budgets, and GGUF profiling |
 | [watchdog.py](cluster-dashboard/watchdog.py), [worker_states.py](cluster-dashboard/worker_states.py), [recovery.py](cluster-dashboard/recovery.py) | Worker state and recovery lifecycle |
+| [transport.py](cluster-dashboard/transport.py), [worker_registry.py](cluster-dashboard/worker_registry.py) | Stable LAN/Tailscale identity and authenticated worker lifecycle |
+| [mobile_worker.py](cluster-dashboard/mobile_worker.py), [windows_worker_agent.py](tools/windows_worker_agent.py) | Mobile lifecycle policy and opt-in Windows telemetry agent |
+| [deploy/systemd](deploy/systemd) | Linux service templates and LAN migration runbook |
 | [tools](tools) | Cluster operations, validation, benchmarks, qualification, and offline performance comparison |
 | [map](map) | ICM System Map, change-impact routing, and architecture validation |
 | [INFERENCE_PLAN.md](INFERENCE_PLAN.md) | Validation gates and performance roadmap, including historical progress notes |
@@ -69,6 +72,15 @@ The native phone-cluster flow uses Flutter's `ClusterService` and native llama.c
 ## Run the dashboard and cluster
 
 The reference setup is a Windows coordinator with a local CPU/CUDA worker and a Linux CPU/Vulkan worker. Android and iOS workers are supported members of the same architecture. Device backends depend on the llama.cpp build and the hardware, so each mobile device must pass qualification before it is promoted into a serving profile.
+
+The server-centric migration is being delivered incrementally. Linux systemd
+templates, a transport-independent endpoint registry, authenticated worker
+registration, a Windows worker agent and mobile lifecycle policy are available
+under `deploy/systemd/`, `cluster-dashboard/` and `tools/`. The current active
+deployment remains Windows-led with Tailscale selected by default. LAN-only
+serving stays behind the migration and runtime-placement gates. See the
+[LAN migration audit](docs/LAN_MIGRATION_AUDIT_2026-12-17.md) and the
+[migration runbook](deploy/systemd/LAN_MIGRATION_RUNBOOK.md).
 
 You will need Python (CI uses 3.12), compatible RPC-enabled llama.cpp binaries, a local GGUF model, and connectivity between the coordinator and workers. For the supplied remote-management flow, configure SSH key access and Tailscale. Keep RPC endpoints on a trusted private network.
 
@@ -88,6 +100,9 @@ Edit the values for your installation. In particular:
 | `MODELS_DIR` | Directory containing local GGUF files |
 | `PC_ENDPOINT`, `SERVER_ENDPOINT` | The two core RPC endpoints, including ports |
 | `RPC_ENDPOINTS` | Endpoints used for discovery; keep it consistent with your intended topology |
+| `TRANSPORT_MODE` | `tailscale` by default, or explicit `lan` / `auto` during migration |
+| `LAN_RPC_ENDPOINTS`, `TAILSCALE_RPC_ENDPOINTS` | Optional transport-specific ordered endpoint lists |
+| `COMPUTE_KOMBINAT_BIND_HOST`, `COMPUTE_KOMBINAT_AUTH_TOKEN` | Dashboard bind and bearer token when exposing it beyond localhost |
 | `SSH_HOST`, `LLAMA_CLI` | SSH user/host and remote CLI path |
 | `PC_NAME`, `SERVER_NAME`, `SERVER_HOSTS`, probe settings | Machine labels, host classification, and reachability checks |
 | `SCHEDULE_MODE` | Placement strategy; the default is `fastest` |
@@ -152,7 +167,7 @@ The snapshot exporter validates observation age and pool identity. The preflight
 
 ### Current evidence and limits
 
-Repository validation on **2026-12-17** passes 207 dashboard tests, 150 tools tests, and 47 Flutter tests. The current implementation also validates the ICM System Map and rejects benchmark records without fresh `runtime_verified` placement evidence.
+Repository validation on **2026-12-17** passes 412 dashboard/tools/systemd tests and 26 subtests. The current implementation also validates the ICM System Map and rejects benchmark records without fresh `runtime_verified` placement evidence.
 
 As of **2026-12-16**, recorded Qwen2.5-14B-Instruct Q4_K_M runs demonstrate working RPC inference and an [integration smoke](audit_current/stage_a_plus_smoke_20261216-193621_21df4186.md). Earlier Stage A measurements reported approximately **1.5–1.7 decode tokens/s** on the tested mixed CPU/GPU setup. Those results are specific to that hardware and workload; they are not a measured speedup over a matched single-host baseline.
 
