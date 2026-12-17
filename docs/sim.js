@@ -551,14 +551,6 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     const compact = window.matchMedia('(max-width: 550px)').matches;
-    document.querySelectorAll('.emblem').forEach((emblem) => {
-      emblem.src = 'robot-emblem.png';
-      emblem.alt = 'Compute Kombinat robot emblem';
-      emblem.style.width = compact ? '59px' : '93px';
-      emblem.style.height = compact ? '66px' : '96px';
-      emblem.style.objectFit = 'contain';
-      emblem.style.imageRendering = 'pixelated';
-    });
     const bar = document.createElement('div');
     bar.id = 'simBanner';
     bar.setAttribute('role', 'status');
