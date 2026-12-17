@@ -42,6 +42,16 @@ Require all requests valid, no peer loss, restart or RPC error, verified placeme
 
 Use `tools/performance_report.py` to compare saved benchmark JSON without probing workers or changing hardware. The report rejects records older than the selected freshness window, future-dated records, measurement errors, incomplete model/context identity and any placement evidence below `runtime_verified`. Rankings use median end-to-end latency and report decode throughput separately. Pass `--now` explicitly when generating a report so the result is reproducible in CI and audits.
 
+### Prompt-length and TTFT profiling
+
+Use `tools/ttft_profile.py` for a focused prompt-length sweep before comparing
+decode optimizations. The command is offline by default. Add `--live` only for
+an explicitly scheduled measurement window. It records the server's actual
+prompt token count, median first-visible-token latency, server-reported prompt
+time, and failed or empty responses for each length. The default sweep covers
+16, 64, 128, 256, 512 and 1024 target tokens with three repetitions. TTFT and
+prefill results stay separate from decode throughput rankings.
+
 ## 4. Qualify recovery before expanding membership
 
 Test the recovery state machine with mocks first. In an isolated test session add S23 alone to the core, verify it holds layers, run a short and long correctness check, then a 30-minute sustained soak. Simulate worker loss during load and generation separately. Record detection and restoration times.
@@ -95,3 +105,14 @@ Related existing modules used (not owned exclusively by this wave): `model_profi
 - The RPC probe now requests `--verbose`. Recent llama.cpp builds otherwise omit RPC devices from the listing and can produce an incomplete placement snapshot.
 - The launch command now renumbers selected subsets to `RPC0..RPCN` and deduplicates endpoint lists. This fixes the mismatch where a scheduler-selected `RPC2,RPC3` subset was launched against a shortened RPC list.
 - Local dashboard and tools suites pass after these changes. No valid A+ result exists yet. 14B loading still needs a dashboard-owned coordinator and a confirmed post-load placement. The current external coordinator is orphaned and the live load attempt did not produce owned placement, so B, C+, D and E remain gated.
+
+## Stage P v3 implementation status
+
+The first implementation wave is complete and has passed its offline gates.
+
+- **P0 measurement integrity:** placement evidence now distinguishes `health_verified` from `runtime_verified`; a silent llama.cpp build cannot promote a launch plan to observed device placement. Stage A timing records first SSE event and client-visible overhead separately from server prompt timing.
+- **P2 scheduler foundation:** layer and RPC costs can be keyed by stable `endpoint|device-id` identity, so CPU and GPU backends sharing one RPC endpoint no longer inherit the same measured cost.
+- **TTFT profiling:** `tools/ttft_profile.py` provides an offline-by-default prompt-length sweep and an explicit `--live` mode for scheduled measurements. It records actual prompt token counts and server timing when available.
+- **Validation:** dashboard and tools suites pass, the ICM link check passes, Python compilation passes, and the TTFT dry-run was verified.
+
+The next live gate is full-device discovery and calibration. It must run under normal workstation load, qualify Android and iOS workers individually, and collect RPC and prefill timing before adaptive scheduling or speculative decoding is promoted. The latest A+ run remains a stability result. Its placement is not a valid runtime allocation result when the active llama.cpp build emits no device-level allocation evidence.

@@ -8,6 +8,14 @@ class PlacementEvidenceTests(unittest.TestCase):
         actual = placement_evidence.parse_actual_allocation(["tensor_split = 8,8"])
         self.assertEqual(placement_evidence.placement_verification(actual, True), "runtime_split_only")
 
+    def test_health_only_evidence_is_not_runtime_verified(self):
+        actual = {
+            "source": "health_verified",
+            "tensor_split": "8,8",
+            "devices": [{"id": "RPC0", "layers": 8}, {"id": "RPC1", "layers": 8}],
+        }
+        self.assertEqual(placement_evidence.placement_verification(actual, True), "health_verified")
+
     def test_observed_devices_are_runtime_verified(self):
         actual = placement_evidence.parse_actual_allocation(
             ["tensor_split = 8,8", "assigning layers 0-7 to RPC0", "assigning layers 8-15 to RPC1"]

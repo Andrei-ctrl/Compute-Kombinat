@@ -54,10 +54,14 @@ except ImportError:  # optional; may appear later
 
 try:
     from device_profiles import get_layer_ms_map as _get_layer_ms_map
+    from device_profiles import get_layer_ms_by_device as _get_layer_ms_by_device
     from device_profiles import get_rtt_map as _get_rtt_map
+    from device_profiles import get_rtt_by_device as _get_rtt_by_device
 except ImportError:
     _get_layer_ms_map = None
+    _get_layer_ms_by_device = None
     _get_rtt_map = None
+    _get_rtt_by_device = None
 
 try:
     from benchmark_db import record_run as _record_run
@@ -510,6 +514,26 @@ def optional_rtt_map(_endpoints: Iterable[str] | None = None) -> dict[str, float
     return mapping if isinstance(mapping, dict) else None
 
 
+def optional_layer_ms_device_map() -> dict[str, float] | None:
+    if _get_layer_ms_by_device is None:
+        return None
+    try:
+        mapping = _get_layer_ms_by_device()
+    except Exception:  # noqa: BLE001
+        return None
+    return mapping if isinstance(mapping, dict) else None
+
+
+def optional_rtt_device_map() -> dict[str, float] | None:
+    if _get_rtt_by_device is None:
+        return None
+    try:
+        mapping = _get_rtt_by_device()
+    except Exception:  # noqa: BLE001
+        return None
+    return mapping if isinstance(mapping, dict) else None
+
+
 def estimate_placement(
     rpc_devices: list[dict],
     model_mib: float,
@@ -562,6 +586,8 @@ def estimate_placement(
     endpoints = [str(d["endpoint"]) for d in online_devs if d.get("endpoint")]
     layer_ms = optional_layer_ms_map(endpoints)
     rtt = optional_rtt_map(endpoints)
+    layer_ms_by_device = optional_layer_ms_device_map()
+    rtt_by_device = optional_rtt_device_map()
 
     # When ≥2 online workers, distributed placement is mandatory (min_devices≥2).
     effective_min = min_devices
@@ -580,6 +606,8 @@ def estimate_placement(
         online_endpoints=None,  # already filtered to online
         layer_ms_by_endpoint=layer_ms,
         rtt_by_endpoint=rtt,
+        layer_ms_by_device=layer_ms_by_device,
+        rtt_by_device=rtt_by_device,
         min_devices=effective_min,
     )
     payload = plan.as_dict()
@@ -2041,9 +2069,9 @@ def load_model(
                 if _actual_allocation is None:
                     # Newer llama.cpp builds may omit per-layer allocation
                     # lines while still proving a successful model load. A
-                    # successful health poll plus an exact placement match is
-                    # runtime evidence even when the build is silent; keep a
-                    # distinct source so telemetry can explain the evidence.
+                    # health poll is readiness evidence only. Keep it
+                    # distinct so qualification cannot mistake a launch plan
+                    # for observed device-level placement.
                     selected = list(placement.get("predicted_devices") or [])
                     _actual_allocation = {
                         "tensor_split": tensor_split or "",
@@ -2056,7 +2084,7 @@ def load_model(
                             for row in selected
                         ],
                         "source": "health_verified",
-                        "verification": "runtime_verified",
+                        "verification": "health_verified",
                         "evidence": "health_poll_after_accepted_launch",
                     }
                 if _loaded is not None:

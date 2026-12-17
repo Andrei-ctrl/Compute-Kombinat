@@ -165,6 +165,49 @@ class LayerSplitTests(unittest.TestCase):
         by_ep = {d["endpoint"]: d for d in plan.devices}
         self.assertGreater(by_ep["10.0.0.2:1"]["layers"], by_ep["10.0.0.1:1"]["layers"])
 
+    def test_device_specific_cost_overrides_shared_endpoint_cost(self):
+        devices = [
+            _device("10.0.0.1:1", 16000, 10000, "CUDA0", kind="gpu"),
+            _device("10.0.0.1:1", 16000, 10000, "CPU", kind="cpu"),
+            _device("10.0.0.2:1", 16000, 10000, "CPU", kind="cpu"),
+        ]
+        plan = schedule_layers(
+            devices,
+            model_mib=1800,
+            n_layers=18,
+            mode="fastest",
+            kv_mib=32,
+            min_devices=2,
+            layer_ms_by_endpoint={"10.0.0.1:1": 9.0},
+            layer_ms_by_device={
+                "10.0.0.1:1|CUDA0": 1.0,
+                "10.0.0.1:1|CPU": 8.0,
+                "10.0.0.2:1|CPU": 5.0,
+            },
+        )
+        self.assertTrue(plan.ok, plan.error)
+        by_key = {d["device_key"]: d for d in plan.devices}
+        self.assertEqual(by_key["10.0.0.1:1|CUDA0"]["layer_ms"], 1.0)
+        self.assertEqual(by_key["10.0.0.1:1|CPU"]["layer_ms"], 8.0)
+
+    def test_device_key_keeps_same_endpoint_backends_distinct(self):
+        plan = schedule_layers(
+            [
+                _device("10.0.0.1:1", 16000, 10000, "CUDA0", kind="gpu"),
+                _device("10.0.0.1:1", 16000, 10000, "CPU", kind="cpu"),
+            ],
+            model_mib=1200,
+            n_layers=12,
+            mode="all_workers",
+            kv_mib=32,
+            min_devices=1,
+        )
+        self.assertTrue(plan.ok, plan.error)
+        self.assertEqual(
+            {row["device_key"] for row in plan.devices},
+            {"10.0.0.1:1|CUDA0", "10.0.0.1:1|CPU"},
+        )
+
     def test_all_workers_infeasible_reports_error(self):
         plan = schedule_layers(
             [

@@ -22,6 +22,7 @@ PROFILES_PATH = DATA_DIR / "device_profiles.json"
 
 # Fields callers may set. Unspecified keys are left as None (never invented).
 BACKEND_FIELDS = (
+    "backend_id",
     "cpu_id",
     "gpu_id",
     "ram_mib",
@@ -166,6 +167,23 @@ def get_layer_ms_map(path: Path | None = None) -> dict[str, float]:
     return out
 
 
+def get_layer_ms_by_device(path: Path | None = None) -> dict[str, float]:
+    """Return measured layer cost keyed by ``endpoint|backend_id``.
+
+    Legacy endpoint-only records remain available through ``get_layer_ms_map``.
+    """
+    store = load_profiles(path)
+    out: dict[str, float] = {}
+    for endpoint, row in store.get("backends", {}).items():
+        if not isinstance(row, dict):
+            continue
+        backend_id = str(row.get("backend_id") or row.get("device_id") or "").strip()
+        value = row.get("layer_ms")
+        if backend_id and isinstance(value, (int, float)) and not isinstance(value, bool):
+            out[f"{endpoint}|{backend_id}"] = float(value)
+    return out
+
+
 def get_rtt_map(path: Path | None = None) -> dict[str, float]:
     """endpoint → measured rtt_ms for backends that have a real number."""
     store = load_profiles(path)
@@ -176,6 +194,20 @@ def get_rtt_map(path: Path | None = None) -> dict[str, float]:
         rtt = row.get("rtt_ms")
         if isinstance(rtt, (int, float)) and not isinstance(rtt, bool):
             out[endpoint] = float(rtt)
+    return out
+
+
+def get_rtt_by_device(path: Path | None = None) -> dict[str, float]:
+    """Return measured RTT keyed by ``endpoint|backend_id``."""
+    store = load_profiles(path)
+    out: dict[str, float] = {}
+    for endpoint, row in store.get("backends", {}).items():
+        if not isinstance(row, dict):
+            continue
+        backend_id = str(row.get("backend_id") or row.get("device_id") or "").strip()
+        value = row.get("rtt_ms")
+        if backend_id and isinstance(value, (int, float)) and not isinstance(value, bool):
+            out[f"{endpoint}|{backend_id}"] = float(value)
     return out
 
 

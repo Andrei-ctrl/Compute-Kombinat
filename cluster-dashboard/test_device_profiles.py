@@ -109,6 +109,19 @@ class DeviceProfilesTests(unittest.TestCase):
         self.assertIsNone(row["decode_tok_s"])
         self.assertEqual(device_profiles.get_layer_ms_map(self.path), {})
 
+    def test_device_specific_maps_use_backend_id(self):
+        device_profiles.upsert_backend(
+            "ep:1",
+            {"backend_id": "CUDA0", "layer_ms": 1.5, "rtt_ms": 4.0},
+            path=self.path,
+        )
+        self.assertEqual(
+            device_profiles.get_layer_ms_by_device(self.path), {"ep:1|CUDA0": 1.5}
+        )
+        self.assertEqual(
+            device_profiles.get_rtt_by_device(self.path), {"ep:1|CUDA0": 4.0}
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

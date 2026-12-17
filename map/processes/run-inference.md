@@ -8,7 +8,7 @@ produces: ../objects/inference-validation.md
 
 # Run inference qualification
 
-The harness executes controlled prompts, records latency and throughput, then applies the configured evidence gates.
+The harness executes controlled prompts, records latency and throughput, then applies the configured evidence gates. It also records the first SSE event and the client-visible delay after server prompt timing so unexplained TTFT remains visible.
 
 ## Input → Movement → Output
 
@@ -24,6 +24,7 @@ The evidence gate must stay in the same movement as the measurement so a fast bu
 2. Execute the workload in `../../tools/stage_a_plus_sustained.py:500`.
 3. Write qualification evidence in `../../tools/stage_a_plus_sustained.py:589`.
 4. Compare saved evidence offline with freshness gates in `../../tools/performance_report.py:47`.
+5. Run the dry-run TTFT plan with `python tools/ttft_profile.py`; use `--live` only during an approved measurement window.
 
 ## If you change this
 
@@ -34,7 +35,7 @@ The evidence gate must stay in the same movement as the measurement so a fast bu
 
 | Surface | Role |
 |---|---|
-| `tools/` | executes tests |
+| `tools/` | executes tests and timing breakdown |
 | `audit_current/` | stores reports |
 | CI | runs regression checks |
 

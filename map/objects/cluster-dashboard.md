@@ -19,6 +19,10 @@ The dashboard is the coordination boundary: it turns worker observations into sa
 
 - `server.py` serves the dashboard and API.
 - `distributed.py` owns distributed placement, profile selection and coordinator state.
+- `layer_split.py` keeps stable host/backend `device_key` values and accepts per-device
+  measured layer and network costs, so CPU and GPU backends sharing one endpoint stay distinct.
+- `device_profiles.py` persists measured backend identity and exposes endpoint-level and
+  device-level timing maps for the scheduler.
 - Recovery and diagnostics are separate modules consumed by the server.
 
 Citations: `README.md:65`, `cluster-dashboard/server.py:1600`, `cluster-dashboard/distributed.py:2139`
@@ -41,6 +45,8 @@ Citations: `README.md:65`, `cluster-dashboard/server.py:1600`, `cluster-dashboar
 |---|---|
 | `cluster-dashboard/server.py` | serves APIs and UI |
 | `cluster-dashboard/distributed.py` | places and schedules work |
+| `cluster-dashboard/layer_split.py` | computes memory-aware plans from per-device costs |
+| `cluster-dashboard/device_profiles.py` | persists measured backend and network costs |
 | `cluster-dashboard/recovery.py` | records recovery actions |
 
 ## See
