@@ -23,6 +23,8 @@ The dashboard is the coordination boundary: it turns worker observations into sa
   measured layer and network costs, so CPU and GPU backends sharing one endpoint stay distinct.
 - `scheduler_policy.py` provides pure reload break-even and rebalance hysteresis decisions
   for the adaptive scheduler.
+- `role_assignment.py` ranks coordinator, target, draft and standby roles from a measured
+  resource snapshot without changing a live deployment.
 - `device_profiles.py` persists measured backend identity and exposes endpoint-level and
   device-level timing maps for the scheduler.
 - `worker_states.py` keeps advisory platform, capability, resource and qualification
@@ -51,6 +53,7 @@ Citations: `README.md:65`, `cluster-dashboard/server.py:1600`, `cluster-dashboar
 | `cluster-dashboard/distributed.py` | places and schedules work |
 | `cluster-dashboard/layer_split.py` | computes memory-aware plans from per-device costs |
 | `cluster-dashboard/scheduler_policy.py` | evaluates reload cost and rebalance policy |
+| `cluster-dashboard/role_assignment.py` | plans measured device roles offline |
 | `cluster-dashboard/device_profiles.py` | persists measured backend and network costs |
 | `cluster-dashboard/worker_states.py` | tracks qualification and device metadata |
 | `cluster-dashboard/recovery.py` | records recovery actions |

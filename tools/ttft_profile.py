@@ -12,6 +12,7 @@ import argparse
 import json
 import statistics
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -55,32 +56,37 @@ def _stream_request(base_url: str, prompt: str, max_tokens: int) -> dict[str, An
     usage: dict[str, Any] = {}
     timings: dict[str, Any] = {}
     text_parts: list[str] = []
-    with urllib.request.urlopen(request, timeout=900) as response:
-        for raw in response:
-            line = raw.decode(errors="replace").strip()
-            if not line.startswith("data:"):
-                continue
-            data = line[5:].strip()
-            if data == "[DONE]":
-                break
-            try:
-                chunk = json.loads(data)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(chunk, dict):
-                continue
-            if isinstance(chunk.get("usage"), dict):
-                usage.update(chunk["usage"])
-            if isinstance(chunk.get("timings"), dict):
-                timings.update(chunk["timings"])
-            choices = chunk.get("choices") or []
-            if choices and isinstance(choices[0], dict):
-                delta = choices[0].get("delta") or {}
-                content = delta.get("content") if isinstance(delta, dict) else None
-                if content:
-                    text_parts.append(str(content))
-                    if first_visible is None:
-                        first_visible = (time.perf_counter() - started) * 1000
+    try:
+        with urllib.request.urlopen(request, timeout=900) as response:
+            for raw in response:
+                line = raw.decode(errors="replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(chunk, dict):
+                    continue
+                if isinstance(chunk.get("usage"), dict):
+                    usage.update(chunk["usage"])
+                if isinstance(chunk.get("timings"), dict):
+                    timings.update(chunk["timings"])
+                choices = chunk.get("choices") or []
+                if choices and isinstance(choices[0], dict):
+                    delta = choices[0].get("delta") or {}
+                    content = delta.get("content") if isinstance(delta, dict) else None
+                    if content:
+                        text_parts.append(str(content))
+                        if first_visible is None:
+                            first_visible = (time.perf_counter() - started) * 1000
+    except urllib.error.HTTPError as exc:
+        return {"ok": False, "error": f"HTTP {exc.code}", "empty_content": True}
+    except (OSError, TimeoutError, urllib.error.URLError) as exc:
+        return {"ok": False, "error": str(exc), "empty_content": True}
     elapsed = (time.perf_counter() - started) * 1000
     prompt_ms = timings.get("prompt_ms")
     prompt_tps = timings.get("prompt_per_second")
