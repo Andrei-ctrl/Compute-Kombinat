@@ -363,6 +363,7 @@ class ScheduleProfilesTests(unittest.TestCase):
             "healthy": True,
             "orphan": False,
             "placement_match": True,
+            "placement_verification": "runtime_verified",
             "actual_allocation": {"devices": [{"id": "pc"}, {"id": "server"}]},
             "model_info": {
                 "id": "qwen2.5-14b-instruct-q4_k_m",
@@ -405,6 +406,30 @@ class ScheduleProfilesTests(unittest.TestCase):
                 runtime_version="b5000",
             )
         )
+
+    def test_current_fingerprint_rejects_launch_only_placement(self):
+        status = {
+            "running": True,
+            "ready": True,
+            "healthy": True,
+            "orphan": False,
+            "placement_match": True,
+            "placement_verification": "launch_verified",
+            "actual_allocation": {"devices": [{"id": "RPC0", "layers": [0, 1]}]},
+            "model_info": {
+                "id": "demo",
+                "quant": "Q4_K_M",
+                "ctx": 2048,
+                "batch": 128,
+                "ubatch": 64,
+                "n_parallel": 1,
+            },
+            "membership": {
+                "devices": [{"id": "RPC0"}],
+                "endpoints": ["127.0.0.1:50052"],
+            },
+        }
+        self.assertIsNone(sp.current_fingerprint_from_status(status, runtime_version="b1"))
 
     def test_failed_runs_are_not_profile_or_history_evidence(self):
         run = {

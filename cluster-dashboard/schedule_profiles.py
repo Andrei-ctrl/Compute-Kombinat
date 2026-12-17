@@ -247,6 +247,7 @@ def current_fingerprint_from_status(
         or status.get("healthy") is not True
         or status.get("orphan") is True
         or status.get("placement_match") is not True
+        or status.get("placement_verification") != "runtime_verified"
     ):
         return None
     allocation = status.get("actual_allocation") or status.get("actual")
