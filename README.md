@@ -2,7 +2,9 @@
 
 Forked from [PrivateLM by orailnoor](https://github.com/orailnoor/cross-platform-llm-client), a Flutter client for on-device and cloud AI. Compute Kombinat builds on that foundation with a dashboard, placement planning, and heterogeneous inference through llama.cpp RPC.
 
-**Put the computers you already own to work as one inference cluster.**
+**Put the computers and phones you already own to work as one inference cluster.**
+
+Demo https://andrei-ctrl.github.io/cross-platform-llm-client/ 
 
 ## Why Compute Kombinat?
 
@@ -19,8 +21,6 @@ The practical advantages are:
 - **An inspectable experiment.** Compare configurations using recorded timings, configuration identity, diagnostics, and benchmark artifacts.
 
 Capacity and speed are separate questions. Layer splitting introduces network transfers, and a slow worker can increase latency. More devices do not automatically mean more tokens per second. This is an experimental inference project; sustained stability, recovery, and speed must be measured for each configuration.
-
-https://andrei-ctrl.github.io/cross-platform-llm-client/
 
 ## What is included?
 
