@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title desc" shape-rendering="crispEdges">
+  <title id="title">Compute Kombinat robot emblem</title>
+  <desc id="desc">Pixel-art robot inside a gold circuit board and wheat wreath.</desc>
+  <rect width="128" height="128" fill="none"/>
+  <g stroke="#3b170d" stroke-width="3" stroke-linejoin="miter">
+    <path fill="#f7bd3d" d="M18 19h8V9h7v10h7V5h7v14h7V9h7v10h8v8h-8v7h8v7h-8v7h8v7h-8v7h8v7h-8v7h-8v10h-7V78h-7v10h-7V78h-8v-7h8v-7h-8v-7h8v-7h-8v-7h8v-7h-8z"/>
+    <path fill="#a91f19" d="M29 25h70v50H29z"/>
+    <g fill="none" stroke="#ffc83f" stroke-width="2"><path d="M34 37h10l8-8m-18 20h8l5-5m31-15 8 8h8m-8 8h7l5-5m-39 30V62m27 13V62"/></g>
+    <g fill="#ffc83f" stroke="none"><circle cx="52" cy="29" r="2.5"/><circle cx="94" cy="37" r="2.5"/><circle cx="39" cy="49" r="2.5"/><circle cx="75" cy="75" r="2.5"/></g>
+    <path fill="#e8dfd2" d="M44 39h40l7 7v20l-7 7H44l-7-7V46z"/>
+    <path fill="#242019" stroke="none" d="M48 50h8v8h-8zm24 0h8v8h-8zM53 64h22v7H53z"/>
+    <path fill="#fff7dc" stroke="none" d="M57 66h4v3h-4zm6 0h4v3h-4zm6 0h4v3h-4z"/>
+    <path fill="#e8dfd2" d="M61 39V28h6v11"/><circle cx="64" cy="24" r="5" fill="#f34d3f"/>
+    <path fill="#f7bd3d" d="M21 84 14 74l4-3 8 8 2-11 5 1-2 14 6 8-5 3zm86 0 7-10-4-3-8 8-2-11-5 1 2 14-6 8 5 3z"/>
+    <path fill="#e52b21" d="M36 100h56l9 8-9 8H36l-9-8z"/><path fill="#f7bd3d" d="M44 100h40v5H44z"/>
+  </g>
+</svg>

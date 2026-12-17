@@ -1845,7 +1845,23 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
         if path in ("/", "/index.html"):
-            self._send(200, (ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
+            html = (ROOT / "index.html").read_text(encoding="utf-8")
+            html = re.sub(r'<img class="emblem"[^>]*>', '<img class="emblem" src="/robot-emblem.png" alt="Compute Kombinat robot emblem">', html, count=1)
+            html = html.replace('.emblem{width:62px;height:64px;', '.emblem{width:93px;height:96px;', 1)
+            html = html.replace('.emblem{width:39px;height:44px}', '.emblem{width:59px;height:66px}', 1)
+            self._send(200, html, "text/html; charset=utf-8")
+            return
+        if path == "/index.classic.html":
+            html = (ROOT / "index.classic.html").read_text(encoding="utf-8")
+            html = html.replace("%E2%98%AD", "")
+            html = html.replace('<div class="emblem" aria-hidden="true">☭</div>', '<img class="emblem" src="/robot-emblem.png" alt="Compute Kombinat robot emblem">')
+            self._send(200, html, "text/html; charset=utf-8")
+            return
+        if path == "/robot-emblem.svg":
+            self._send_file(ROOT / "robot-emblem.svg", "image/svg+xml; charset=utf-8")
+            return
+        if path == "/robot-emblem.png":
+            self._send_file(ROOT / "robot-emblem.png", "image/png")
             return
         if path == "/march.mp3":
             track = music_file()
