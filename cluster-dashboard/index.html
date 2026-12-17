@@ -128,7 +128,7 @@
   <div class="profile-row">
     <div>Selected profile · <b id="profileSelected">—</b> <span id="profileSelectedNote"></span></div>
     <div>Active profile · <b id="profileActive">—</b> <span id="profileActiveNote"></span></div>
-    <div>Active devices · <b id="liveDevices">—</b></div>
+    <div>Transport · <b id="transportMode">—</b></div><div>Active devices · <b id="liveDevices">—</b></div>
   </div>
   <div>
     <div class="field-label" style="margin:0">Model distribution</div>
@@ -498,6 +498,8 @@ function renderLive(data){
   $('profileSelected').textContent=selected?String(selected):'Unknown';
   $('profileSelectedNote').textContent=selected?'':' · selection not reported';
   $('profileActive').innerHTML=active?esc(active):pending();
+  const transport=data.backend_info&&data.backend_info.transport_mode;
+  $('transportMode').textContent=transport?String(transport).toUpperCase():'Unknown';
   $('profileActiveNote').textContent=active?'':' · awaiting launch fingerprint';
   const roles=(data.machines||[]).map(m=>roleForMachine(m,data));
   const serving=roles.filter(r=>r.label==='SERVING').length;
