@@ -26,6 +26,7 @@ The evidence gate must stay in the same movement as the measurement so a fast bu
 4. Compare saved evidence offline with freshness gates in `../../tools/performance_report.py:47`.
 5. Run the dry-run TTFT plan with `python tools/ttft_profile.py`; use `--live` only during an approved measurement window.
 6. Evaluate saved responses with `python tools/quality_eval.py --input responses.json`; use `--suite` to export the fixed case set.
+7. Compare saved speculative measurements with the pure profitability helper before enabling a draft profile.
 
 ## If you change this
 

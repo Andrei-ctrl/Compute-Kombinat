@@ -60,6 +60,14 @@ The suite covers math, logic, language, coding, structured JSON and inference
 operations. A configuration is eligible for quality comparison only when all
 cases are present and pass. Missing or empty responses fail closed.
 
+### Speculative decoding profitability gate
+
+Use `tools/speculation_profitability.py` to compare saved draft runs with the
+stable decode baseline. The calculation divides committed tokens by the full
+draft, verification, communication and overhead time. It records acceptance
+rate and classifies a run as `disable`, `pilot`, `candidate` or `priority`.
+The helper is pure and does not infer a benefit from draft speed alone.
+
 ## 4. Qualify recovery before expanding membership
 
 Test the recovery state machine with mocks first. In an isolated test session add S23 alone to the core, verify it holds layers, run a short and long correctness check, then a 30-minute sustained soak. Simulate worker loss during load and generation separately. Record detection and restoration times.
