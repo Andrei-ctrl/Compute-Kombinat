@@ -47,6 +47,14 @@ The Linux RPC endpoint was the critical failure in this wave. ICMP reached
 failed. This confirms that the problem is transport or service acceptance at
 the RPC port and does not indicate a missing IP route.
 
+The follow-up socket inspection found one established coordinator connection
+from `100.96.224.9` and a listen queue of one. The Linux RPC process was using
+about half a CPU and half of the host memory. This explains the current
+behavior: the existing Tailscale session owns the RPC service and additional
+LAN probes are not accepted. A restart is a maintenance action because it
+would interrupt the active inference session, so it remains pending until a
+controlled migration window.
+
 The mobile results were variable. S10 accepted all ten LAN probes and none of
 the Tailscale probes during this run. S23 and iPhone accepted all probes on
 both transports, with LAN median TCP connect times of about 15 ms. These
