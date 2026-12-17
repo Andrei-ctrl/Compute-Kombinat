@@ -144,6 +144,7 @@ LAYER_NAMES = {
 
 MOBILE_OS = {"android", "ios"}
 LIVE_WORKER_TTL = 12.0
+STATE_CACHE_TTL = 2.0
 
 # Tailscale names we know how to describe. Anything else still appears.
 ROLES = {
@@ -159,6 +160,8 @@ HIDDEN_PEERS = {
 
 _lock = threading.Lock()
 _state_lock = threading.Lock()
+_state_refresh_lock = threading.Lock()
+_state_refreshing = False
 SCHEDULE_MODES = ("fastest", "max_capacity", "balanced", "all_workers")
 
 _cache = {
@@ -1597,20 +1600,51 @@ def extract_attachment(name: str, data: bytes) -> str:
 
 
 def current_state() -> dict:
-    """One refresh at a time. A second poll gets the last finished snapshot."""
-    if not _state_lock.acquire(blocking=False):
+    """Return a cached snapshot and refresh it asynchronously when stale.
+
+    State collection performs network and process probes. Keeping that work out
+    of the request thread prevents overlapping browser polls from turning a
+    slow worker probe into a slow dashboard. The first request still builds a
+    snapshot synchronously so the API has useful data immediately after start.
+    """
+    cached = _cache.get("state")
+    age = time.time() - float(_cache.get("state_at") or 0.0)
+    if cached and age < STATE_CACHE_TTL:
+        return cached
+    if cached:
+        _schedule_state_refresh()
+        return cached
+    with _state_lock:
         cached = _cache.get("state")
         if cached:
+            _schedule_state_refresh()
             return cached
-        with _state_lock:
-            return _cache.get("state") or build_state()
-    try:
         state = build_state()
         _cache["state"] = state
         _cache["state_at"] = time.time()
         return state
+
+
+def _schedule_state_refresh() -> None:
+    global _state_refreshing
+    with _state_refresh_lock:
+        if _state_refreshing:
+            return
+        _state_refreshing = True
+    thread = threading.Thread(target=_refresh_state_background, name="state-refresh", daemon=True)
+    thread.start()
+
+
+def _refresh_state_background() -> None:
+    global _state_refreshing
+    try:
+        with _state_lock:
+            state = build_state()
+            _cache["state"] = state
+            _cache["state_at"] = time.time()
     finally:
-        _state_lock.release()
+        with _state_refresh_lock:
+            _state_refreshing = False
 
 
 def ollama_bind(environ: dict | None = None) -> str:

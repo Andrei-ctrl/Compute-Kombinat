@@ -157,6 +157,7 @@ _tensor_split: str | None = None
 _rpc_used: str | None = None
 _schedule_mode: str | None = None
 _launch_membership: dict | None = None
+_persisted_pid: int | None = None
 _diag_session: DiagnosticsSessionAnnotation | None = None
 _refresh_rpc_cb: Callable[..., list[dict]] | None = None
 
@@ -167,6 +168,69 @@ MAX_RESTART_ATTEMPTS = max(1, int(env("LLAMA_RESTART_MAX", "3") or "3"))
 RESTART_BACKOFF_BASE = float(env("LLAMA_RESTART_BACKOFF", "2") or "2")
 # Conservative cap: auto-reload only for tiny smoke models (no 14B/30B).
 AUTO_RELOAD_MAX_BYTES = int(env("LLAMA_AUTO_RELOAD_MAX_BYTES", str(64 * 1024 * 1024)) or str(64 * 1024 * 1024))
+
+# A dashboard restart must not erase the last accepted deployment description.
+# The snapshot is advisory and is only exposed as attached state while the
+# configured llama-server health endpoint is responding.
+COORDINATOR_STATE_PATH = Path(
+    env("COORDINATOR_STATE_PATH", str(MODELS_DIR / ".compute-kombinat-coordinator.json"))
+)
+
+
+def _persist_coordinator_state() -> None:
+    with _lock:
+        if not (_loaded and _placement and _actual_allocation):
+            return
+        process = _proc
+        payload = {
+            "schema_version": 1,
+            "saved_at": time.time(),
+            "pid": process.pid if process is not None and process.poll() is None else None,
+            "loaded": deepcopy(_loaded),
+            "placement": deepcopy(_placement),
+            "actual_allocation": deepcopy(_actual_allocation),
+            "tensor_split": _tensor_split,
+            "rpc": _rpc_used,
+            "schedule_mode": _schedule_mode,
+            "membership": deepcopy(_launch_membership),
+        }
+    try:
+        COORDINATOR_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        temporary = COORDINATOR_STATE_PATH.with_name(COORDINATOR_STATE_PATH.name + ".tmp")
+        temporary.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+        temporary.replace(COORDINATOR_STATE_PATH)
+    except (OSError, TypeError, ValueError):
+        # Telemetry persistence must never make a successful load fail.
+        return
+
+
+def _restore_coordinator_state() -> None:
+    global _loaded, _placement, _actual_allocation, _tensor_split, _rpc_used
+    global _schedule_mode, _launch_membership, _persisted_pid
+    try:
+        payload = json.loads(COORDINATOR_STATE_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return
+    if not isinstance(payload, dict) or payload.get("schema_version") != 1:
+        return
+    loaded = payload.get("loaded")
+    placement = payload.get("placement")
+    actual = payload.get("actual_allocation")
+    if not all(isinstance(value, dict) for value in (loaded, placement, actual)):
+        return
+    _loaded = loaded
+    _placement = placement
+    _actual_allocation = actual
+    _tensor_split = payload.get("tensor_split")
+    _rpc_used = payload.get("rpc")
+    _schedule_mode = payload.get("schedule_mode")
+    persisted_pid = payload.get("pid")
+    _persisted_pid = persisted_pid if isinstance(persisted_pid, int) else None
+    membership = payload.get("membership")
+    _launch_membership = membership if isinstance(membership, dict) else None
+
+
+_restore_coordinator_state()
 
 _deployment_lock = threading.Lock()
 _deployment: dict[str, Any] = {
@@ -973,6 +1037,23 @@ def _splits_equivalent(left: str, right: str) -> bool:
     if sa <= 0 or sb <= 0:
         return a == b
     return all(abs(x / sa - y / sb) < 1e-3 for x, y in zip(a, b))
+
+
+def placement_verification(actual: dict | None, match: bool | None) -> str:
+    """Return the evidence level behind a placement comparison.
+
+    A launch plan can describe the intended split, but it cannot prove that
+    the runtime accepted that split. Runtime log evidence is required for a
+    fully verified placement.
+    """
+    if not actual:
+        return "unavailable"
+    source = str(actual.get("source") or "").lower()
+    if source == "log":
+        return "runtime_verified" if match is True else "runtime_mismatch"
+    if source == "launch_verified":
+        return "launch_verified"
+    return "unknown"
 
 
 def refresh_actual_allocation() -> dict | None:
@@ -2081,9 +2162,11 @@ def load_model(
                             for row in selected
                         ],
                         "source": "launch_verified",
+                        "verification": "launch_verified",
                     }
                 if _loaded is not None:
                     _loaded["actual_placement"] = actual_placement_fingerprint(_actual_allocation)
+            _persist_coordinator_state()
             if _record_run is not None:
                 try:
                     devices_cfg = placement.get("predicted_devices") or placement.get("devices") or []
@@ -2145,6 +2228,7 @@ def status_dict() -> dict:
         actual = dict(_actual_allocation) if _actual_allocation else None
         loaded = dict(_loaded) if _loaded else None
         membership = dict(_launch_membership) if _launch_membership else None
+        persisted_pid = _persisted_pid
         ready = bool(_ready and alive)
         rpc = _rpc_used
         tensor_split = _tensor_split
@@ -2157,6 +2241,7 @@ def status_dict() -> dict:
         if actual is None and (_allocation_lines or _log_lines):
             actual = parse_actual_allocation(list(_allocation_lines) + list(_log_lines))
         match = placement_match(placement, actual)
+        verification = placement_verification(actual, match)
         predicted = None
         if placement:
             predicted = {
@@ -2214,6 +2299,8 @@ def status_dict() -> dict:
         "recovery": recovery.recovery_status(),
         "orphan": orphan,
         "pid": pid,
+        "persisted_pid": persisted_pid,
+        "state_source": "live_process" if pid is not None else ("persisted_snapshot" if loaded else "none"),
         # UI expects a string id/name for chat + status line.
         "model": model_name or None,
         "model_info": loaded,
@@ -2227,6 +2314,7 @@ def status_dict() -> dict:
         "actual": actual,
         "actual_allocation": actual,
         "placement_match": match,
+        "placement_verification": verification,
         "error": error,
         "log_tail": log_tail,
         "allocation_log": allocation_log,
