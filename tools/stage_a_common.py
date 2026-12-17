@@ -342,6 +342,16 @@ def summarize_runs(runs: Iterable[dict]) -> dict[str, Any]:
     decode = [float(r["decode_tok_s"]) for r in ok if r.get("decode_tok_s") is not None]
     wall_tps = [float(r["wall_tok_s"]) for r in ok if r.get("wall_tok_s") is not None]
     ttfts = [float(r["ttft_ms"]) for r in ok if r.get("ttft_ms") is not None]
+    first_events = [
+        float(r["first_event_ms"])
+        for r in ok
+        if r.get("first_event_ms") is not None
+    ]
+    visible_overhead = [
+        float(r["client_visible_overhead_ms"])
+        for r in ok
+        if r.get("client_visible_overhead_ms") is not None
+    ]
     toks = [int(r["completion_tokens"]) for r in ok if r.get("completion_tokens") is not None]
     truncated = sum(1 for r in rows if r.get("truncated"))
     empty = sum(1 for r in rows if r.get("empty_content"))
@@ -357,6 +367,8 @@ def summarize_runs(runs: Iterable[dict]) -> dict[str, Any]:
         "decode_tok_s_mean": round(statistics.mean(decode), 3) if decode else None,
         "wall_tok_s_median": round(statistics.median(wall_tps), 3) if wall_tps else None,
         "ttft_ms_median": round(statistics.median(ttfts), 3) if ttfts else None,
+        "first_event_ms_median": round(statistics.median(first_events), 3) if first_events else None,
+        "client_visible_overhead_ms_median": round(statistics.median(visible_overhead), 3) if visible_overhead else None,
         "completion_tokens_total": sum(toks) if toks else 0,
         "all_ok": len(ok) == len(rows) and len(rows) > 0,
     }

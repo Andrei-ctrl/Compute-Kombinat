@@ -20,6 +20,7 @@ Performance numbers without verified placement can certify the wrong machine, so
 - `INFERENCE_PLAN.md` defines Stage A+ and B1-B10 gates.
 - `tools/` contains matrix, sustained-soak and evidence runners.
 - `tools/performance_report.py` compares saved evidence offline with freshness and runtime-verification gates.
+- `tools/ttft_profile.py` measures prompt-length effects and keeps TTFT/prefill evidence separate from decode rankings.
 - Diagnostic exports are redacted before they become public artifacts.
 
 Citations: `INFERENCE_PLAN.md:1`, `tools/bench_matrix.py:580`, `tools/performance_report.py:47`

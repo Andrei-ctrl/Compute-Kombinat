@@ -19,7 +19,8 @@ Coordinator lifecycle and evidence interpretation change at different rates, so 
 
 - Parses tensor splits and concrete device layer ranges from runtime logs.
 - Compares device identity before layer counts or relative splits.
-- Distinguishes `runtime_verified`, `runtime_split_only`, `launch_verified` and unavailable evidence.
+- Distinguishes `runtime_verified`, `runtime_split_only`, `health_verified`, `launch_verified` and unavailable evidence.
+- `health_verified` proves readiness only and cannot satisfy runtime placement qualification.
 
 Citations: `cluster-dashboard/placement_evidence.py:1`, `cluster-dashboard/distributed.py:21`
 

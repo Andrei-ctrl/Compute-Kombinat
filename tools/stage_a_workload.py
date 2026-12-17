@@ -286,6 +286,7 @@ def chat_completion(
     )
     t0 = time.perf_counter()
     ttft_ms: float | None = None
+    first_event_ms: float | None = None
     content_parts: list[str] = []
     usage: dict = {}
     timings: dict = {}
@@ -295,6 +296,8 @@ def chat_completion(
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             http = resp.status
             for chunk, first_text_ms in iter_sse_chunks(resp, t0):
+                if first_event_ms is None:
+                    first_event_ms = (time.perf_counter() - t0) * 1000.0
                 if ttft_ms is None and first_text_ms is not None:
                     ttft_ms = first_text_ms
                 if isinstance(chunk.get("usage"), dict):
@@ -325,6 +328,8 @@ def chat_completion(
             "empty_content": True,
             "truncated": False,
             "ttft_ms": None,
+            "first_event_ms": None,
+            "client_visible_overhead_ms": None,
             "prompt_ms": None,
         }
     except Exception as exc:
@@ -337,6 +342,8 @@ def chat_completion(
             "empty_content": True,
             "truncated": False,
             "ttft_ms": None,
+            "first_event_ms": None,
+            "client_visible_overhead_ms": None,
             "prompt_ms": None,
             "http": http,
         }
@@ -362,6 +369,14 @@ def chat_completion(
     prompt_tps = timings.get("prompt_per_second")
     wall_tps = (ct_i / elapsed) if elapsed > 0 and ct_i else None
     ok = (http == 200 or http is None) and not empty
+    client_visible_overhead_ms = None
+    if ttft_ms is not None and prompt_ms is not None:
+        try:
+            client_visible_overhead_ms = round(
+                max(0.0, float(ttft_ms) - float(prompt_ms)), 3
+            )
+        except (TypeError, ValueError):
+            client_visible_overhead_ms = None
     failure_reason = None
     if empty:
         failure_reason = "empty_content"
@@ -378,6 +393,8 @@ def chat_completion(
         "prompt_ms": prompt_ms,
         "predicted_ms": timings.get("predicted_ms"),
         "ttft_ms": round(ttft_ms, 3) if ttft_ms is not None else None,
+        "first_event_ms": round(first_event_ms, 3) if first_event_ms is not None else None,
+        "client_visible_overhead_ms": client_visible_overhead_ms,
         "finish_reason": finish_reason,
         "truncated": truncated,
         "empty_content": empty,
@@ -457,12 +474,15 @@ def render_markdown(results: dict) -> str:
         f"- Wall median / mean: {ss.get('wall_median_s')} / {ss.get('wall_mean_s')} s",
         f"- Decode tok/s median: {ss.get('decode_tok_s_median')}",
         f"- TTFT ms median (stream first visible): {ss.get('ttft_ms_median')}",
+        f"- First SSE event median: {ss.get('first_event_ms_median')}",
+        f"- Client-visible overhead median: {ss.get('client_visible_overhead_ms_median')}",
         "",
     ]
     for i, r in enumerate(short.get("runs") or [], 1):
         lines.append(
             f"- {i}: ok={r.get('ok')} truncated={r.get('truncated')} "
-            f"ttft_ms={r.get('ttft_ms')} prompt_ms={r.get('prompt_ms')} "
+            f"ttft_ms={r.get('ttft_ms')} first_event_ms={r.get('first_event_ms')} "
+            f"prompt_ms={r.get('prompt_ms')} visible_overhead_ms={r.get('client_visible_overhead_ms')} "
             f"decode={r.get('decode_tok_s')} preview={r.get('preview')!r}"
         )
     lines += [
@@ -474,6 +494,8 @@ def render_markdown(results: dict) -> str:
         f"- Wall median / mean: {ls.get('wall_median_s')} / {ls.get('wall_mean_s')} s",
         f"- Decode tok/s median: {ls.get('decode_tok_s_median')}",
         f"- TTFT ms median: {ls.get('ttft_ms_median')}",
+        f"- First SSE event median: {ls.get('first_event_ms_median')}",
+        f"- Client-visible overhead median: {ls.get('client_visible_overhead_ms_median')}",
         "",
     ]
     for i, r in enumerate(long.get("runs") or [], 1):

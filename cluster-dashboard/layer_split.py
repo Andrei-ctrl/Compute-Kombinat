@@ -84,6 +84,11 @@ class BackendBudget:
     online: bool = True
     excluded_reason: str = ""
 
+    @property
+    def device_key(self) -> str:
+        """Stable host/backend identity used for measured performance data."""
+        return device_uid(self)
+
 
 @dataclass
 class PlacementPlan:
@@ -257,6 +262,8 @@ def build_budgets(
     online_endpoints: set[str] | None = None,
     layer_ms_by_endpoint: dict[str, float] | None = None,
     rtt_by_endpoint: dict[str, float] | None = None,
+    layer_ms_by_device: dict[str, float] | None = None,
+    rtt_by_device: dict[str, float] | None = None,
 ) -> tuple[list[BackendBudget], list[BackendBudget]]:
     """Return (eligible online budgets, excluded budgets)."""
     devices: list[BackendBudget] = []
@@ -279,6 +286,7 @@ def build_budgets(
         if dev.get("online") is False or dev.get("worker") == "down":
             online = False
         dev_id = str(dev.get("id") or "")
+        key = device_uid({"endpoint": endpoint, "id": dev_id})
         budget = BackendBudget(
             endpoint=endpoint,
             kind=kind,
@@ -286,8 +294,14 @@ def build_budgets(
             total_mib=total,
             free_mib=free,
             shared_group=_shared_group(endpoint, kind, dev_id),
-            layer_ms=(layer_ms_by_endpoint or {}).get(endpoint),
-            rpc_rtt_ms=(rtt_by_endpoint or {}).get(endpoint),
+            layer_ms=(layer_ms_by_device or {}).get(
+                key,
+                (layer_ms_by_endpoint or {}).get(endpoint),
+            ),
+            rpc_rtt_ms=(rtt_by_device or {}).get(
+                key,
+                (rtt_by_endpoint or {}).get(endpoint),
+            ),
             online=online,
         )
         tentative.append(budget)
@@ -499,6 +513,8 @@ def schedule_layers(
     online_endpoints: set[str] | None = None,
     layer_ms_by_endpoint: dict[str, float] | None = None,
     rtt_by_endpoint: dict[str, float] | None = None,
+    layer_ms_by_device: dict[str, float] | None = None,
+    rtt_by_device: dict[str, float] | None = None,
     min_devices: int = 2,
 ) -> PlacementPlan:
     """Compute a contiguous layer placement for online RPC backends only."""
@@ -536,6 +552,8 @@ def schedule_layers(
         online_endpoints=online_endpoints,
         layer_ms_by_endpoint=layer_ms_by_endpoint,
         rtt_by_endpoint=rtt_by_endpoint,
+        layer_ms_by_device=layer_ms_by_device,
+        rtt_by_device=rtt_by_device,
     )
     have = sum(b.usable_mib for b in eligible)
     need = weight + float(kv_mib)  # informational
@@ -615,6 +633,7 @@ def schedule_layers(
         assigned.append(
             {
                 "id": b.id,
+                "device_key": b.device_key,
                 "endpoint": b.endpoint,
                 "kind": b.kind,
                 "total_mib": b.total_mib,
@@ -635,9 +654,9 @@ def schedule_layers(
         )
 
     # Devices not selected among eligible → excluded with reason
-    selected_eps = {d["endpoint"] for d in assigned}
+    selected_keys = {device_uid(d) for d in assigned}
     for b in eligible:
-        if b.endpoint not in selected_eps:
+        if b.device_key not in selected_keys:
             plan.excluded.append(
                 {
                     "endpoint": b.endpoint,
@@ -666,6 +685,8 @@ def with_shares(
     online_endpoints: set[str] | None = None,
     layer_ms_by_endpoint: dict[str, float] | None = None,
     rtt_by_endpoint: dict[str, float] | None = None,
+    layer_ms_by_device: dict[str, float] | None = None,
+    rtt_by_device: dict[str, float] | None = None,
     min_devices: int = 2,
     layer_sizes_mib: list[float] | None = None,
 ) -> list[dict]:
@@ -693,6 +714,8 @@ def with_shares(
         online_endpoints=online_endpoints,
         layer_ms_by_endpoint=layer_ms_by_endpoint,
         rtt_by_endpoint=rtt_by_endpoint,
+        layer_ms_by_device=layer_ms_by_device,
+        rtt_by_device=rtt_by_device,
         min_devices=min_devices,
     )
     if not plan.ok:
