@@ -226,6 +226,12 @@ def _restore_coordinator_state() -> None:
         return
     _loaded = loaded
     _placement = placement
+    if isinstance(actual, dict) and actual.get("source") == "health_verified":
+        # Snapshots written by older dashboard builds used the old inner
+        # verification label. Normalize it so API consumers cannot mistake
+        # readiness evidence for observed device placement.
+        actual = dict(actual)
+        actual["verification"] = "health_verified"
     _actual_allocation = actual
     _tensor_split = payload.get("tensor_split")
     _rpc_used = payload.get("rpc")
