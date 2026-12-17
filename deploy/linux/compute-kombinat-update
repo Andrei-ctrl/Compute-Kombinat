@@ -1,0 +1,39 @@
+#!/bin/sh
+set -eu
+
+SOURCE_DIR="${COMPUTE_KOMBINAT_SOURCE:-/home/ckoperator/src/cross-platform-llm-client/cluster-dashboard}"
+TARGET_DIR="${COMPUTE_KOMBINAT_TARGET:-/opt/compute-kombinat/application/cluster-dashboard}"
+BACKUP_DIR="/var/lib/compute-kombinat/backup/cluster-dashboard-$(date +%Y%m%d-%H%M%S)"
+SERVICE="compute-kombinat-dashboard.service"
+HEALTH_URL="${COMPUTE_KOMBINAT_HEALTH_URL:-http://127.0.0.1:8787/api/state}"
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "must run as root" >&2
+  exit 1
+fi
+if [ ! -d "$SOURCE_DIR" ] || [ ! -f "$SOURCE_DIR/server.py" ]; then
+  echo "source dashboard is missing: $SOURCE_DIR" >&2
+  exit 1
+fi
+
+install -d -m 0750 "$BACKUP_DIR"
+cp -a "$TARGET_DIR/." "$BACKUP_DIR/"
+cleanup() {
+  rm -rf "$TARGET_DIR"
+  install -d -o compute-kombinat -g compute-kombinat "$TARGET_DIR"
+  cp -a "$BACKUP_DIR/." "$TARGET_DIR/"
+  chown -R compute-kombinat:compute-kombinat "$TARGET_DIR"
+  systemctl restart "$SERVICE" || true
+}
+trap cleanup ERR
+
+cp -a "$SOURCE_DIR/." "$TARGET_DIR/"
+chown -R compute-kombinat:compute-kombinat "$TARGET_DIR"
+systemctl restart "$SERVICE"
+sleep 2
+if ! curl --fail --silent --show-error --max-time 10 "$HEALTH_URL" >/dev/null; then
+  echo "dashboard health check failed, restored backup: $BACKUP_DIR" >&2
+  exit 1
+fi
+trap - ERR
+echo "compute-kombinat update applied and healthy"
