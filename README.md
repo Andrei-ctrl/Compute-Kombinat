@@ -31,7 +31,7 @@ Capacity and speed are separate questions. Layer splitting introduces network tr
 | **Flutter client** | Android/iOS local GGUF inference, cloud and custom API providers, chat persistence, document attachments, and model management. |
 | **Phone cluster controls** | Native worker mode on Android/iOS, with Android master mode and QR/manual pairing. Desktop-cluster participation requires separate qualification. |
 | **Other native features** | LiteRT-LM and image-generation integrations where supported, plus an optional OpenAI-compatible server for a locally loaded model. |
-| **Validation tools** | Read-only diagnostics, integration smoke, sustained-run and benchmark harnesses, mobile qualification, and offline GGUF capacity checks. |
+| **Validation tools** | Read-only diagnostics, integration smoke, sustained-run and benchmark harnesses, mobile qualification, offline GGUF capacity checks, and runtime-verified performance reports. |
 
 ![Compute Kombinat robot emblem](docs/robot-emblem.png)
 
@@ -62,11 +62,12 @@ The native phone-cluster flow is separate: Flutter's `ClusterService` configures
 | [lib/views](lib/views), [lib/controllers](lib/controllers) | Flutter screens and GetX controllers |
 | [lib/services](lib/services) | Inference, cloud APIs, cluster controls, downloads, storage, and credentials |
 | [local_plugins](local_plugins) | Native llama.cpp, LiteRT-LM, and Stable Diffusion integrations |
-| [cluster-dashboard/server.py](cluster-dashboard/server.py), [index.html](cluster-dashboard/index.html) | Dashboard HTTP API, discovery, streaming proxy, and browser UI |
-| [distributed.py](cluster-dashboard/distributed.py), [core_profile.py](cluster-dashboard/core_profile.py) | Coordinator launch, configuration identity, and endpoint membership |
+| [cluster-dashboard/server.py](cluster-dashboard/server.py), [index.html](cluster-dashboard/index.html) | Dashboard HTTP API, discovery, streaming proxy, browser UI, telemetry freshness, and placement status |
+| [distributed.py](cluster-dashboard/distributed.py), [placement_evidence.py](cluster-dashboard/placement_evidence.py), [core_profile.py](cluster-dashboard/core_profile.py) | Coordinator launch, runtime placement evidence, configuration identity, and endpoint membership |
 | [layer_split.py](cluster-dashboard/layer_split.py), [capacity.py](cluster-dashboard/capacity.py), [model_profile.py](cluster-dashboard/model_profile.py) | Scheduling, memory budgets, and GGUF profiling |
 | [watchdog.py](cluster-dashboard/watchdog.py), [worker_states.py](cluster-dashboard/worker_states.py), [recovery.py](cluster-dashboard/recovery.py) | Worker state and recovery lifecycle |
-| [tools](tools) | Cluster operations, validation, benchmarks, and qualification |
+| [tools](tools) | Cluster operations, validation, benchmarks, qualification, and offline performance comparison |
+| [map](map) | ICM System Map, change-impact routing, and architecture validation |
 | [INFERENCE_PLAN.md](INFERENCE_PLAN.md) | Validation gates and performance roadmap, including historical progress notes |
 
 ## Run the dashboard and cluster
@@ -121,7 +122,7 @@ python cluster-dashboard/server.py
 
 Open [http://127.0.0.1:8787](http://127.0.0.1:8787). Inspect the workers, choose a local model and placement mode in Model Factory, and deploy it. The coordinator uses `127.0.0.1:8080` by default; its port is separate from the dashboard and the RPC worker ports.
 
-The dashboard exposes backend metadata through `/api/state`. If it displays **BACKEND RELEASE CHECK FAILED**, check that the running process serves the current source and API schema v2. Dashboard chat uses the loaded cluster model; vision and other multimodal features depend on the selected model and backend.
+The dashboard exposes backend metadata and telemetry freshness through `/api/state`. If it displays **BACKEND RELEASE CHECK FAILED**, check that the running process serves the current source and API schema v2. Dashboard chat uses the loaded cluster model; vision and other multimodal features depend on the selected model and backend.
 
 Optional dashboard music is documented in [music/README.md](music/README.md).
 
@@ -155,9 +156,11 @@ The snapshot exporter validates observation age and pool identity. The preflight
 
 ### Current evidence and limits
 
+Repository validation on **2026-12-17** passes 207 dashboard tests, 150 tools tests, and 47 Flutter tests. The current implementation also validates the ICM System Map and rejects benchmark records without fresh `runtime_verified` placement evidence.
+
 As of **2026-12-16**, recorded Qwen2.5-14B-Instruct Q4_K_M runs demonstrate working RPC inference and an [integration smoke](audit_current/stage_a_plus_smoke_20261216-193621_21df4186.md). Earlier Stage A measurements reported approximately **1.5–1.7 decode tokens/s** on the tested mixed CPU/GPU setup. Those results are specific to that hardware and workload; they are not a measured speedup over a matched single-host baseline.
 
-Placement evidence also has a source: `log` is parsed runtime output, while `launch_verified` is derived from the launch plan after a healthy load. The latter is not an independent measurement of actual per-device layers. Current diagnostics can also report a healthy coordinator while a fresh TCP connection to a worker fails; investigate that disagreement before treating a profile as restart-ready.
+Placement evidence is now classified explicitly. `runtime_verified` requires observed device allocation from runtime logs and a matching prediction. Tensor-split-only logs are insufficient, and `launch_verified` is not eligible for benchmark promotion. Current diagnostics can also report a healthy coordinator while a fresh TCP connection to a worker fails; investigate that disagreement before treating a profile as restart-ready.
 
 The remaining qualification work includes sustained 30/60-minute runs, the live B1–B10 comparison matrix, controlled peer-loss recovery, individual mobile joins, and larger-model tests. A successful discovery probe or short smoke does not clear those gates. See the [implementation and validation plan](INFERENCE_PLAN.md).
 
@@ -197,6 +200,19 @@ flutter test
 ```
 
 These checks cover software behavior. Hardware qualification uses the separate live workflows described above.
+
+For the architecture map, run:
+
+```powershell
+python -I map/_tools/schema_check.py
+python -I map/_tools/links.py
+```
+
+The offline performance report compares saved benchmark evidence without probing workers or changing hardware:
+
+```powershell
+python tools/performance_report.py audit_current/benchmark-evidence.json --now 2026-12-17T00:00:00Z
+```
 
 ## License and credits
 
