@@ -355,6 +355,11 @@ def build_workers_status(
                 "probe_raw": raw,
                 "membership": membership.get("state"),
                 "membership_detail": membership.get("detail"),
+                "platform": membership.get("platform"),
+                "mobile": membership.get("mobile"),
+                "capabilities": membership.get("capabilities"),
+                "resources": membership.get("resources"),
+                "qualification": membership.get("qualification"),
                 "inference_member": worker_states.is_inference_member(
                     str(membership.get("state") or "")
                 ),

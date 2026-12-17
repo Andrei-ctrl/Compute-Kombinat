@@ -71,6 +71,21 @@ def _blank(endpoint: str, *, name: str | None = None) -> dict[str, Any]:
         "recovery_attempts": 0,
         "max_recovery_attempts": DEFAULT_MAX_RECOVERY_ATTEMPTS,
         "last_ok_at": None,
+        "platform": None,
+        "mobile": None,
+        "capabilities": {"rpc": False, "target": False, "draft": False, "backends": []},
+        "resources": {
+            "memory_total_mib": None,
+            "memory_available_mib": None,
+            "vram_total_mib": None,
+            "vram_available_mib": None,
+            "sampled_at": None,
+        },
+        "qualification": {
+            "state": "unqualified",
+            "last_run_at": None,
+            "reason": "qualification required",
+        },
     }
 
 
@@ -164,6 +179,35 @@ def _ensure(endpoint: str, *, name: str | None = None) -> dict[str, Any]:
         elif name:
             row["name"] = name
         return dict(row)
+
+
+def update_device_metadata(
+    endpoint: str,
+    *,
+    platform: str | None = None,
+    mobile: bool | None = None,
+    capabilities: dict[str, Any] | None = None,
+    resources: dict[str, Any] | None = None,
+    qualification: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Attach advisory device metadata without changing membership state."""
+    ep = (endpoint or "").strip()
+    if not ep:
+        raise ValueError("endpoint required")
+    row = _ensure(ep)
+    if platform is not None:
+        row["platform"] = str(platform)
+    if mobile is not None:
+        row["mobile"] = bool(mobile)
+    for key, value in (("capabilities", capabilities), ("resources", resources), ("qualification", qualification)):
+        if isinstance(value, dict):
+            current = row.get(key) if isinstance(row.get(key), dict) else {}
+            merged = dict(current)
+            merged.update(value)
+            if key == "capabilities" and isinstance(value.get("backends"), list):
+                merged["backends"] = [str(item) for item in value["backends"] if str(item)]
+            row[key] = merged
+    return _store(ep, row)
 
 
 def _advance_discovery(

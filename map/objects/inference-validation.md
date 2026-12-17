@@ -21,6 +21,7 @@ Performance numbers without verified placement can certify the wrong machine, so
 - `tools/` contains matrix, sustained-soak and evidence runners.
 - `tools/performance_report.py` compares saved evidence offline with freshness and runtime-verification gates.
 - `tools/ttft_profile.py` measures prompt-length effects and keeps TTFT/prefill evidence separate from decode rankings.
+- `tools/quality_suite.py` and `tools/quality_eval.py` define and score the fixed offline 30-case quality gate.
 - Diagnostic exports are redacted before they become public artifacts.
 
 Citations: `INFERENCE_PLAN.md:1`, `tools/bench_matrix.py:580`, `tools/performance_report.py:47`

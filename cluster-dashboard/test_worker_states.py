@@ -10,6 +10,22 @@ class WorkerStateLadderTests(unittest.TestCase):
         worker_states.reset_worker_states_for_tests()
         watchdog.reset_watchdog_for_tests()
 
+    def test_device_metadata_is_advisory_and_does_not_qualify_worker(self):
+        endpoint = "100.120.223.74:50052"
+        worker_states.note_discovered(endpoint, name="galaxy-s23")
+        row = worker_states.update_device_metadata(
+            endpoint,
+            platform="android",
+            mobile=True,
+            capabilities={"rpc": True, "draft": True, "backends": ["vulkan"]},
+            resources={"memory_available_mib": 4200, "sampled_at": "test"},
+        )
+        self.assertEqual(row["state"], worker_states.DISCOVERED)
+        self.assertTrue(row["mobile"])
+        self.assertEqual(row["capabilities"]["backends"], ["vulkan"])
+        self.assertEqual(row["resources"]["memory_available_mib"], 4200)
+        self.assertFalse(worker_states.is_inference_member(row["state"]))
+
     def test_list_devices_stops_at_individually_verified(self):
         ep = "10.0.0.1:50052"
         row = worker_states.note_discovered(ep, name="pc")
