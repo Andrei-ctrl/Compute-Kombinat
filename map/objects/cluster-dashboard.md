@@ -38,6 +38,8 @@ The dashboard is the coordination boundary: it turns worker observations into sa
   does not promote a worker into inference membership.
 - `security.py` requires a dashboard bearer token before a non-loopback bind is
   allowed to serve API requests.
+- `mobile_worker.py` classifies Android and iOS lifecycle/resource telemetry
+  without promoting a device into inference membership.
 - Recovery and diagnostics are separate modules consumed by the server.
 - `deploy/systemd/` contains source templates for a Linux dashboard service,
   local RPC service and ordered platform target. Templates are opt-in and do
