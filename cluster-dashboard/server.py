@@ -24,11 +24,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from xml.etree import ElementTree
 
-HOST = "127.0.0.1"
-PORT = 8787
+HOST = os.environ.get("COMPUTE_KOMBINAT_BIND_HOST", "127.0.0.1")
+PORT = int(os.environ.get("COMPUTE_KOMBINAT_PORT", "8787") or "8787")
 MAX_BODY_BYTES = 8 * 1024 * 1024
 MAX_ATTACHMENT_BYTES = 6 * 1024 * 1024
 MAX_DECOMPRESSED_BYTES = 16 * 1024 * 1024
+AUTH_TOKEN = os.environ.get("COMPUTE_KOMBINAT_AUTH_TOKEN", "")
 MAX_EXTRACT_SECONDS = 5
 MAX_CONCURRENT_JOBS = 2
 _work_slots = threading.BoundedSemaphore(MAX_CONCURRENT_JOBS)
@@ -106,6 +107,7 @@ from memory_accounting import (  # noqa: E402
 )
 from transport import normalize_transport  # noqa: E402
 from worker_registry import WorkerRegistry  # noqa: E402
+from security import authorize_api_request, validate_bind_configuration  # noqa: E402
 OLLAMA = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
 TAILSCALE = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe"
 SSH_HOST = env("SSH_HOST")
@@ -1952,6 +1954,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
+        headers = getattr(self, "headers", {})
+        if path.startswith("/api/") and not authorize_api_request(HOST, AUTH_TOKEN, headers.get("Authorization")):
+            self._send(401, {"error": "dashboard authorization required"}, "application/json")
+            return
         if path == "/api/v1/workers":
             self._send(200, {"schema_version": 1, "workers": WORKER_REGISTRY.snapshot()}, "application/json")
             return
@@ -2039,8 +2045,12 @@ class Handler(BaseHTTPRequestHandler):
             release_work()
 
     def do_POST(self) -> None:  # noqa: N802
-        if not origin_allowed(self.headers.get("Origin"), self.headers.get("Host")):
+        headers = getattr(self, "headers", {})
+        if not origin_allowed(headers.get("Origin"), headers.get("Host")):
             self._send(403, {"error": "Cross-origin request refused."}, "application/json")
+            return
+        if self.path.startswith("/api/") and not authorize_api_request(HOST, AUTH_TOKEN, headers.get("Authorization")):
+            self._send(401, {"error": "dashboard authorization required"}, "application/json")
             return
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -2624,6 +2634,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    validate_bind_configuration(HOST, AUTH_TOKEN)
     httpd = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"Cluster dashboard at http://{HOST}:{PORT}", flush=True)
     httpd.serve_forever()

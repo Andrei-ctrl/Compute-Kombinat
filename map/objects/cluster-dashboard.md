@@ -30,11 +30,14 @@ The dashboard is the coordination boundary: it turns worker observations into sa
 - `device_profiles.py` persists measured backend identity and exposes endpoint-level and
   device-level timing maps for the scheduler.
 - `worker_states.py` keeps advisory platform, capability, resource and qualification
-- `tools/windows_worker_agent.py` is an opt-in Windows registration and telemetry client. It does not start or stop llama.cpp.
   metadata separate from inference membership.
+- `tools/windows_worker_agent.py` is an opt-in Windows registration and telemetry
+  client. It does not start or stop llama.cpp.
 - `worker_registry.py` provides stable device registration, token-protected
   heartbeat/metrics lifecycle and optional atomic JSON persistence. Registration
   does not promote a worker into inference membership.
+- `security.py` requires a dashboard bearer token before a non-loopback bind is
+  allowed to serve API requests.
 - Recovery and diagnostics are separate modules consumed by the server.
 - `deploy/systemd/` contains source templates for a Linux dashboard service,
   local RPC service and ordered platform target. Templates are opt-in and do
