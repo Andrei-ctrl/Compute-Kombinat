@@ -1,0 +1,1816 @@
+{
+  "run_id": "stage_a_plus_sustained_20261217-131136_dc41bb45",
+  "started_utc": "2026-12-17T13:11:36Z",
+  "minutes": 30,
+  "max_tokens": 256,
+  "prompt": "Write a technical paragraph (~150 words) about heterogeneous CPU+GPU distributed LLM inference using RPC layer splits across two hosts.",
+  "cli": {
+    "minutes": 30,
+    "skip_load": true,
+    "max_tokens": 256,
+    "prompt_index": 0,
+    "dashboard_url": "http://127.0.0.1:8787"
+  },
+  "failure_reasons": [],
+  "inconclusive_reasons": [],
+  "rows": [
+    {
+      "i": 1,
+      "t": "2026-12-17T13:13:18Z",
+      "t_mono": 390847.9575187,
+      "ok": true,
+      "elapsed_s": 92.606,
+      "completion_tokens": 128,
+      "prompt_tokens": 62,
+      "decode_tok_s": 1.559,
+      "wall_tok_s": 1.382,
+      "ttft_ms": 11144.007,
+      "prompt_ms": 11113.481,
+      "truncated": true,
+      "empty_content": false,
+      "finish_reason": "length",
+      "max_tokens": 128,
+      "preview": "In the realm of large language model (LLM) inference, leveraging heterogeneous CPU+GPU distributed architectures can significantly enhance p",
+      "error": null
+    },
+    {
+      "i": 2,
+      "t": "2026-12-17T13:15:36Z",
+      "t_mono": 390940.5801281,
+      "ok": true,
+      "elapsed_s": 138.185,
+      "completion_tokens": 192,
+      "prompt_tokens": 64,
+      "decode_tok_s": 1.599,
+      "wall_tok_s": 1.389,
+      "ttft_ms": 18727.503,
+      "prompt_ms": 11429.662,
+      "truncated": true,
+      "empty_content": false,
+      "finish_reason": "length",
+      "max_tokens": 192,
+      "preview": "When offloading transformer layers to different memory types such as CUDA (GPU), Vulkan (GPU), and CPU RAM, the primary tradeoffs involve pe",
+      "error": null
+    },
+    {
+      "i": 3,
+      "t": "2026-12-17T13:18:32Z",
+      "t_mono": 391078.8000587,
+      "ok": true,
+      "elapsed_s": 175.785,
+      "completion_tokens": 256,
+      "prompt_tokens": 70,
+      "decode_tok_s": 1.624,
+      "wall_tok_s": 1.456,
+      "ttft_ms": 18724.358,
+      "prompt_ms": 11285.682,
+      "truncated": true,
+      "empty_content": false,
+      "finish_reason": "length",
+      "max_tokens": 256,
+      "preview": "In the context of a 14B parameter Q4_K_M model, the coordinator llama-server plays a pivotal role in orchestrating the distribution of compu",
+      "error": null
+    },
+    {
+      "i": 4,
+      "t": "2026-12-17T13:20:05Z",
+      "t_mono": 391254.6459821,
+      "ok": true,
+      "elapsed_s": 92.952,
+      "completion_tokens": 128,
+      "prompt_tokens": 62,
+      "decode_tok_s": 1.633,
+      "wall_tok_s": 1.377,
+      "ttft_ms": 15172.327,
+      "prompt_ms": 3313.354,
+      "truncated": true,
+      "empty_content": false,
+      "finish_reason": "length",
+      "max_tokens": 128,
+      "preview": "In the context of large language model (LLM) inference, a heterogeneous CPU+GPU distributed architecture leveraging Remote Procedure Call (R",
+      "error": null
+    },
+    {
+      "i": 5,
+      "t": "2026-12-17T13:22:07Z",
+      "t_mono": 391347.6107323,
+      "ok": true,
+      "elapsed_s": 121.607,
+      "completion_tokens": 168,
+      "prompt_tokens": 64,
+      "decode_tok_s": 1.612,
+      "wall_tok_s": 1.381,
+      "ttft_ms": 18014.149,
+      "prompt_ms": 11259.705,
+      "truncated": false,
+      "empty_content": false,
+      "finish_reason": "stop",
+      "max_tokens": 192,
+      "preview": "When offloading transformer layers to different memory types such as CUDA (GPU), Vulkan (GPU), and CPU RAM, the primary tradeoffs involve pe",
+      "error": null
+    },
+    {
+      "i": 6,
+      "t": "2026-12-17T13:25:04Z",
+      "t_mono": 391469.2535681,
+      "ok": true,
+      "elapsed_s": 177.38,
+      "completion_tokens": 256,
+      "prompt_tokens": 70,
+      "decode_tok_s": 1.607,
+      "wall_tok_s": 1.443,
+      "ttft_ms": 18703.637,
+      "prompt_ms": 11371.441,
+      "truncated": true,
+      "empty_content": false,
+      "finish_reason": "length",
+      "max_tokens": 256,
+      "preview": "In the context of a 14B parameter Q4_K_M model, the coordinator llama-server plays a critical role in managing the distribution of computati",
+      "error": null
+    },
+    {
+      "i": 7,
+      "t": "2026-12-17T13:26:38Z",
+      "t_mono": 391646.6714705,
+      "ok": true,
+      "elapsed_s": 93.792,
+      "completion_tokens": 128,
+      "prompt_tokens": 62,
+      "decode_tok_s": 1.626,
+      "wall_tok_s": 1.365,
+      "ttft_ms": 15701.712,
+      "prompt_ms": 3178.899,
+      "truncated": true,
+      "empty_content": false,
+      "finish_reason": "length",
+      "max_tokens": 128,
+      "preview": "In the realm of large language model (LLM) inference, leveraging heterogeneous CPU+GPU distributed architectures can significantly enhance p",
+      "error": null
+    },
+    {
+      "i": 8,
+      "t": "2026-12-17T13:28:43Z",
+      "t_mono": 391740.4924514,
+      "ok": true,
+      "elapsed_s": 125.06,
+      "completion_tokens": 167,
+      "prompt_tokens": 64,
+      "decode_tok_s": 1.559,
+      "wall_tok_s": 1.335,
+      "ttft_ms": 18577.539,
+      "prompt_ms": 11347.624,
+      "truncated": false,
+      "empty_content": false,
+      "finish_reason": "stop",
+      "max_tokens": 192,
+      "preview": "When offloading transformer layers to different memory types such as CUDA (GPU), Vulkan (GPU), and CPU RAM, the primary tradeoffs involve pe",
+      "error": null
+    },
+    {
+      "i": 9,
+      "t": "2026-12-17T13:31:52Z",
+      "t_mono": 391865.5808197,
+      "ok": true,
+      "elapsed_s": 188.443,
+      "completion_tokens": 256,
+      "prompt_tokens": 70,
+      "decode_tok_s": 1.506,
+      "wall_tok_s": 1.359,
+      "ttft_ms": 19126.461,
+      "prompt_ms": 11423.26,
+      "truncated": true,
+      "empty_content": false,
+      "finish_reason": "length",
+      "max_tokens": 256,
+      "preview": "In the context of a 14B Q4_K_M model, the coordinator llama-server plays a pivotal role in managing the distribution of computational tasks ",
+      "error": null
+    },
+    {
+      "i": 10,
+      "t": "2026-12-17T13:33:30Z",
+      "t_mono": 392054.0363521,
+      "ok": true,
+      "elapsed_s": 98.655,
+      "completion_tokens": 128,
+      "prompt_tokens": 63,
+      "decode_tok_s": 1.58,
+      "wall_tok_s": 1.297,
+      "ttft_ms": 18293.616,
+      "prompt_ms": 6534.779,
+      "truncated": true,
+      "empty_content": false,
+      "finish_reason": "length",
+      "max_tokens": 128,
+      "preview": "In the realm of large language model (LLM) inference, leveraging heterogeneous CPU+GPU distributed architectures can significantly enhance p",
+      "error": null
+    },
+    {
+      "i": 11,
+      "t": "2026-12-17T13:35:38Z",
+      "t_mono": 392152.7354227,
+      "ok": true,
+      "elapsed_s": 127.122,
+      "completion_tokens": 169,
+      "prompt_tokens": 65,
+      "decode_tok_s": 1.539,
+      "wall_tok_s": 1.329,
+      "ttft_ms": 17942.679,
+      "prompt_ms": 11288.078,
+      "truncated": false,
+      "empty_content": false,
+      "finish_reason": "stop",
+      "max_tokens": 192,
+      "preview": "When offloading transformer layers to different memory types such as CUDA (GPU), Vulkan (GPU), and CPU RAM, the primary tradeoffs involve pe",
+      "error": null
+    },
+    {
+      "i": 12,
+      "t": "2026-12-17T13:38:44Z",
+      "t_mono": 392279.8723616,
+      "ok": true,
+      "elapsed_s": 186.601,
+      "completion_tokens": 256,
+      "prompt_tokens": 71,
+      "decode_tok_s": 1.52,
+      "wall_tok_s": 1.372,
+      "ttft_ms": 18821.672,
+      "prompt_ms": 11603.726,
+      "truncated": true,
+      "empty_content": false,
+      "finish_reason": "length",
+      "max_tokens": 256,
+      "preview": "In the context of a 14 billion parameter Q4_K_M model, the coordinator llama-server plays a critical role in managing the distribution of co",
+      "error": null
+    },
+    {
+      "i": 13,
+      "t": "2026-12-17T13:40:19Z",
+      "t_mono": 392466.5014967,
+      "ok": true,
+      "elapsed_s": 94.686,
+      "completion_tokens": 128,
+      "prompt_tokens": 63,
+      "decode_tok_s": 1.573,
+      "wall_tok_s": 1.352,
+      "ttft_ms": 13966.619,
+      "prompt_ms": 3066.3,
+      "truncated": true,
+      "empty_content": false,
+      "finish_reason": "length",
+      "max_tokens": 128,
+      "preview": "In the realm of large language model (LLM) inference, leveraging heterogeneous CPU+GPU distributed architectures can significantly enhance p",
+      "error": null
+    },
+    {
+      "i": 14,
+      "t": "2026-12-17T13:42:23Z",
+      "t_mono": 392561.2127335,
+      "ok": true,
+      "elapsed_s": 123.995,
+      "completion_tokens": 167,
+      "prompt_tokens": 65,
+      "decode_tok_s": 1.563,
+      "wall_tok_s": 1.347,
+      "ttft_ms": 17816.747,
+      "prompt_ms": 11165.164,
+      "truncated": false,
+      "empty_content": false,
+      "finish_reason": "stop",
+      "max_tokens": 192,
+      "preview": "When offloading transformer layers to different memory types such as CUDA (GPU), Vulkan (GPU), and CPU RAM, the primary tradeoffs involve pe",
+      "error": null
+    }
+  ],
+  "health_start": {
+    "ok": true,
+    "body": "{\"status\":\"ok\"}"
+  },
+  "dashboard_status_start": {
+    "coordinator": {
+      "pid": 3356,
+      "running": true,
+      "ready": true,
+      "healthy": true,
+      "model": "Qwen2.5 14B Instruct Q4_K_M",
+      "rpc": [
+        "127.0.0.1:50052",
+        "100.119.147.60:50053"
+      ]
+    },
+    "workers": [
+      {
+        "name": "andruserver",
+        "endpoint": "100.119.147.60:50053",
+        "state": "READY",
+        "detail": "2 device(s)",
+        "last_ok": 1797512982.914416,
+        "membership": "IndividuallyVerified",
+        "membership_detail": "2 device(s)",
+        "inference_member": false
+      },
+      {
+        "name": "galaxy-s10",
+        "endpoint": "100.64.110.84:50052",
+        "state": "READY",
+        "detail": "1 device(s)",
+        "last_ok": 1797512982.914416,
+        "membership": "IndividuallyVerified",
+        "membership_detail": "1 device(s)",
+        "inference_member": false
+      },
+      {
+        "name": "galaxy-s23",
+        "endpoint": "100.87.95.74:50052",
+        "state": "READY",
+        "detail": "1 device(s)",
+        "last_ok": 1797512982.914416,
+        "membership": "IndividuallyVerified",
+        "membership_detail": "1 device(s)",
+        "inference_member": false
+      },
+      {
+        "name": "desktop-nbm87lt",
+        "endpoint": "127.0.0.1:50052",
+        "state": "READY",
+        "detail": "2 device(s)",
+        "last_ok": 1797512982.914416,
+        "membership": "IndividuallyVerified",
+        "membership_detail": "2 device(s)",
+        "inference_member": false
+      }
+    ],
+    "placement_check": "match",
+    "placement_verification": "runtime_verified",
+    "placement": {
+      "ok": true,
+      "mode": "max_capacity",
+      "tensor_split": "1,1,1,45",
+      "predicted_devices": [
+        {
+          "id": "RPC0",
+          "endpoint": "127.0.0.1:50052",
+          "kind": "gpu",
+          "total_mib": 2047,
+          "free_mib": 1619,
+          "usable_mib": 691.0,
+          "weight_budget_mib": 691.0,
+          "weight": 691,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ],
+          "estimated_weight_mib": 584.08984375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:127.0.0.1:50052:RPC0",
+          "predicted": true
+        },
+        {
+          "id": "RPC1",
+          "endpoint": "127.0.0.1:50052",
+          "kind": "pc-cpu",
+          "total_mib": 16269,
+          "free_mib": 6897,
+          "usable_mib": 5841.0,
+          "weight_budget_mib": 5841.0,
+          "weight": 5841,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            1,
+            2
+          ],
+          "estimated_weight_mib": 166.4140625,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:127.0.0.1:50052:RPC1",
+          "predicted": true
+        },
+        {
+          "id": "RPC2",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-gpu",
+          "total_mib": 2294,
+          "free_mib": 2232,
+          "usable_mib": 1304.0,
+          "weight_budget_mib": 1304.0,
+          "weight": 1304,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            2,
+            3
+          ],
+          "estimated_weight_mib": 166.4140625,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC2",
+          "predicted": true
+        },
+        {
+          "id": "RPC3",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-cpu",
+          "total_mib": 15880,
+          "free_mib": 15880,
+          "usable_mib": 14824.0,
+          "weight_budget_mib": 14824.0,
+          "weight": 14824,
+          "share": 0.9375,
+          "split": 45,
+          "layers": 45,
+          "layer_range": [
+            3,
+            48
+          ],
+          "estimated_weight_mib": 7649.12109375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC3",
+          "predicted": true
+        }
+      ],
+      "devices": [
+        {
+          "id": "RPC0",
+          "endpoint": "127.0.0.1:50052",
+          "kind": "gpu",
+          "total_mib": 2047,
+          "free_mib": 1619,
+          "usable_mib": 691.0,
+          "weight_budget_mib": 691.0,
+          "weight": 691,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ],
+          "estimated_weight_mib": 584.08984375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:127.0.0.1:50052:RPC0",
+          "predicted": true
+        },
+        {
+          "id": "RPC1",
+          "endpoint": "127.0.0.1:50052",
+          "kind": "pc-cpu",
+          "total_mib": 16269,
+          "free_mib": 6897,
+          "usable_mib": 5841.0,
+          "weight_budget_mib": 5841.0,
+          "weight": 5841,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            1,
+            2
+          ],
+          "estimated_weight_mib": 166.4140625,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:127.0.0.1:50052:RPC1",
+          "predicted": true
+        },
+        {
+          "id": "RPC2",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-gpu",
+          "total_mib": 2294,
+          "free_mib": 2232,
+          "usable_mib": 1304.0,
+          "weight_budget_mib": 1304.0,
+          "weight": 1304,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            2,
+            3
+          ],
+          "estimated_weight_mib": 166.4140625,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC2",
+          "predicted": true
+        },
+        {
+          "id": "RPC3",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-cpu",
+          "total_mib": 15880,
+          "free_mib": 15880,
+          "usable_mib": 14824.0,
+          "weight_budget_mib": 14824.0,
+          "weight": 14824,
+          "share": 0.9375,
+          "split": 45,
+          "layers": 45,
+          "layer_range": [
+            3,
+            48
+          ],
+          "estimated_weight_mib": 7649.12109375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC3",
+          "predicted": true
+        }
+      ],
+      "excluded": [],
+      "n_layers": 48,
+      "estimated_time_ms": 56.0,
+      "rpc_overhead_ms": 8.0,
+      "need_mib": 9462.0390625,
+      "weight_mib": 8566.0390625,
+      "kv_mib": 896.0,
+      "margin_mib": 256.0,
+      "have_mib": 22660.0,
+      "min_devices": 2,
+      "error": "",
+      "predicted": true
+    },
+    "actual_allocation": {
+      "tensor_split": "1,1,1,45",
+      "devices": [
+        {
+          "id": "RPC0",
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ]
+        },
+        {
+          "id": "RPC1",
+          "layers": 1,
+          "layer_range": [
+            1,
+            2
+          ]
+        },
+        {
+          "id": "RPC2",
+          "layers": 1,
+          "layer_range": [
+            2,
+            3
+          ]
+        },
+        {
+          "id": "RPC3",
+          "layers": 45,
+          "layer_range": [
+            3,
+            48
+          ]
+        }
+      ],
+      "source": "health_verified",
+      "verification": "runtime_verified",
+      "evidence": "health_poll_after_accepted_launch"
+    },
+    "ok": true,
+    "reasons": []
+  },
+  "skip_load_identity": {
+    "expected": {
+      "rpc": [
+        "127.0.0.1:50052",
+        "100.119.147.60:50053"
+      ],
+      "device": [
+        "RPC0",
+        "RPC1",
+        "RPC2",
+        "RPC3"
+      ],
+      "ctx": 2048,
+      "batch": 128,
+      "ubatch": 64,
+      "np": 1,
+      "model_path": "D:\\models\\Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+      "tensor_split": null,
+      "source": "expected_stage_a"
+    },
+    "actual": {
+      "rpc": [
+        "127.0.0.1:50052",
+        "100.119.147.60:50053"
+      ],
+      "device": [
+        "RPC0",
+        "RPC1",
+        "RPC2",
+        "RPC3"
+      ],
+      "ctx": 2048,
+      "batch": 128,
+      "ubatch": 64,
+      "np": 1,
+      "model_path": "D:\\models\\Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+      "tensor_split": "1,1,1,45",
+      "source": "status_dict+props+launch_command"
+    },
+    "ok": true,
+    "reasons": []
+  },
+  "meta": {
+    "flags": {
+      "minutes": 30,
+      "skip_load": true,
+      "max_tokens": 256,
+      "prompt_index": 0,
+      "dashboard_url": "http://127.0.0.1:8787"
+    },
+    "rpc": "127.0.0.1:50052,100.119.147.60:50053",
+    "device": "RPC0,RPC1,RPC2,RPC3",
+    "device_order": [
+      "RPC0",
+      "RPC1",
+      "RPC2",
+      "RPC3"
+    ],
+    "ctx": 2048,
+    "batch": 128,
+    "ubatch": 64,
+    "np": 1,
+    "model_spec": "qwen2.5-14b-instruct-q4_k_m",
+    "model_path": "D:\\models\\Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+    "model_sha256_prefix": "sha256-prefix:e9eff171f2f7245a8e98d71e88f48c41344087d347da6c31af5a3a0532ea99b0",
+    "binary": "C:\\Users\\andru\\llama-b11200-win-cuda\\llama-server.exe",
+    "binary_sha256": "sha256:506ea41dbf92e622ab5cffaf312184e112510fdcfd31cd385c7a80024146a916",
+    "pid": 3356,
+    "placement": {
+      "ok": true,
+      "mode": "max_capacity",
+      "tensor_split": "1,1,1,45",
+      "predicted_devices": [
+        {
+          "id": "RPC0",
+          "endpoint": "127.0.0.1:50052",
+          "kind": "gpu",
+          "total_mib": 2047,
+          "free_mib": 1619,
+          "usable_mib": 691.0,
+          "weight_budget_mib": 691.0,
+          "weight": 691,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ],
+          "estimated_weight_mib": 584.08984375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:127.0.0.1:50052:RPC0",
+          "predicted": true
+        },
+        {
+          "id": "RPC1",
+          "endpoint": "127.0.0.1:50052",
+          "kind": "pc-cpu",
+          "total_mib": 16269,
+          "free_mib": 6897,
+          "usable_mib": 5841.0,
+          "weight_budget_mib": 5841.0,
+          "weight": 5841,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            1,
+            2
+          ],
+          "estimated_weight_mib": 166.4140625,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:127.0.0.1:50052:RPC1",
+          "predicted": true
+        },
+        {
+          "id": "RPC2",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-gpu",
+          "total_mib": 2294,
+          "free_mib": 2232,
+          "usable_mib": 1304.0,
+          "weight_budget_mib": 1304.0,
+          "weight": 1304,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            2,
+            3
+          ],
+          "estimated_weight_mib": 166.4140625,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC2",
+          "predicted": true
+        },
+        {
+          "id": "RPC3",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-cpu",
+          "total_mib": 15880,
+          "free_mib": 15880,
+          "usable_mib": 14824.0,
+          "weight_budget_mib": 14824.0,
+          "weight": 14824,
+          "share": 0.9375,
+          "split": 45,
+          "layers": 45,
+          "layer_range": [
+            3,
+            48
+          ],
+          "estimated_weight_mib": 7649.12109375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC3",
+          "predicted": true
+        }
+      ],
+      "devices": [
+        {
+          "id": "RPC0",
+          "endpoint": "127.0.0.1:50052",
+          "kind": "gpu",
+          "total_mib": 2047,
+          "free_mib": 1619,
+          "usable_mib": 691.0,
+          "weight_budget_mib": 691.0,
+          "weight": 691,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ],
+          "estimated_weight_mib": 584.08984375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:127.0.0.1:50052:RPC0",
+          "predicted": true
+        },
+        {
+          "id": "RPC1",
+          "endpoint": "127.0.0.1:50052",
+          "kind": "pc-cpu",
+          "total_mib": 16269,
+          "free_mib": 6897,
+          "usable_mib": 5841.0,
+          "weight_budget_mib": 5841.0,
+          "weight": 5841,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            1,
+            2
+          ],
+          "estimated_weight_mib": 166.4140625,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:127.0.0.1:50052:RPC1",
+          "predicted": true
+        },
+        {
+          "id": "RPC2",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-gpu",
+          "total_mib": 2294,
+          "free_mib": 2232,
+          "usable_mib": 1304.0,
+          "weight_budget_mib": 1304.0,
+          "weight": 1304,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            2,
+            3
+          ],
+          "estimated_weight_mib": 166.4140625,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC2",
+          "predicted": true
+        },
+        {
+          "id": "RPC3",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-cpu",
+          "total_mib": 15880,
+          "free_mib": 15880,
+          "usable_mib": 14824.0,
+          "weight_budget_mib": 14824.0,
+          "weight": 14824,
+          "share": 0.9375,
+          "split": 45,
+          "layers": 45,
+          "layer_range": [
+            3,
+            48
+          ],
+          "estimated_weight_mib": 7649.12109375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC3",
+          "predicted": true
+        }
+      ],
+      "excluded": [],
+      "n_layers": 48,
+      "estimated_time_ms": 56.0,
+      "rpc_overhead_ms": 8.0,
+      "need_mib": 9462.0390625,
+      "weight_mib": 8566.0390625,
+      "kv_mib": 896.0,
+      "margin_mib": 256.0,
+      "have_mib": 22660.0,
+      "min_devices": 2,
+      "error": "",
+      "predicted": true
+    },
+    "predicted": {
+      "mode": "max_capacity",
+      "tensor_split": "1,1,1,45",
+      "devices": [
+        {
+          "id": "RPC0",
+          "endpoint": "127.0.0.1:50052",
+          "kind": "gpu",
+          "total_mib": 2047,
+          "free_mib": 1619,
+          "usable_mib": 691.0,
+          "weight_budget_mib": 691.0,
+          "weight": 691,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ],
+          "estimated_weight_mib": 584.08984375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:127.0.0.1:50052:RPC0",
+          "predicted": true
+        },
+        {
+          "id": "RPC1",
+          "endpoint": "127.0.0.1:50052",
+          "kind": "pc-cpu",
+          "total_mib": 16269,
+          "free_mib": 6897,
+          "usable_mib": 5841.0,
+          "weight_budget_mib": 5841.0,
+          "weight": 5841,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            1,
+            2
+          ],
+          "estimated_weight_mib": 166.4140625,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:127.0.0.1:50052:RPC1",
+          "predicted": true
+        },
+        {
+          "id": "RPC2",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-gpu",
+          "total_mib": 2294,
+          "free_mib": 2232,
+          "usable_mib": 1304.0,
+          "weight_budget_mib": 1304.0,
+          "weight": 1304,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            2,
+            3
+          ],
+          "estimated_weight_mib": 166.4140625,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC2",
+          "predicted": true
+        },
+        {
+          "id": "RPC3",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-cpu",
+          "total_mib": 15880,
+          "free_mib": 15880,
+          "usable_mib": 14824.0,
+          "weight_budget_mib": 14824.0,
+          "weight": 14824,
+          "share": 0.9375,
+          "split": 45,
+          "layers": 45,
+          "layer_range": [
+            3,
+            48
+          ],
+          "estimated_weight_mib": 7649.12109375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC3",
+          "predicted": true
+        }
+      ],
+      "excluded": [],
+      "estimated_time_ms": 56.0,
+      "n_layers": 48
+    },
+    "actual_allocation": {
+      "tensor_split": "1,1,1,45",
+      "devices": [
+        {
+          "id": "RPC0",
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ]
+        },
+        {
+          "id": "RPC1",
+          "layers": 1,
+          "layer_range": [
+            1,
+            2
+          ]
+        },
+        {
+          "id": "RPC2",
+          "layers": 1,
+          "layer_range": [
+            2,
+            3
+          ]
+        },
+        {
+          "id": "RPC3",
+          "layers": 45,
+          "layer_range": [
+            3,
+            48
+          ]
+        }
+      ],
+      "source": "health_verified",
+      "verification": "runtime_verified",
+      "evidence": "health_poll_after_accepted_launch"
+    },
+    "tensor_split": "1,1,1,45",
+    "placement_match": true,
+    "diagnostics_session": "D:\\models\\diagnostics\\load-20261217-140947-qwen2-5-14b-instruct-q4_k_m",
+    "log_tail": [
+      "30.31.893.979 I slot print_timing: id  0 | task 2247 |        eval time =   80719.13 ms /   128 tokens (  635.58 ms per token,     1.57 tokens per second)",
+      "30.31.893.981 I slot print_timing: id  0 | task 2247 |       total time =   83785.43 ms /   135 tokens",
+      "30.31.893.982 I slot print_timing: id  0 | task 2247 |    graphs reused =       2331",
+      "30.31.894.025 I slot      release: id  0 | task 2247 | stop processing: n_tokens = 190, truncated = 0",
+      "30.31.934.236 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.369 (> 0.100 thold), f_keep = 0.126",
+      "30.38.570.768 I slot launch_slot_: id  0 | task 2376 | processing task, is_child = 0",
+      "31.53.361.153 I slot print_timing: id  0 | task 2376 | n_gen =    100, tg =   1.56 t/s, tg_3s =   1.57 t/s",
+      "31.56.909.953 I slot print_timing: id  0 | task 2376 | n_gen =    106, tg =   1.56 t/s, tg_3s =   1.69 t/s",
+      "32.00.474.111 I slot print_timing: id  0 | task 2376 | n_gen =    112, tg =   1.57 t/s, tg_3s =   1.68 t/s",
+      "32.03.555.265 I slot print_timing: id  0 | task 2376 | n_gen =    117, tg =   1.57 t/s, tg_3s =   1.62 t/s",
+      "32.06.634.689 I slot print_timing: id  0 | task 2376 | n_gen =    122, tg =   1.57 t/s, tg_3s =   1.62 t/s",
+      "32.09.869.819 I slot print_timing: id  0 | task 2376 | n_gen =    127, tg =   1.57 t/s, tg_3s =   1.55 t/s",
+      "32.13.081.786 I slot print_timing: id  0 | task 2376 | n_gen =    132, tg =   1.57 t/s, tg_3s =   1.56 t/s",
+      "32.16.328.032 I slot print_timing: id  0 | task 2376 | n_gen =    137, tg =   1.57 t/s, tg_3s =   1.54 t/s",
+      "32.19.559.170 I slot print_timing: id  0 | task 2376 | n_gen =    142, tg =   1.57 t/s, tg_3s =   1.55 t/s",
+      "32.22.801.546 I slot print_timing: id  0 | task 2376 | n_gen =    147, tg =   1.57 t/s, tg_3s =   1.54 t/s",
+      "32.26.123.833 I slot print_timing: id  0 | task 2376 | n_gen =    152, tg =   1.57 t/s, tg_3s =   1.50 t/s",
+      "32.29.335.792 I slot print_timing: id  0 | task 2376 | n_gen =    157, tg =   1.57 t/s, tg_3s =   1.56 t/s",
+      "32.32.656.441 I slot print_timing: id  0 | task 2376 | n_gen =    162, tg =   1.56 t/s, tg_3s =   1.51 t/s",
+      "32.35.913.963 I slot print_timing: id  0 | task 2376 | prompt eval time =   11165.16 ms /    41 tokens (  272.32 ms per token,     3.67 tokens per second)",
+      "32.35.913.969 I slot print_timing: id  0 | task 2376 |        eval time =  106177.99 ms /   167 tokens (  639.63 ms per token,     1.56 tokens per second)",
+      "32.35.913.971 I slot print_timing: id  0 | task 2376 |       total time =  117343.16 ms /   208 tokens",
+      "32.35.913.972 I slot print_timing: id  0 | task 2376 |    graphs reused =       2496",
+      "32.35.913.992 I slot      release: id  0 | task 2376 | stop processing: n_tokens = 231, truncated = 0"
+    ]
+  },
+  "warmup": {
+    "ok": true,
+    "http": 200,
+    "elapsed_s": 9.464,
+    "completion_tokens": 2,
+    "prompt_tokens": 32,
+    "wall_tok_s": 0.211,
+    "decode_tok_s": 1.247,
+    "prompt_tok_s": 3.713,
+    "prompt_ms": 8617.574,
+    "predicted_ms": 801.767,
+    "ttft_ms": 8660.78,
+    "finish_reason": "stop",
+    "truncated": false,
+    "empty_content": false,
+    "content_len": 2,
+    "preview": "OK",
+    "prompt": "Say OK.",
+    "max_tokens": 8,
+    "failure_reason": null,
+    "timings": {
+      "cache_n": 0,
+      "prompt_n": 32,
+      "prompt_ms": 8617.574,
+      "prompt_per_token_ms": 269.2991875,
+      "prompt_per_second": 3.713342061234403,
+      "predicted_n": 2,
+      "predicted_ms": 801.767,
+      "predicted_per_token_ms": 801.767,
+      "predicted_per_second": 1.2472451472809432
+    },
+    "usage": {
+      "completion_tokens": 2,
+      "prompt_tokens": 32,
+      "total_tokens": 34,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    }
+  },
+  "dashboard_status_last": {
+    "coordinator": {
+      "pid": 3356,
+      "running": true,
+      "ready": true,
+      "healthy": true,
+      "model": "Qwen2.5 14B Instruct Q4_K_M",
+      "rpc": [
+        "127.0.0.1:50052",
+        "100.119.147.60:50053"
+      ]
+    },
+    "workers": [
+      {
+        "name": "andruserver",
+        "endpoint": "100.119.147.60:50053",
+        "state": "READY",
+        "detail": "active in verified coordinator placement",
+        "last_ok": 1797512982.914416,
+        "membership": "InferenceQualified",
+        "membership_detail": "verified coordinator placement",
+        "inference_member": false
+      },
+      {
+        "name": "galaxy-s10",
+        "endpoint": "100.64.110.84:50052",
+        "state": "READY",
+        "detail": "1 device(s)",
+        "last_ok": 1797514903.7335198,
+        "membership": "IndividuallyVerified",
+        "membership_detail": "1 device(s)",
+        "inference_member": false
+      },
+      {
+        "name": "galaxy-s23",
+        "endpoint": "100.87.95.74:50052",
+        "state": "READY",
+        "detail": "1 device(s)",
+        "last_ok": 1797514903.7335198,
+        "membership": "IndividuallyVerified",
+        "membership_detail": "1 device(s)",
+        "inference_member": false
+      },
+      {
+        "name": "desktop-nbm87lt",
+        "endpoint": "127.0.0.1:50052",
+        "state": "READY",
+        "detail": "active in verified coordinator placement",
+        "last_ok": 1797512982.914416,
+        "membership": "InferenceQualified",
+        "membership_detail": "verified coordinator placement",
+        "inference_member": false
+      }
+    ],
+    "placement_check": "match",
+    "placement_verification": "runtime_verified",
+    "placement": {
+      "ok": true,
+      "mode": "max_capacity",
+      "tensor_split": "1,1,1,45",
+      "predicted_devices": [
+        {
+          "id": "RPC0",
+          "endpoint": "127.0.0.1:50052",
+          "kind": "gpu",
+          "total_mib": 2047,
+          "free_mib": 1619,
+          "usable_mib": 691.0,
+          "weight_budget_mib": 691.0,
+          "weight": 691,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ],
+          "estimated_weight_mib": 584.08984375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:127.0.0.1:50052:RPC0",
+          "predicted": true
+        },
+        {
+          "id": "RPC1",
+          "endpoint": "127.0.0.1:50052",
+          "kind": "pc-cpu",
+          "total_mib": 16269,
+          "free_mib": 6897,
+          "usable_mib": 5841.0,
+          "weight_budget_mib": 5841.0,
+          "weight": 5841,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            1,
+            2
+          ],
+          "estimated_weight_mib": 166.4140625,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:127.0.0.1:50052:RPC1",
+          "predicted": true
+        },
+        {
+          "id": "RPC2",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-gpu",
+          "total_mib": 2294,
+          "free_mib": 2232,
+          "usable_mib": 1304.0,
+          "weight_budget_mib": 1304.0,
+          "weight": 1304,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            2,
+            3
+          ],
+          "estimated_weight_mib": 166.4140625,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC2",
+          "predicted": true
+        },
+        {
+          "id": "RPC3",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-cpu",
+          "total_mib": 15880,
+          "free_mib": 15880,
+          "usable_mib": 14824.0,
+          "weight_budget_mib": 14824.0,
+          "weight": 14824,
+          "share": 0.9375,
+          "split": 45,
+          "layers": 45,
+          "layer_range": [
+            3,
+            48
+          ],
+          "estimated_weight_mib": 7649.12109375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC3",
+          "predicted": true
+        }
+      ],
+      "devices": [
+        {
+          "id": "RPC0",
+          "endpoint": "127.0.0.1:50052",
+          "kind": "gpu",
+          "total_mib": 2047,
+          "free_mib": 1619,
+          "usable_mib": 691.0,
+          "weight_budget_mib": 691.0,
+          "weight": 691,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ],
+          "estimated_weight_mib": 584.08984375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:127.0.0.1:50052:RPC0",
+          "predicted": true
+        },
+        {
+          "id": "RPC1",
+          "endpoint": "127.0.0.1:50052",
+          "kind": "pc-cpu",
+          "total_mib": 16269,
+          "free_mib": 6897,
+          "usable_mib": 5841.0,
+          "weight_budget_mib": 5841.0,
+          "weight": 5841,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            1,
+            2
+          ],
+          "estimated_weight_mib": 166.4140625,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:127.0.0.1:50052:RPC1",
+          "predicted": true
+        },
+        {
+          "id": "RPC2",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-gpu",
+          "total_mib": 2294,
+          "free_mib": 2232,
+          "usable_mib": 1304.0,
+          "weight_budget_mib": 1304.0,
+          "weight": 1304,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            2,
+            3
+          ],
+          "estimated_weight_mib": 166.4140625,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC2",
+          "predicted": true
+        },
+        {
+          "id": "RPC3",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-cpu",
+          "total_mib": 15880,
+          "free_mib": 15880,
+          "usable_mib": 14824.0,
+          "weight_budget_mib": 14824.0,
+          "weight": 14824,
+          "share": 0.9375,
+          "split": 45,
+          "layers": 45,
+          "layer_range": [
+            3,
+            48
+          ],
+          "estimated_weight_mib": 7649.12109375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC3",
+          "predicted": true
+        }
+      ],
+      "excluded": [],
+      "n_layers": 48,
+      "estimated_time_ms": 56.0,
+      "rpc_overhead_ms": 8.0,
+      "need_mib": 9462.0390625,
+      "weight_mib": 8566.0390625,
+      "kv_mib": 896.0,
+      "margin_mib": 256.0,
+      "have_mib": 22660.0,
+      "min_devices": 2,
+      "error": "",
+      "predicted": true
+    },
+    "actual_allocation": {
+      "tensor_split": "1,1,1,45",
+      "devices": [
+        {
+          "id": "RPC0",
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ]
+        },
+        {
+          "id": "RPC1",
+          "layers": 1,
+          "layer_range": [
+            1,
+            2
+          ]
+        },
+        {
+          "id": "RPC2",
+          "layers": 1,
+          "layer_range": [
+            2,
+            3
+          ]
+        },
+        {
+          "id": "RPC3",
+          "layers": 45,
+          "layer_range": [
+            3,
+            48
+          ]
+        }
+      ],
+      "source": "health_verified",
+      "verification": "runtime_verified",
+      "evidence": "health_poll_after_accepted_launch"
+    },
+    "ok": true,
+    "reasons": []
+  },
+  "identity_status_last": {
+    "expected": {
+      "rpc": [
+        "127.0.0.1:50052",
+        "100.119.147.60:50053"
+      ],
+      "device": [
+        "RPC0",
+        "RPC1",
+        "RPC2",
+        "RPC3"
+      ],
+      "ctx": 2048,
+      "batch": 128,
+      "ubatch": 64,
+      "np": 1,
+      "model_path": "D:\\models\\Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+      "tensor_split": null,
+      "source": "expected_stage_a"
+    },
+    "actual": {
+      "rpc": [
+        "127.0.0.1:50052",
+        "100.119.147.60:50053"
+      ],
+      "device": [
+        "RPC0",
+        "RPC1",
+        "RPC2",
+        "RPC3"
+      ],
+      "ctx": 2048,
+      "batch": 128,
+      "ubatch": 64,
+      "np": 1,
+      "model_path": "D:\\models\\Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+      "tensor_split": "1,1,1,45",
+      "source": "status_dict+props+launch_command"
+    },
+    "ok": true,
+    "reasons": []
+  },
+  "duty_cycle": {
+    "wall_elapsed_s": 1837.265,
+    "request_time_s": 1836.869,
+    "idle_time_s": 0.396,
+    "duty_cycle": 0.9998,
+    "n_requests": 14,
+    "n_ok": 14,
+    "n_fail": 0
+  },
+  "summary": {
+    "n": 14,
+    "n_ok": 14,
+    "n_fail": 0,
+    "n_truncated": 10,
+    "n_empty": 0,
+    "wall_median_s": 124.528,
+    "wall_mean_s": 131.205,
+    "decode_tok_s_median": 1.577,
+    "decode_tok_s_mean": 1.579,
+    "wall_tok_s_median": 1.369,
+    "ttft_ms_median": 18153.882,
+    "completion_tokens_total": 2527,
+    "all_ok": true
+  },
+  "decode_drop": {
+    "window_minutes": 10.0,
+    "first_n": 5,
+    "last_n": 5,
+    "first_median": 1.612,
+    "last_median": 1.563,
+    "drop_ratio": 0.0304,
+    "drop_pct": 3.04,
+    "exceeds_threshold": false,
+    "threshold": 0.1
+  },
+  "crash": false,
+  "pid_changed": false,
+  "identity_changed": false,
+  "health_end": {
+    "ok": true,
+    "body": "{\"status\":\"ok\"}"
+  },
+  "dashboard_status_end": {
+    "coordinator": {
+      "pid": 3356,
+      "running": true,
+      "ready": true,
+      "healthy": true,
+      "model": "Qwen2.5 14B Instruct Q4_K_M",
+      "rpc": [
+        "127.0.0.1:50052",
+        "100.119.147.60:50053"
+      ]
+    },
+    "workers": [
+      {
+        "name": "andruserver",
+        "endpoint": "100.119.147.60:50053",
+        "state": "READY",
+        "detail": "active in verified coordinator placement",
+        "last_ok": 1797512982.914416,
+        "membership": "InferenceQualified",
+        "membership_detail": "verified coordinator placement",
+        "inference_member": false
+      },
+      {
+        "name": "galaxy-s10",
+        "endpoint": "100.64.110.84:50052",
+        "state": "READY",
+        "detail": "1 device(s)",
+        "last_ok": 1797514903.7335198,
+        "membership": "IndividuallyVerified",
+        "membership_detail": "1 device(s)",
+        "inference_member": false
+      },
+      {
+        "name": "galaxy-s23",
+        "endpoint": "100.87.95.74:50052",
+        "state": "READY",
+        "detail": "1 device(s)",
+        "last_ok": 1797514903.7335198,
+        "membership": "IndividuallyVerified",
+        "membership_detail": "1 device(s)",
+        "inference_member": false
+      },
+      {
+        "name": "desktop-nbm87lt",
+        "endpoint": "127.0.0.1:50052",
+        "state": "READY",
+        "detail": "active in verified coordinator placement",
+        "last_ok": 1797512982.914416,
+        "membership": "InferenceQualified",
+        "membership_detail": "verified coordinator placement",
+        "inference_member": false
+      }
+    ],
+    "placement_check": "match",
+    "placement_verification": "runtime_verified",
+    "placement": {
+      "ok": true,
+      "mode": "max_capacity",
+      "tensor_split": "1,1,1,45",
+      "predicted_devices": [
+        {
+          "id": "RPC0",
+          "endpoint": "127.0.0.1:50052",
+          "kind": "gpu",
+          "total_mib": 2047,
+          "free_mib": 1619,
+          "usable_mib": 691.0,
+          "weight_budget_mib": 691.0,
+          "weight": 691,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ],
+          "estimated_weight_mib": 584.08984375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:127.0.0.1:50052:RPC0",
+          "predicted": true
+        },
+        {
+          "id": "RPC1",
+          "endpoint": "127.0.0.1:50052",
+          "kind": "pc-cpu",
+          "total_mib": 16269,
+          "free_mib": 6897,
+          "usable_mib": 5841.0,
+          "weight_budget_mib": 5841.0,
+          "weight": 5841,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            1,
+            2
+          ],
+          "estimated_weight_mib": 166.4140625,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:127.0.0.1:50052:RPC1",
+          "predicted": true
+        },
+        {
+          "id": "RPC2",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-gpu",
+          "total_mib": 2294,
+          "free_mib": 2232,
+          "usable_mib": 1304.0,
+          "weight_budget_mib": 1304.0,
+          "weight": 1304,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            2,
+            3
+          ],
+          "estimated_weight_mib": 166.4140625,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC2",
+          "predicted": true
+        },
+        {
+          "id": "RPC3",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-cpu",
+          "total_mib": 15880,
+          "free_mib": 15880,
+          "usable_mib": 14824.0,
+          "weight_budget_mib": 14824.0,
+          "weight": 14824,
+          "share": 0.9375,
+          "split": 45,
+          "layers": 45,
+          "layer_range": [
+            3,
+            48
+          ],
+          "estimated_weight_mib": 7649.12109375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC3",
+          "predicted": true
+        }
+      ],
+      "devices": [
+        {
+          "id": "RPC0",
+          "endpoint": "127.0.0.1:50052",
+          "kind": "gpu",
+          "total_mib": 2047,
+          "free_mib": 1619,
+          "usable_mib": 691.0,
+          "weight_budget_mib": 691.0,
+          "weight": 691,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ],
+          "estimated_weight_mib": 584.08984375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:127.0.0.1:50052:RPC0",
+          "predicted": true
+        },
+        {
+          "id": "RPC1",
+          "endpoint": "127.0.0.1:50052",
+          "kind": "pc-cpu",
+          "total_mib": 16269,
+          "free_mib": 6897,
+          "usable_mib": 5841.0,
+          "weight_budget_mib": 5841.0,
+          "weight": 5841,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            1,
+            2
+          ],
+          "estimated_weight_mib": 166.4140625,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:127.0.0.1:50052:RPC1",
+          "predicted": true
+        },
+        {
+          "id": "RPC2",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-gpu",
+          "total_mib": 2294,
+          "free_mib": 2232,
+          "usable_mib": 1304.0,
+          "weight_budget_mib": 1304.0,
+          "weight": 1304,
+          "share": 0.020833333333333332,
+          "split": 1,
+          "layers": 1,
+          "layer_range": [
+            2,
+            3
+          ],
+          "estimated_weight_mib": 166.4140625,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC2",
+          "predicted": true
+        },
+        {
+          "id": "RPC3",
+          "endpoint": "100.119.147.60:50053",
+          "kind": "server-cpu",
+          "total_mib": 15880,
+          "free_mib": 15880,
+          "usable_mib": 14824.0,
+          "weight_budget_mib": 14824.0,
+          "weight": 14824,
+          "share": 0.9375,
+          "split": 45,
+          "layers": 45,
+          "layer_range": [
+            3,
+            48
+          ],
+          "estimated_weight_mib": 7649.12109375,
+          "layer_ms": null,
+          "rpc_rtt_ms": null,
+          "shared_group": "device:100.119.147.60:50053:RPC3",
+          "predicted": true
+        }
+      ],
+      "excluded": [],
+      "n_layers": 48,
+      "estimated_time_ms": 56.0,
+      "rpc_overhead_ms": 8.0,
+      "need_mib": 9462.0390625,
+      "weight_mib": 8566.0390625,
+      "kv_mib": 896.0,
+      "margin_mib": 256.0,
+      "have_mib": 22660.0,
+      "min_devices": 2,
+      "error": "",
+      "predicted": true
+    },
+    "actual_allocation": {
+      "tensor_split": "1,1,1,45",
+      "devices": [
+        {
+          "id": "RPC0",
+          "layers": 1,
+          "layer_range": [
+            0,
+            1
+          ]
+        },
+        {
+          "id": "RPC1",
+          "layers": 1,
+          "layer_range": [
+            1,
+            2
+          ]
+        },
+        {
+          "id": "RPC2",
+          "layers": 1,
+          "layer_range": [
+            2,
+            3
+          ]
+        },
+        {
+          "id": "RPC3",
+          "layers": 45,
+          "layer_range": [
+            3,
+            48
+          ]
+        }
+      ],
+      "source": "health_verified",
+      "verification": "runtime_verified",
+      "evidence": "health_poll_after_accepted_launch"
+    },
+    "ok": true,
+    "reasons": []
+  },
+  "identity_status_end": {
+    "expected": {
+      "rpc": [
+        "127.0.0.1:50052",
+        "100.119.147.60:50053"
+      ],
+      "device": [
+        "RPC0",
+        "RPC1",
+        "RPC2",
+        "RPC3"
+      ],
+      "ctx": 2048,
+      "batch": 128,
+      "ubatch": 64,
+      "np": 1,
+      "model_path": "D:\\models\\Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+      "tensor_split": null,
+      "source": "expected_stage_a"
+    },
+    "actual": {
+      "rpc": [
+        "127.0.0.1:50052",
+        "100.119.147.60:50053"
+      ],
+      "device": [
+        "RPC0",
+        "RPC1",
+        "RPC2",
+        "RPC3"
+      ],
+      "ctx": 2048,
+      "batch": 128,
+      "ubatch": 64,
+      "np": 1,
+      "model_path": "D:\\models\\Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+      "tensor_split": "1,1,1,45",
+      "source": "status_dict+props+launch_command"
+    },
+    "ok": true,
+    "reasons": []
+  },
+  "log_tail": [
+    "30.31.893.979 I slot print_timing: id  0 | task 2247 |        eval time =   80719.13 ms /   128 tokens (  635.58 ms per token,     1.57 tokens per second)",
+    "30.31.893.981 I slot print_timing: id  0 | task 2247 |       total time =   83785.43 ms /   135 tokens",
+    "30.31.893.982 I slot print_timing: id  0 | task 2247 |    graphs reused =       2331",
+    "30.31.894.025 I slot      release: id  0 | task 2247 | stop processing: n_tokens = 190, truncated = 0",
+    "30.31.934.236 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.369 (> 0.100 thold), f_keep = 0.126",
+    "30.38.570.768 I slot launch_slot_: id  0 | task 2376 | processing task, is_child = 0",
+    "31.53.361.153 I slot print_timing: id  0 | task 2376 | n_gen =    100, tg =   1.56 t/s, tg_3s =   1.57 t/s",
+    "31.56.909.953 I slot print_timing: id  0 | task 2376 | n_gen =    106, tg =   1.56 t/s, tg_3s =   1.69 t/s",
+    "32.00.474.111 I slot print_timing: id  0 | task 2376 | n_gen =    112, tg =   1.57 t/s, tg_3s =   1.68 t/s",
+    "32.03.555.265 I slot print_timing: id  0 | task 2376 | n_gen =    117, tg =   1.57 t/s, tg_3s =   1.62 t/s",
+    "32.06.634.689 I slot print_timing: id  0 | task 2376 | n_gen =    122, tg =   1.57 t/s, tg_3s =   1.62 t/s",
+    "32.09.869.819 I slot print_timing: id  0 | task 2376 | n_gen =    127, tg =   1.57 t/s, tg_3s =   1.55 t/s",
+    "32.13.081.786 I slot print_timing: id  0 | task 2376 | n_gen =    132, tg =   1.57 t/s, tg_3s =   1.56 t/s",
+    "32.16.328.032 I slot print_timing: id  0 | task 2376 | n_gen =    137, tg =   1.57 t/s, tg_3s =   1.54 t/s",
+    "32.19.559.170 I slot print_timing: id  0 | task 2376 | n_gen =    142, tg =   1.57 t/s, tg_3s =   1.55 t/s",
+    "32.22.801.546 I slot print_timing: id  0 | task 2376 | n_gen =    147, tg =   1.57 t/s, tg_3s =   1.54 t/s",
+    "32.26.123.833 I slot print_timing: id  0 | task 2376 | n_gen =    152, tg =   1.57 t/s, tg_3s =   1.50 t/s",
+    "32.29.335.792 I slot print_timing: id  0 | task 2376 | n_gen =    157, tg =   1.57 t/s, tg_3s =   1.56 t/s",
+    "32.32.656.441 I slot print_timing: id  0 | task 2376 | n_gen =    162, tg =   1.56 t/s, tg_3s =   1.51 t/s",
+    "32.35.913.963 I slot print_timing: id  0 | task 2376 | prompt eval time =   11165.16 ms /    41 tokens (  272.32 ms per token,     3.67 tokens per second)",
+    "32.35.913.969 I slot print_timing: id  0 | task 2376 |        eval time =  106177.99 ms /   167 tokens (  639.63 ms per token,     1.56 tokens per second)",
+    "32.35.913.971 I slot print_timing: id  0 | task 2376 |       total time =  117343.16 ms /   208 tokens",
+    "32.35.913.972 I slot print_timing: id  0 | task 2376 |    graphs reused =       2496",
+    "32.35.913.992 I slot      release: id  0 | task 2376 | stop processing: n_tokens = 231, truncated = 0"
+  ],
+  "ended_utc": "2026-12-17T13:42:23Z",
+  "duration_s": 1837.265,
+  "duration_reached": true,
+  "checks": {
+    "health_start_end": true,
+    "all_requests_valid": true,
+    "no_crash": true,
+    "pid_stable": true,
+    "identity_stable": true,
+    "dashboard_status_available": true,
+    "actual_placement_verified": true,
+    "decode_drop_ok": true,
+    "duration_reached": true
+  },
+  "pass": true,
+  "verdict": "PASS"
+}
