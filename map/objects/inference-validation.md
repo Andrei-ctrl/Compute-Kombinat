@@ -23,6 +23,7 @@ Performance numbers without verified placement can certify the wrong machine, so
 - `tools/ttft_profile.py` measures prompt-length effects and keeps TTFT/prefill evidence separate from decode rankings.
 - `tools/quality_suite.py` and `tools/quality_eval.py` define and score the fixed offline 30-case quality gate.
 - `tools/speculation_profitability.py` classifies speculative runs using committed-token throughput and full cycle cost.
+- `tools/qualify_mobile.py` validates joint RPC membership by stable `endpoint + backend/device id`, allowing multiple backends on one host while rejecting repeated identities.
 - Diagnostic exports are redacted before they become public artifacts.
 
 Citations: `INFERENCE_PLAN.md:1`, `tools/bench_matrix.py:580`, `tools/performance_report.py:47`

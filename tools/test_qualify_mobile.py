@@ -128,6 +128,35 @@ class ParseListDevicesTests(unittest.TestCase):
         self.assertEqual(devices[0]["free_mib"], 7072.0)
         self.assertEqual(devices[0]["total_mib"], 7072.0)
 
+    def test_joint_core_allows_multiple_backends_per_endpoint(self):
+        cfg = qm.QualifyConfig(
+            phone_host="phone",
+            phone_port=50052,
+            core_rpc="pc:50052,server:50053",
+            probe=True,
+        )
+
+        def list_fn(rpc, _timeout):
+            rows = []
+            for index, endpoint in enumerate(rpc.split(",")):
+                if endpoint == "pc:50052":
+                    rows.extend([
+                        {"id": "RPC0", "endpoint": endpoint, "free_mib": 1000, "total_mib": 2000},
+                        {"id": "RPC1", "endpoint": endpoint, "free_mib": 4000, "total_mib": 8000},
+                    ])
+                else:
+                    rows.append({"id": f"RPC{index}", "endpoint": endpoint, "free_mib": 1000, "total_mib": 2000})
+            return {"ok": True, "devices": rows}
+
+        result = qm.run_qualification(
+            cfg,
+            tcp_fn=lambda _host, _port, _timeout: True,
+            list_fn=list_fn,
+            stamp="test",
+        )
+        joint = next(g for g in result["gates"] if g["id"] == "joint_discovery_with_core")
+        self.assertEqual(joint["status"], "pass")
+
 
 class CapacitySpeedTests(unittest.TestCase):
     def test_capacity_only_dry_run(self):
