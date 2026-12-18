@@ -60,6 +60,9 @@ The dashboard is the coordination boundary: it turns worker observations into sa
 - `LAN_PEERS` provides an explicit LAN inventory that is merged with Tailscale
   status. It reports LAN reachability without admitting an unqualified mobile
   worker into the mandatory RPC placement list.
+- `tools/start_windows_rpc.ps1` is the Windows-side worker lifecycle entry
+  point. `tools/install_windows_rpc_task.ps1` can bind it to user logon without
+  creating a second dashboard process.
 
 Citations: `README.md:65`, `cluster-dashboard/server.py:1600`, `cluster-dashboard/distributed.py:2139`
 
