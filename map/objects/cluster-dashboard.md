@@ -37,7 +37,8 @@ The dashboard is the coordination boundary: it turns worker observations into sa
   heartbeat/metrics lifecycle and optional atomic JSON persistence. Registration
   does not promote a worker into inference membership.
 - `security.py` requires a dashboard bearer token before a non-loopback bind is
-  allowed to serve API requests.
+  allowed to serve API requests and requires a TLS certificate pair for LAN
+  binds. Browser sessions are issued through the login endpoint.
 - `mobile_worker.py` classifies Android and iOS lifecycle/resource telemetry
   without promoting a device into inference membership.
 - Recovery and diagnostics are separate modules consumed by the server.
