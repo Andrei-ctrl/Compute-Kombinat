@@ -168,3 +168,17 @@ files, verifies expected size and optional SHA256, and atomically activates the
 file. The dashboard exposes this through `GET /api/models` and
 `POST /api/models/download`; installation must grant the dashboard account
 write access to the model directory.
+
+## Server Platform v1.0 implementation wave
+
+- Systemd target lifecycle now owns the dashboard and RPC worker, with worker
+  binding and platform-level startup timeout assertions.
+- LAN dashboard authentication supports bearer tokens and browser sessions.
+  Non-loopback binds require both authentication and a configured TLS
+  certificate pair.
+- GGUF catalog responses expose a consistent `ready` field alongside the
+  compatibility `present` field.
+- The Linux host still requires deployment of the latest unit files and a
+  real token and certificate pair before LAN browser access is enabled.
+- Runtime model loading, mobile qualification, B-matrix experiments and the
+  sustained A+ gates remain live validation work.
