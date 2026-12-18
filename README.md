@@ -106,6 +106,7 @@ Edit the values for your installation. In particular:
 | `LAN_RPC_ENDPOINTS`, `TAILSCALE_RPC_ENDPOINTS` | Optional transport-specific ordered endpoint lists |
 | `COMPUTE_KOMBINAT_BIND_HOST`, `COMPUTE_KOMBINAT_AUTH_TOKEN` | Dashboard bind and bearer token when exposing it beyond localhost |
 | `COMPUTE_KOMBINAT_TLS_CERT`, `COMPUTE_KOMBINAT_TLS_KEY` | TLS certificate and private key required for a LAN bind |
+| `COMPUTE_KOMBINAT_AUTOLOAD_MODEL` | Optional catalog model id loaded after Linux startup |
 | `SSH_HOST`, `LLAMA_CLI` | SSH user/host and remote CLI path |
 | `PC_NAME`, `SERVER_NAME`, `SERVER_HOSTS`, probe settings | Machine labels, host classification, and reachability checks |
 | `SCHEDULE_MODE` | Placement strategy; the default is `fastest` |
