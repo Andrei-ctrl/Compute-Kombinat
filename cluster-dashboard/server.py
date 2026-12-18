@@ -35,6 +35,10 @@ MAX_DECOMPRESSED_BYTES = 16 * 1024 * 1024
 AUTH_TOKEN = os.environ.get("COMPUTE_KOMBINAT_AUTH_TOKEN", "")
 TLS_CERT = os.environ.get("COMPUTE_KOMBINAT_TLS_CERT", "")
 TLS_KEY = os.environ.get("COMPUTE_KOMBINAT_TLS_KEY", "")
+AUTOLOAD_MODEL = os.environ.get("COMPUTE_KOMBINAT_AUTOLOAD_MODEL", "").strip()
+AUTOLOAD_CONTEXT = int(os.environ.get("COMPUTE_KOMBINAT_AUTOLOAD_CONTEXT", "2048") or "2048")
+AUTOLOAD_MODE = os.environ.get("COMPUTE_KOMBINAT_AUTOLOAD_MODE", "fastest").strip()
+AUTOLOAD_DELAY = float(os.environ.get("COMPUTE_KOMBINAT_AUTOLOAD_DELAY", "8") or "8")
 MAX_EXTRACT_SECONDS = 5
 MAX_CONCURRENT_JOBS = 2
 _work_slots = threading.BoundedSemaphore(MAX_CONCURRENT_JOBS)
@@ -2703,6 +2707,12 @@ def main() -> None:
         httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
         scheme = "https"
     print(f"Cluster dashboard at {scheme}://{HOST}:{PORT}", flush=True)
+    if AUTOLOAD_MODEL:
+        def autoload() -> None:
+            time.sleep(max(0.0, AUTOLOAD_DELAY))
+            print(f"Autoloading model {AUTOLOAD_MODEL}", flush=True)
+            run_job("llama_load", AUTOLOAD_MODEL, AUTOLOAD_CONTEXT, schedule_mode=AUTOLOAD_MODE)
+        threading.Thread(target=autoload, daemon=True, name="compute-kombinat-autoload").start()
     httpd.serve_forever()
 
 
