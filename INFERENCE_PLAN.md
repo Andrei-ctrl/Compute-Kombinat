@@ -151,13 +151,13 @@ under `/api/v1/workers`; registration and telemetry do not promote a device to
 inference membership. The Windows worker agent is opt-in and reports resource
 reserve information without starting or stopping llama.cpp.
 
-The active deployment remains on Windows with Tailscale selected by default.
-The current Linux RPC service has one established coordinator connection and a
-listen backlog of one. A controlled maintenance window is required before
-testing LAN-only RPC or restarting that worker. The dashboard refuses a
-non-loopback bind without an explicit bearer token. No LAN endpoint has been
-promoted to serving placement, and no mobile live-join has been performed.
-The server accepts explicit `LAN_RPC_ENDPOINTS` and
-`TAILSCALE_RPC_ENDPOINTS` lists. `TRANSPORT_MODE=tailscale` remains the
-compatibility default, while `lan` and `auto` are opt-in until the migration
-benchmark and RPC maintenance gate pass.
+The migration now has a working LAN maintenance path. Linux systemd starts
+the RPC worker and dashboard, and the guarded updater can restart both
+services. The Windows coordinator has loaded Qwen2.5-14B through
+`127.0.0.1:50052` and `192.168.1.14:50053`, with model, KV and compute buffers
+observed for all four RPC devices in the diagnostic log. Linux runtime defaults
+point at native llama.cpp binaries and LAN endpoints. The dashboard keeps a
+loopback bind until a bearer token is installed. Phones remain discovery and
+capacity candidates until worker registration, thermal and recovery gates pass.
+`LAN_RPC_ENDPOINTS` and `TAILSCALE_RPC_ENDPOINTS` remain explicit lists so
+rollback stays available.

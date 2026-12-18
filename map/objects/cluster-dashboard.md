@@ -41,9 +41,14 @@ The dashboard is the coordination boundary: it turns worker observations into sa
 - `mobile_worker.py` classifies Android and iOS lifecycle/resource telemetry
   without promoting a device into inference membership.
 - Recovery and diagnostics are separate modules consumed by the server.
-- `deploy/systemd/` contains source templates for a Linux dashboard service,
-  local RPC service and ordered platform target. Templates are opt-in and do
-  not change the current Windows deployment.
+- Linux selects native llama.cpp paths and LAN core endpoints by platform
+  default. Windows keeps its local CUDA paths and can select LAN explicitly.
+- Runtime placement evidence combines the live coordinator command with model
+  buffer observations from verbose llama.cpp logs. Command arguments alone are
+  classified as launch evidence.
+- `deploy/systemd/` contains Linux dashboard, local RPC, ordered target and
+  updater templates. The updater provisions native llama.cpp binaries and
+  restarts RPC before the dashboard.
 
 Citations: `README.md:65`, `cluster-dashboard/server.py:1600`, `cluster-dashboard/distributed.py:2139`
 
