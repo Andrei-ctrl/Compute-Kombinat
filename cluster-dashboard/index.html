@@ -411,7 +411,10 @@ function renderMachines(data){
     const lc=layerCount(m,layers);
     const title=m.unit_title||(m.mobile?'Mobile Unit':'Unit');
     const detail=[m.os,m.role].filter(Boolean).join(' · ')||'tailnet';
-    return `<tr class="${m.online?'':'offline'}"><td><div class="unit"><img class="avatar" src="${AVATAR}" alt=""><div><span class="unitname">${esc(m.name)}</span><span class="role">${esc(title)}</span><span class="detail">${esc(detail)}</span></div></div></td><td><div class="memory">${total?gb(free).replace(' GB',''):'—'} <span>/ ${total?gb(total):'—'}</span></div>${total?bars(free/total,true):''}</td><td><div class="gpu">${esc(gpu.name)}</div><span class="detail">${esc(gpu.note)}</span></td><td><div class="machine-health"><span class="${m.online?'peer-online':'peer-offline'}">TAILNET: ${m.online?'ONLINE':'OFFLINE'}</span><span class="${ready?'worker-ready':'worker-down'}">RPC WORKER: ${ready?'READY':'UNAVAILABLE'}</span></div><div class="layers">${esc(role.label)}${lc!=null?' · '+lc+' L':''}</div></td></tr>`;
+    const lanOnline=Boolean(m.lan_online);
+    const tailscaleOnline=Boolean(m.tailscale_online);
+    const routeOnline=Boolean(m.online);
+    return `<tr class="${routeOnline?'':'offline'}"><td><div class="unit"><img class="avatar" src="${AVATAR}" alt=""><div><span class="unitname">${esc(m.name)}</span><span class="role">${esc(title)}</span><span class="detail">${esc(detail)}</span></div></div></td><td><div class="memory">${total?gb(free).replace(' GB',''):'—'} <span>/ ${total?gb(total):'—'}</span></div>${total?bars(free/total,true):''}</td><td><div class="gpu">${esc(gpu.name)}</div><span class="detail">${esc(gpu.note)}</span></td><td><div class="machine-health"><span class="${lanOnline?'peer-online':'peer-offline'}">LAN: ${lanOnline?'ONLINE':'OFFLINE'}</span><span class="${tailscaleOnline?'peer-online':'peer-offline'}">TAILSCALE: ${tailscaleOnline?'ONLINE':'OFFLINE'}</span><span class="${ready?'worker-ready':'worker-down'}">RPC WORKER: ${ready?'READY':'UNAVAILABLE'}</span></div><div class="layers">${esc(role.label)}${lc!=null?' · '+lc+' L':''}</div></td></tr>`;
   }).join('')||'<tr><td colspan="4"><span class="detail">No machines reported.</span></td></tr>';
   $('workerCount').textContent=`${up} / ${machines.length} READY`;
   $('chips').innerHTML=machines.map(m=>{
@@ -824,7 +827,8 @@ async function refresh(){
     const data=await res.json();
     lastState=data;
     renderBackendRelease(data);
-    $('heroStatus').textContent=`${data.online||0} OF ${data.total_machines||0} TAILNET PEERS ONLINE`;
+    const transport=String(data.backend_info&&data.backend_info.transport_mode||'auto').toUpperCase();
+    $('heroStatus').textContent=`${data.online||0} OF ${data.total_machines||0} ${transport} DEVICES ONLINE`;
     $('footerStatus').textContent=data.error?('SERVER CHECK FAILED · '+data.error):`LIVE CLUSTER · ${(data.updated||'—')}`;
     renderMetrics(data);
     renderMachines(data);
@@ -1088,6 +1092,12 @@ marchAudio.addEventListener('ended',()=>{
 marchButton.addEventListener('click',ev=>{
   ev.preventDefault();
   ev.stopPropagation();
+  // Autoplay may leave the element muted or paused while no preference has
+  // been stored. The first click is the user gesture that starts sound.
+  if(!marchMuted()&&(marchAudio.paused||marchAudio.muted||!marchAudible)){
+    unlockMarchAudible();
+    return;
+  }
   const next=!marchMuted();
   localStorage.setItem(MARCH_MUTE_KEY,next?'1':'0');
   if(next){
