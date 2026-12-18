@@ -163,6 +163,23 @@ class BackendCompatibilityTests(unittest.TestCase):
         self.assertTrue(peer["online"])
         self.assertTrue(peer["lan_online"])
 
+    def test_lan_probe_uses_server_loopback_endpoint(self):
+        peer = {"name": "andruserver", "ip": "192.168.1.14", "os": "linux"}
+        with (
+            mock.patch.object(server, "SERVER_NAME", "andruserver"),
+            mock.patch.object(server, "SERVER_ENDPOINT", "127.0.0.1:50053"),
+            mock.patch.object(server, "port_open", return_value=True),
+            mock.patch.object(server.os, "name", "posix"),
+        ):
+            row = server._probe_worker((peer, "127.0.0.1", 50053))
+        self.assertEqual(row["endpoint"], "127.0.0.1:50053")
+
+    def test_lan_probe_keeps_remote_peer_address(self):
+        peer = {"name": "galaxy-s23", "ip": "192.168.1.16", "os": "android"}
+        with mock.patch.object(server, "port_open", return_value=True):
+            row = server._probe_worker((peer, "192.168.1.16", 50052))
+        self.assertEqual(row["endpoint"], "192.168.1.16:50052")
+
     def test_linux_server_stats_uses_local_probe_without_ssh_host(self):
         completed = mock.Mock(
             returncode=0,

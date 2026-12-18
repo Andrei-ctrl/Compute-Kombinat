@@ -108,6 +108,7 @@ Edit the values for your installation. In particular:
 | `COMPUTE_KOMBINAT_BIND_HOST`, `COMPUTE_KOMBINAT_AUTH_TOKEN` | Dashboard bind and bearer token when exposing it beyond localhost |
 | `COMPUTE_KOMBINAT_TRUSTED_NETWORKS` | Optional CIDR list that can access the Dashboard without a bearer token, such as `192.168.1.0/24` |
 | `COMPUTE_KOMBINAT_TLS_CERT`, `COMPUTE_KOMBINAT_TLS_KEY` | TLS certificate and private key required for a LAN bind |
+| `COMPUTE_KOMBINAT_CA_CERT` | CA certificate path used by HTTPS-aware diagnostics and qualification tools |
 | `COMPUTE_KOMBINAT_AUTOLOAD_MODEL` | Optional catalog model id loaded after Linux startup |
 | `COMPUTE_KOMBINAT_API_URL` | Dashboard API base URL used by local tooling |
 | `SSH_HOST`, `LLAMA_CLI` | SSH user/host and remote CLI path |
@@ -149,6 +150,10 @@ python cluster-dashboard/server.py
 Open [http://127.0.0.1:8787](http://127.0.0.1:8787). Inspect the workers, choose a local model and placement mode in Model Factory, and deploy it. The coordinator uses `127.0.0.1:8080` by default; its port is separate from the dashboard and the RPC worker ports.
 
 The dashboard exposes backend metadata and telemetry freshness through `/api/state`. If it displays **BACKEND RELEASE CHECK FAILED**, check that the running process serves the current source and API schema v2. Dashboard chat uses the loaded cluster model; vision and other multimodal features depend on the selected model and backend.
+
+When the Linux dashboard uses the private LAN CA, set
+`COMPUTE_KOMBINAT_CA_CERT` to the copied `compute-kombinat-ca.crt` before
+running diagnostics or qualification tools against an `https://` dashboard URL.
 
 ### Server-side model management
 

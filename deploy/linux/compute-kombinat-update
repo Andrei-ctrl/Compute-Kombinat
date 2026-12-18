@@ -38,7 +38,9 @@ if [ ! -d "$SYSTEMD_SOURCE_DIR" ]; then
 fi
 
 install -d -m 0750 "$BACKUP_DIR"
-cp -a "$TARGET_DIR/." "$BACKUP_DIR/"
+if [ -d "$TARGET_DIR" ]; then
+  cp -a "$TARGET_DIR/." "$BACKUP_DIR/"
+fi
 
 install -d -o compute-kombinat -g compute-kombinat "$BIN_DIR"
 for binary in llama-server llama-cli; do
@@ -81,7 +83,9 @@ systemctl enable compute-kombinat.target >/dev/null
 rollback() {
   rm -rf "$TARGET_DIR"
   install -d -o compute-kombinat -g compute-kombinat "$TARGET_DIR"
-  cp -a "$BACKUP_DIR/." "$TARGET_DIR/"
+  if [ -f "$BACKUP_DIR/server.py" ]; then
+    cp -a "$BACKUP_DIR/." "$TARGET_DIR/"
+  fi
   chown -R compute-kombinat:compute-kombinat "$TARGET_DIR"
   systemctl restart "$SERVICE" || true
 }

@@ -42,6 +42,8 @@ import urllib.request
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
+from http_support import dashboard_ssl_context
+
 
 SERVING_WORKER_STATES = frozenset({"READY", "COMPUTING"})
 MAX_RECOVERY_ATTEMPTS = 1
@@ -399,7 +401,9 @@ def fetch_dashboard_state(dashboard_url: str, *, timeout: float = 5.0) -> dict[s
     url = f"{dashboard_url.rstrip('/')}/api/state"
     request = urllib.request.Request(url, method="GET", headers={"Accept": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=float(timeout)) as response:
+        context = dashboard_ssl_context(url)
+        kwargs = {"context": context} if context is not None else {}
+        with urllib.request.urlopen(request, timeout=float(timeout), **kwargs) as response:
             if response.status != 200:
                 raise PreflightError(f"dashboard state returned HTTP {response.status}")
             state = json.loads(response.read().decode("utf-8"))

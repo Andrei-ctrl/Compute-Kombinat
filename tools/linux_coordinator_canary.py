@@ -12,6 +12,8 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from http_support import dashboard_ssl_context
+
 
 def request_json(url: str, payload: dict[str, Any] | None = None, *, token: str = "", timeout: float = 10.0) -> dict[str, Any]:
     body = None if payload is None else json.dumps(payload).encode()
@@ -22,7 +24,9 @@ def request_json(url: str, payload: dict[str, Any] | None = None, *, token: str 
         headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(url, data=body, headers=headers, method="POST" if body is not None else "GET")
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        context = dashboard_ssl_context(url)
+        kwargs = {"context": context} if context is not None else {}
+        with urllib.request.urlopen(request, timeout=timeout, **kwargs) as response:
             raw = response.read().decode("utf-8", errors="replace")
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise RuntimeError(f"Dashboard request failed at {url}: {exc}") from exc

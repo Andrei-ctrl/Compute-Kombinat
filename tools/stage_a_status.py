@@ -9,6 +9,7 @@ import urllib.request
 from typing import Any
 
 from stage_a_common import EXPECTED_DEVICE, EXPECTED_RPC, normalize_device_csv, normalize_rpc_list
+from http_support import dashboard_ssl_context
 
 
 DEFAULT_DASHBOARD_URL = os.environ.get(
@@ -29,7 +30,9 @@ def fetch_dashboard_state(
     """Fetch one state snapshot from the dashboard process, not this process."""
     url = f"{dashboard_url.rstrip('/')}/api/state"
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        context = dashboard_ssl_context(url)
+        kwargs = {"context": context} if context is not None else {}
+        with urllib.request.urlopen(url, timeout=timeout, **kwargs) as response:
             if response.status != 200:
                 raise DashboardStatusError(
                     f"dashboard API status unavailable: GET {url} returned HTTP "

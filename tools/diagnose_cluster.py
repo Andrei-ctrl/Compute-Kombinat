@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from http_support import dashboard_ssl_context
+
 
 DEFAULT_DASHBOARD_URL = os.environ.get(
     "DASHBOARD_URL", "http://127.0.0.1:8787"
@@ -183,7 +185,9 @@ def fetch_dashboard_state(dashboard_url: str, timeout_s: float) -> dict[str, Any
     """Read one bounded /api/state snapshot; never issue dashboard mutations."""
     url = f"{dashboard_url.rstrip('/')}/api/state"
     try:
-        with urllib.request.urlopen(url, timeout=timeout_s) as response:
+        context = dashboard_ssl_context(url)
+        kwargs = {"context": context} if context is not None else {}
+        with urllib.request.urlopen(url, timeout=timeout_s, **kwargs) as response:
             status = getattr(response, "status", 200)
             if status != 200:
                 raise DiagnosticError(f"dashboard returned HTTP {status}")

@@ -63,6 +63,9 @@ The dashboard is the coordination boundary: it turns worker observations into sa
 - `tools/start_windows_rpc.ps1` is the Windows-side worker lifecycle entry
   point. `tools/install_windows_rpc_task.ps1` can bind it to user logon without
   creating a second dashboard process.
+- Browser POST authentication accepts HTTPS origins and parses the session body
+  before authorization. Dashboard-facing qualification tools can trust the
+  configured private CA through `COMPUTE_KOMBINAT_CA_CERT`.
 
 Citations: `README.md:65`, `cluster-dashboard/server.py:1600`, `cluster-dashboard/distributed.py:2139`
 
