@@ -590,6 +590,15 @@ def schedule_layers(
         if mode == "all_workers":
             effective_min = len(eligible)
 
+    # A contiguous split cannot use more devices than there are layers.  This
+    # occurs for tiny catalog models where the heuristic layer count rounds to
+    # one while the normal distributed policy asks for at least two workers.
+    # Keep the distributed minimum for real models, but make the one-layer
+    # preview schedulable on a single eligible worker instead of reporting a
+    # misleading capacity failure.
+    if mode != "all_workers":
+        effective_min = min(effective_min, max(1, n_layers))
+
     result = _enumerate_contiguous(
         eligible,
         sizes,
@@ -612,7 +621,7 @@ def schedule_layers(
             sizes,
             mode,
             require_all=False,
-            min_devices=2 if len(eligible) >= 2 else 1,
+            min_devices=min(2, max(1, n_layers)) if len(eligible) >= 2 else 1,
         )
 
     if result is None:
