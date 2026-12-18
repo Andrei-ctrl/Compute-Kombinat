@@ -35,7 +35,7 @@ class ServerDiagnosticsTests(unittest.TestCase):
             self.assertEqual(server_diagnostics.llama_runtime_args(), [])
             self.assertEqual(
                 server_diagnostics.runtime_flags_snapshot(),
-                {"flash_attn": None, "no_warmup": False, "safe_runtime": False},
+                {"flash_attn": None, "no_warmup": False, "safe_runtime": False, "fit": None},
             )
 
     def test_runtime_flags_accept_only_safe_values(self):
@@ -50,7 +50,7 @@ class ServerDiagnosticsTests(unittest.TestCase):
             )
             self.assertEqual(
                 server_diagnostics.runtime_flags_snapshot(),
-                {"flash_attn": "on", "no_warmup": True, "safe_runtime": False},
+                {"flash_attn": "on", "no_warmup": True, "safe_runtime": False, "fit": None},
             )
 
         with mock.patch.dict(
@@ -72,11 +72,11 @@ class ServerDiagnosticsTests(unittest.TestCase):
         ):
             self.assertEqual(
                 server_diagnostics.llama_runtime_args(),
-                ["-fa", "off", "--no-warmup"],
+                ["-fa", "off", "--no-warmup", "--fit", "off"],
             )
             self.assertEqual(
                 server_diagnostics.runtime_flags_snapshot(),
-                {"flash_attn": "off", "no_warmup": True, "safe_runtime": True},
+                {"flash_attn": "off", "no_warmup": True, "safe_runtime": True, "fit": "off"},
             )
 
     def test_begin_session_writes_artifacts(self):

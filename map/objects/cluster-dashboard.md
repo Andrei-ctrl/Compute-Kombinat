@@ -74,7 +74,7 @@ The dashboard is the coordination boundary: it turns worker observations into sa
   `LLAMA_NO_WARMUP` flags and records them with placement artifacts. The
   separate `COMPUTE_KOMBINAT_SAFE_RUNTIME=1` switch overrides unit-level
   values for bounded recovery/canary launches and is recorded as
-  `safe_runtime`.
+  `safe_runtime`/`fit=off`.
 - Browser POST authentication accepts HTTPS origins and parses the session body
   before authorization. Dashboard-facing qualification tools can trust the
   configured private CA through `COMPUTE_KOMBINAT_CA_CERT`.

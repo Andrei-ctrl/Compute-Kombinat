@@ -27,6 +27,23 @@ class LinuxCoordinatorCanaryTests(unittest.TestCase):
         )
         self.assertTrue(ok, reasons)
 
+    def test_missing_actual_allocation_is_reported_not_crashed(self):
+        ok, reasons = validate_runtime_state(
+            {
+                "llama": {
+                    "running": True,
+                    "ready": False,
+                    "healthy": False,
+                    "placement_verification": "unavailable",
+                    "placement_match": None,
+                    "actual_allocation": None,
+                }
+            },
+            expected_devices="RPC0,RPC1",
+        )
+        self.assertFalse(ok)
+        self.assertTrue(any("coordinator" in reason for reason in reasons))
+
 
 if __name__ == "__main__":
     unittest.main()

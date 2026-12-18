@@ -73,6 +73,7 @@ def runtime_flags_snapshot() -> dict[str, Any]:
         "flash_attn": flash_attention_mode(),
         "no_warmup": no_warmup_enabled(),
         "safe_runtime": safe_runtime_enabled(),
+        "fit": "off" if safe_runtime_enabled() else None,
     }
 
 
@@ -89,6 +90,10 @@ def llama_runtime_args() -> list[str]:
         args.extend(["-fa", flash_attn])
     if no_warmup_enabled():
         args.append("--no-warmup")
+    if safe_runtime_enabled():
+        # Preserve the scheduler's explicit tensor split. llama.cpp's default
+        # fit pass can collapse a heterogeneous plan onto one large CPU pool.
+        args.extend(["--fit", "off"])
     return args
 
 

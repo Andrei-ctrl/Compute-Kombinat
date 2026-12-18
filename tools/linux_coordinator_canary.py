@@ -54,7 +54,7 @@ def validate_runtime_state(state: dict[str, Any], *, expected_rpc: str = "", exp
         reasons.append(f"RPC order mismatch: expected {expected_rpc!r}, got {llama.get('rpc')!r}")
     if expected_devices:
         actual = llama.get("actual_allocation") or llama.get("actual") or {}
-        rows = actual.get("devices") if isinstance(actual, dict) else []
+        rows = (actual.get("devices") or []) if isinstance(actual, dict) else []
         ids = ",".join(str(row.get("id") or "") for row in rows if isinstance(row, dict))
         if ids != expected_devices:
             reasons.append(f"device order mismatch: expected {expected_devices!r}, got {ids!r}")
