@@ -53,6 +53,11 @@ For RPC warmup diagnosis, `LLAMA_FLASH_ATTN=off|on|auto` and
 `LLAMA_NO_WARMUP=1` are opt-in launch flags. They are recorded in the
 diagnostics artifacts and must not be used to promote a run unless the exact
 flags are included in its benchmark identity.
+If a systemd unit already exports `LLAMA_*` values, set
+`COMPUTE_KOMBINAT_SAFE_RUNTIME=1` in the dashboard dotenv file to force the
+bounded diagnostic pair (`-fa off --no-warmup`) without changing the unit.
+The override is recorded as `safe_runtime` in placement evidence and is for
+recovery/canary work only.
 
 The dashboard stays on loopback unless `COMPUTE_KOMBINAT_BIND_HOST` names a
 LAN address. A non-loopback bind requires a real
