@@ -49,6 +49,9 @@ The dashboard is the coordination boundary: it turns worker observations into sa
 - `deploy/systemd/` contains Linux dashboard, local RPC, ordered target and
   updater templates. The updater provisions native llama.cpp binaries and
   restarts RPC before the dashboard.
+- `model_manager.py` owns server-side GGUF downloads. It resumes `.part`
+  files, verifies the catalog size and optional SHA256, then atomically
+  activates the model in the configured models directory.
 
 Citations: `README.md:65`, `cluster-dashboard/server.py:1600`, `cluster-dashboard/distributed.py:2139`
 
@@ -77,6 +80,7 @@ Citations: `README.md:65`, `cluster-dashboard/server.py:1600`, `cluster-dashboar
 | `cluster-dashboard/device_profiles.py` | persists measured backend and network costs |
 | `cluster-dashboard/worker_states.py` | tracks qualification and device metadata |
 | `cluster-dashboard/worker_registry.py` | registers worker identity and telemetry |
+| `cluster-dashboard/model_manager.py` | resumable, verified model downloads and activation |
 | `cluster-dashboard/recovery.py` | records recovery actions |
 | `deploy/systemd/` | Linux service and startup templates |
 

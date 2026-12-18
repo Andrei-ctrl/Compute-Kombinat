@@ -706,6 +706,18 @@ function renderRecoveryStatus(data){
 }
 
 function renderDeploy(data){
+  if(!$('download')){
+    const deploy=$('deploy');
+    if(deploy){
+      const button=document.createElement('button');
+      button.id='download'; button.className='btn'; button.textContent='DOWNLOAD MODEL';
+      button.type='button'; button.onclick=async()=>{
+        try{await post('/api/models/download',{model:$('model').value});log('MODEL DOWNLOAD REQUESTED','ok');}
+        catch(err){log('MODEL DOWNLOAD FAIL â€” '+err.message,'warn');}
+      };
+      deploy.parentElement.insertBefore(button,deploy.nextSibling);
+    }
+  }
   const llama=data.llama||{};
   const gguf=data.gguf_models||[];
   const sel=$('model');
@@ -741,6 +753,14 @@ function renderDeploy(data){
   $('model').disabled=busy;
   $('strategy').disabled=busy;
   $('auto').disabled=busy;
+  const download=llama.download||{};
+  const downloadButton=$('download');
+  if(downloadButton){
+    downloadButton.disabled=busy||!!download.running||!sel.value||(pick&&pick.ready===true);
+    if(download.running && download.expected_bytes){
+      downloadButton.textContent=`DOWNLOADING ${Number(download.percent||0).toFixed(1)}%`;
+    } else { downloadButton.textContent='DOWNLOAD MODEL'; }
+  }
   if(data.job&&data.job.message){
     notice(data.job.message,data.job.ok===false?'warn':(data.job.ok?'good':''));
   } else if(data.scan_message){

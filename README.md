@@ -137,6 +137,16 @@ Open [http://127.0.0.1:8787](http://127.0.0.1:8787). Inspect the workers, choose
 
 The dashboard exposes backend metadata and telemetry freshness through `/api/state`. If it displays **BACKEND RELEASE CHECK FAILED**, check that the running process serves the current source and API schema v2. Dashboard chat uses the loaded cluster model; vision and other multimodal features depend on the selected model and backend.
 
+### Server-side model management
+
+On Linux, models are managed by the dashboard rather than copied from the
+operator workstation. `GET /api/models` lists the catalog and local files;
+`POST /api/models/download` starts a catalog download. Downloads resume from a
+`.part` file, report progress through `/api/state` and `/api/models`, verify the
+catalogued size and optional SHA256, then atomically rename the GGUF into
+`MODELS_DIR`. The model-manager thread runs as the dashboard service account,
+so grant that account write access to the configured model directory once.
+
 Optional dashboard music is documented in [music/README.md](music/README.md).
 
 ## Validate a deployment

@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator
 
 from envfile import env
 from layer_split import schedule_layers
+from model_manager import ModelManager
 import placement_evidence as _placement_evidence
 from placement_evidence import DEVICE_LAYERS_RE, LAYER_RANGE_RE, TENSOR_SPLIT_LOG_RE
 
@@ -171,8 +172,7 @@ _persisted_pid: int | None = None
 _diag_session: DiagnosticsSessionAnnotation | None = None
 _refresh_rpc_cb: Callable[..., list[dict]] | None = None
 
-_download_lock = threading.Lock()
-_download = {"running": False, "model": "", "ok": None, "message": "", "bytes": 0}
+_model_manager = ModelManager(MODELS_DIR, lambda: KNOWN_MODELS)
 
 MAX_RESTART_ATTEMPTS = max(1, int(env("LLAMA_RESTART_MAX", "3") or "3"))
 RESTART_BACKOFF_BASE = float(env("LLAMA_RESTART_BACKOFF", "2") or "2")
@@ -2269,7 +2269,7 @@ def status_dict() -> dict:
         error = _error
         log_tail = list(_log_lines[-24:])
         allocation_log = list(_allocation_lines[-24:])
-        download = dict(_download)
+        download = _model_manager.status()
         # Re-parse if we have logs but no actual yet.
         if actual is None and (_allocation_lines or _log_lines):
             actual = parse_actual_allocation(list(_allocation_lines) + list(_log_lines))
@@ -2358,55 +2358,9 @@ def status_dict() -> dict:
     }
 
 
-def _download_worker(model_id: str) -> None:
-    row = catalog_by_id().get(model_id)
-    if not row:
-        with _download_lock:
-            _download.update(running=False, ok=False, message="Unknown model id.")
-        return
-    url = (row.get("url") or "").strip()
-    if not url:
-        with _download_lock:
-            _download.update(running=False, ok=False, message="No download URL for that model.")
-        return
-    MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    dest = MODELS_DIR / row["filename"]
-    temp = dest.with_suffix(dest.suffix + ".part")
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "cluster-dashboard/1.0"})
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            total = int(resp.headers.get("Content-Length") or 0)
-            read = 0
-            with temp.open("wb") as handle:
-                while True:
-                    chunk = resp.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    handle.write(chunk)
-                    read += len(chunk)
-                    with _download_lock:
-                        _download["bytes"] = read
-            temp.replace(dest)
-        message = f"Saved {row['filename']} ({read} bytes)."
-        if total and total != read:
-            message = f"Saved {row['filename']} ({read} bytes; expected {total})."
-        with _download_lock:
-            _download.update(running=False, ok=True, message=message, bytes=read)
-    except Exception as exc:  # noqa: BLE001
-        try:
-            temp.unlink(missing_ok=True)
-        except OSError:
-            pass
-        with _download_lock:
-            _download.update(running=False, ok=False, message=str(exc))
-
-
 def start_download(model_id: str) -> None:
-    with _download_lock:
-        if _download["running"]:
-            raise RuntimeError("A download is already running.")
-        _download.update(running=True, model=model_id, ok=None, message="Downloading…", bytes=0)
-    threading.Thread(target=_download_worker, args=(model_id,), daemon=True).start()
+    """Start a resumable, verified server-side model download."""
+    _model_manager.start(model_id)
 
 
 def openai_sse_to_ndjson_lines(chunks: Iterable[bytes]) -> Iterator[bytes]:

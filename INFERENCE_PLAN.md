@@ -161,3 +161,10 @@ loopback bind until a bearer token is installed. Phones remain discovery and
 capacity candidates until worker registration, thermal and recovery gates pass.
 `LAN_RPC_ENDPOINTS` and `TAILSCALE_RPC_ENDPOINTS` remain explicit lists so
 rollback stays available.
+
+Model lifecycle is now server-owned. `cluster-dashboard/model_manager.py`
+downloads catalogued GGUF files into `MODELS_DIR`, resumes interrupted `.part`
+files, verifies expected size and optional SHA256, and atomically activates the
+file. The dashboard exposes this through `GET /api/models` and
+`POST /api/models/download`; installation must grant the dashboard account
+write access to the model directory.
