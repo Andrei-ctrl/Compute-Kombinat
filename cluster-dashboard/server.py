@@ -394,7 +394,7 @@ def tailscale_peers() -> list[dict]:
     return peers
 
 
-def configured_lan_peers() -> list[dict]:
+def configured_lan_peers(*, probe: bool = True) -> list[dict]:
     """Return the stable LAN inventory without making it inference membership.
 
     Entries use ``name,ip,os`` separated by semicolons.  This is deliberately
@@ -416,7 +416,7 @@ def configured_lan_peers() -> list[dict]:
             port = PHONE_PROBE_PORT
         else:
             port = PC_PROBE_PORT
-        online = bool(port_open(ip, port))
+        online = bool(port_open(ip, port)) if probe else False
         peers.append(
             {
                 "ip": ip,
@@ -434,7 +434,7 @@ def configured_lan_peers() -> list[dict]:
     return peers
 
 
-def cluster_peers() -> list[dict]:
+def cluster_peers(*, probe_lan: bool = True) -> list[dict]:
     """Merge Tailscale and configured LAN identity without duplicating rows."""
     merged: dict[str, dict] = {}
     for peer in tailscale_peers():
@@ -443,7 +443,7 @@ def cluster_peers() -> list[dict]:
         row["lan_online"] = False
         row["transport"] = "tailscale"
         merged[row["name"]] = row
-    for lan in configured_lan_peers():
+    for lan in configured_lan_peers(probe=probe_lan):
         row = merged.get(lan["name"])
         if row is None:
             merged[lan["name"]] = dict(lan)
@@ -567,8 +567,10 @@ def worker_ports() -> list[int]:
     return sorted(port for port in ports if port > 0)
 
 
-def rpc_targets() -> str:
+def rpc_targets(*, scope: str = "all") -> str:
     """Endpoints for llama-cli --rpc: currently live workers only."""
+    if scope == "core":
+        return get_core_profile().rpc_csv()
     with _lock:
         live = list(_cache.get("live") or [])
         saved = _cache.get("endpoints") or ""
@@ -639,22 +641,60 @@ def _probe_worker(item: tuple[dict, str, int]) -> dict | None:
     }
 
 
-def discover_live_workers(force: bool = False) -> list[dict]:
+def _core_probe_peers() -> list[dict]:
+    """Build probe rows from the named core profile without scanning mobiles."""
+    profile = get_core_profile()
+    rows: list[dict] = []
+    for index, endpoint in enumerate(profile.endpoints):
+        parsed = endpoint_host_port(endpoint)
+        if parsed is None:
+            continue
+        host, port = parsed
+        member = profile.members[index] if index < len(profile.members) else "core"
+        if member == "pc":
+            name, os_name = PC_NAME or "pc", "windows"
+        elif member == "cluster-server":
+            name, os_name = SERVER_NAME or "cluster-server", "linux"
+        else:
+            name, os_name = member, "core"
+        rows.append(
+            {
+                "name": name,
+                "ip": host,
+                "os": os_name,
+                "online": True,
+                "probe_host": host,
+                "probe_port": port,
+            }
+        )
+    return rows
+
+
+def discover_live_workers(force: bool = False, *, scope: str = "all") -> list[dict]:
     """Probe every online Tailscale peer for PrivateLM / ggml-rpc ports."""
     now = time.time()
     with _lock:
         cached = list(_cache.get("live") or [])
-        if not force and cached and now - float(_cache.get("live_at") or 0) < LIVE_WORKER_TTL:
+        if scope != "core" and not force and cached and now - float(_cache.get("live_at") or 0) < LIVE_WORKER_TTL:
             return cached
 
-    peers = cluster_peers()
+    peers = _core_probe_peers() if scope == "core" else cluster_peers()
     probes: list[tuple[dict, str, int]] = []
     for peer in peers:
         if not peer.get("online"):
             continue
-        for port in worker_ports():
-            host = "127.0.0.1" if peer["name"] == SERVER_NAME and os.name != "nt" else peer["ip"]
-            probes.append((peer, host, port))
+        if scope == "core":
+            probes.append(
+                (
+                    peer,
+                    peer.get("probe_host") or peer["ip"],
+                    int(peer.get("probe_port") or 0),
+                )
+            )
+        else:
+            for port in worker_ports():
+                host = "127.0.0.1" if peer["name"] == SERVER_NAME and os.name != "nt" else peer["ip"]
+                probes.append((peer, host, port))
 
     added: list[dict] = []
     if probes:
@@ -682,6 +722,9 @@ def discover_live_workers(force: bool = False) -> list[dict]:
         phone_hosts.add(PHONE_PROBE_HOST)
     if PHONE_HOST:
         phone_hosts.add(PHONE_HOST)
+
+    if scope == "core":
+        return unique
 
     with _lock:
         _cache["live"] = unique
@@ -746,7 +789,7 @@ def scan_message(others: list[dict], added: list[dict], devices: list[dict]) -> 
     )
 
 
-def _list_rpc_devices(targets: str) -> list[dict]:
+def _list_rpc_devices(targets: str, *, timeout: float = 25) -> list[dict]:
     """Ask llama-cli for device memory on a comma-separated --rpc list."""
     if not targets:
         return []
@@ -759,7 +802,7 @@ def _list_rpc_devices(targets: str) -> list[dict]:
             # scheduler reject a model that fits across the RPC workers.
             proc = run(
                 [str(local), "--rpc", targets, "--list-devices", "--verbose"],
-                timeout=25,
+                timeout=timeout,
             )
             devices = parse_rpc_devices(proc.stdout or "")
             if not devices:
@@ -780,7 +823,7 @@ def _list_rpc_devices(targets: str) -> list[dict]:
                     SSH_HOST,
                     f"{LLAMA_CLI} --rpc {targets} --list-devices --verbose",
                 ],
-                timeout=25,
+            timeout=timeout,
             )
             devices = parse_rpc_devices(proc.stdout or "")
         except (subprocess.TimeoutExpired, OSError):
@@ -811,17 +854,41 @@ def observe_load_failure(endpoints: list[str]) -> LoadFailureObservation:
     )
 
 
-def _list_rpc_devices_resilient(targets: str) -> list[dict]:
+def _list_rpc_devices_resilient(targets: str, *, timeout: float = 25) -> list[dict]:
     """List devices even when one dead/malformed RPC peer would abort a joint query.
 
     llama-cli --list-devices fails the whole call if any endpoint in --rpc is
     unreachable or returns a bad handshake. Probe jointly first, then fall back
     to per-endpoint queries and merge the answers that work.
     """
-    joint = _list_rpc_devices(targets)
+    endpoints = [part.strip() for part in targets.split(",") if part.strip()]
+    # A dead peer can make llama-cli wait for its full process timeout. A
+    # short TCP preflight keeps diagnostics bounded while retaining the joint
+    # probe whenever every endpoint in the requested set is reachable.
+    reachable: list[str] = []
+    for endpoint in endpoints:
+        hostport = endpoint_host_port(endpoint)
+        if hostport and port_open(hostport[0], hostport[1], timeout=min(0.8, timeout)):
+            reachable.append(endpoint)
+    if len(reachable) != len(endpoints):
+        merged: list[dict] = []
+        seen: set[str] = set()
+        for endpoint in reachable:
+            for row in _list_rpc_devices(endpoint, timeout=timeout):
+                ep = str(row.get("endpoint") or "")
+                rid = str(row.get("id") or "")
+                key = f"{ep}|{rid}" if rid else ep
+                if not ep or key in seen:
+                    continue
+                seen.add(key)
+                merged.append(row)
+        for index, row in enumerate(merged):
+            row["id"] = f"RPC{index}"
+        return merged
+
+    joint = _list_rpc_devices(targets, timeout=timeout)
     if joint:
         return joint
-    endpoints = [part.strip() for part in targets.split(",") if part.strip()]
     if len(endpoints) <= 1:
         return joint
     merged: list[dict] = []
@@ -830,7 +897,7 @@ def _list_rpc_devices_resilient(targets: str) -> list[dict]:
         hostport = endpoint_host_port(endpoint)
         if hostport and not port_open(hostport[0], hostport[1], timeout=0.8):
             continue
-        for row in _list_rpc_devices(endpoint):
+        for row in _list_rpc_devices(endpoint, timeout=timeout):
             ep = str(row.get("endpoint") or "")
             rid = str(row.get("id") or "")
             key = f"{ep}|{rid}" if rid else ep
@@ -844,14 +911,17 @@ def _list_rpc_devices_resilient(targets: str) -> list[dict]:
     return merged
 
 
-def refresh_rpc(force: bool = False) -> list[dict]:
+def refresh_rpc(force: bool = False, *, scope: str = "all") -> list[dict]:
     now = time.time()
     with _lock:
         if not force and now - _cache["rpc_at"] < 20 and _cache["rpc"]:
             return list(_cache["rpc"])
     # Ensure the live worker list is current before building --rpc targets.
-    discover_live_workers(force=force)
-    targets = rpc_targets()
+    if scope == "core":
+        targets = rpc_targets(scope="core")
+    else:
+        discover_live_workers(force=force)
+        targets = rpc_targets()
     if not targets:
         with _lock:
             if force:
@@ -859,7 +929,7 @@ def refresh_rpc(force: bool = False) -> list[dict]:
                 return []
             return list(_cache["rpc"] or [])
 
-    devices = _list_rpc_devices_resilient(targets)
+    devices = _list_rpc_devices_resilient(targets, timeout=8 if scope == "core" else 25)
     with _lock:
         live_rows = list(_cache.get("live") or [])
         phone_hosts = set(_cache.get("phone_hosts") or set())
@@ -1344,9 +1414,9 @@ def _devices_for_ip(by_endpoint: dict[str, list[dict]], ip: str) -> list[dict]:
     ]
 
 
-def build_state() -> dict:
-    peers = cluster_peers()
-    live = discover_live_workers()
+def build_state(*, refresh_scope: str = "all") -> dict:
+    peers = cluster_peers(probe_lan=refresh_scope != "core")
+    live = discover_live_workers(scope=refresh_scope)
     local_total, local_free = memory_status()
     srv = server_stats()
     if srv.get("ok"):
@@ -1354,7 +1424,7 @@ def build_state() -> dict:
     elif _cache.get("server"):
         srv = dict(_cache["server"])
         srv["stale"] = True
-    rpc = refresh_rpc()
+    rpc = refresh_rpc(scope=refresh_scope)
     with _lock:
         rpc_observed_at = _cache.get("rpc_at") or 0.0
     pc_rpc = port_open("127.0.0.1", PC_PROBE_PORT)
@@ -1930,11 +2000,13 @@ def run_job(action: str, model: str = "", ctx: int = 2048, schedule_mode: str | 
                 phone_hosts.add(PHONE_HOST)
             # Joint --list-devices (not resilient per-peer) certifies inference
             # membership; refresh_rpc remains diagnostic-only for the UI cache.
+            core_rpc_targets = lambda: rpc_targets(scope="core")
+            core_refresh_rpc = lambda force=False: refresh_rpc(force=force, scope="core")
             message = load_llama_model(
                 model,
                 ctx,
-                rpc_targets=rpc_targets,
-                refresh_rpc=refresh_rpc,
+                rpc_targets=core_rpc_targets,
+                refresh_rpc=core_refresh_rpc,
                 phone_hosts=phone_hosts,
                 schedule_mode=mode,
                 joint_list_devices=_list_rpc_devices,
@@ -2406,13 +2478,13 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def _rebalance(self) -> None:
-        devices = refresh_rpc(force=True)
+        devices = refresh_rpc(force=True, scope="core")
         if not devices:
             self._send(502, {"error": "No RPC device answered."}, "application/json")
             return
         try:
             with _state_lock:
-                state = build_state()
+                state = build_state(refresh_scope="core")
                 _cache["state"] = state
                 _cache["state_at"] = time.time()
         except Exception as exc:  # noqa: BLE001
@@ -2477,9 +2549,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not model_id:
                     model_id = str(_cache.get("schedule_model") or "")
 
-            refresh_rpc(force=True)
+            refresh_rpc(force=True, scope="core")
             with _state_lock:
-                state = build_state()
+                state = build_state(refresh_scope="core")
                 _cache["state"] = state
                 _cache["state_at"] = time.time()
             plan = state.get("schedule_plan") if isinstance(state.get("schedule_plan"), dict) else {}
