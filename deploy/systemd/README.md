@@ -61,6 +61,11 @@ LAN address. A non-loopback bind requires a real
 unencrypted LAN bind. Add a trusted LAN firewall rule before exposing the
 dashboard to other devices.
 
+The updater allows up to 30 seconds for its first authenticated state request,
+because the first refresh may perform bounded LAN discovery. Override this
+with `COMPUTE_KOMBINAT_HEALTH_TIMEOUT` only when the deployment environment
+has a justified, measured need.
+
 On Windows, run `tools/configure_windows_rpc_firewall.ps1` from an elevated
 PowerShell prompt (use `-WhatIf` first). It replaces the legacy broad RPC
 program rules with TCP/50052 rules limited to the configured LAN and Tailscale
