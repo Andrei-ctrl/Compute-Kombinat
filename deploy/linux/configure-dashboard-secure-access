@@ -26,7 +26,7 @@ if ! command -v avahi-daemon >/dev/null 2>&1 && command -v apt-get >/dev/null 2>
   DEBIAN_FRONTEND=noninteractive apt-get install -y avahi-daemon
 fi
 install -d -o cursor -g cursor -m 0700 "$TOKEN_DIR"
-install -d -o root -g compute-kombinat -m 0750 "$TLS_DIR"
+install -d -o root -g compute-kombinat -m 0755 "$TLS_DIR"
 install -d -o root -g compute-kombinat -m 0750 "$(dirname "$ENV_FILE")"
 
 if [ ! -s "$TOKEN_FILE" ]; then
