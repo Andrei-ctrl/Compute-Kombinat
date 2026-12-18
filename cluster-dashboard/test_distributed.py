@@ -186,6 +186,39 @@ class DistributedTests(unittest.TestCase):
         self.assertEqual(flags["flash_attn"], "off")
         self.assertTrue(flags["no_warmup"])
 
+    def test_prepare_plan_can_apply_explicit_safe_tensor_split(self):
+        # This exercises the measured four-device diagnostic path without
+        # probing a worker or starting a coordinator.
+        devices = [
+            {"id": f"RPC{i}", "endpoint": "10.0.0.1:50052", "total_mib": 20000, "free_mib": 19000}
+            for i in range(4)
+        ]
+        with (
+            mock.patch.object(distributed, "get_core_profile", return_value={"name": "core", "endpoints": ("10.0.0.1:50052",)}),
+            mock.patch.object(distributed, "safe_tensor_split_override", return_value="4,10,4,31"),
+            mock.patch.object(distributed, "model_file_mib", return_value=8566.0),
+            mock.patch.object(distributed, "estimate_placement", return_value={
+                "ok": True,
+                "predicted_devices": devices,
+                "devices": devices,
+                "tensor_split": "1,1,1,45",
+                "n_layers": 48,
+            }),
+            mock.patch.object(distributed, "order_devices_by_endpoints", side_effect=lambda rows, _eps: rows),
+        ):
+            plan = distributed.prepare_launch_plan(
+                Path("model.gguf"),
+                {"approx_params": 14_000_000_000},
+                2048,
+                "all_workers",
+                rpc_targets=lambda: "10.0.0.1:50052",
+                refresh_rpc=lambda **_kwargs: devices,
+                phone_hosts=set(),
+                joint_list_devices=lambda _rpc: devices,
+            )
+        self.assertEqual(plan["tensor_split"], "4,10,4,31")
+        self.assertTrue(plan["placement"]["safe_tensor_split_override"])
+
     def test_build_server_command_adds_optional_runtime_flags(self):
         with (
             mock.patch.object(distributed, "_server_binary", return_value=Path("llama-server")),

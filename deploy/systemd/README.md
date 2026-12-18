@@ -59,6 +59,9 @@ bounded diagnostic pair (`-fa off --no-warmup`) without changing the unit.
 The override also passes `--fit off` so llama.cpp does not rewrite an explicit
 heterogeneous tensor split. It is recorded as `safe_runtime`/`fit=off` in
 placement evidence and is for recovery/canary work only.
+For the measured Qwen 14B LAN canary, `COMPUTE_KOMBINAT_SAFE_TENSOR_SPLIT=4,10,4,31`
+can be paired with that switch. It is ignored unless the frozen launch has
+exactly four devices and remains diagnostic evidence, not an adaptive ranking.
 
 The dashboard stays on loopback unless `COMPUTE_KOMBINAT_BIND_HOST` names a
 LAN address. A non-loopback bind requires a real

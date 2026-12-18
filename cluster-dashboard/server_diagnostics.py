@@ -74,7 +74,27 @@ def runtime_flags_snapshot() -> dict[str, Any]:
         "no_warmup": no_warmup_enabled(),
         "safe_runtime": safe_runtime_enabled(),
         "fit": "off" if safe_runtime_enabled() else None,
+        "tensor_split_override": safe_tensor_split_override(),
     }
+
+
+def safe_tensor_split_override() -> str | None:
+    """Return a validated diagnostic tensor split, when explicitly supplied.
+
+    This is intentionally opt-in and only active with ``safe_runtime``. It is
+    used for a measured placement canary when the generic scheduler has no
+    device timing data and otherwise chooses a pathological one-layer split
+    for small accelerators.
+    """
+    if not safe_runtime_enabled():
+        return None
+    raw = env("COMPUTE_KOMBINAT_SAFE_TENSOR_SPLIT", "").strip()
+    if not raw:
+        return None
+    parts = [part.strip() for part in raw.split(",")]
+    if not parts or any(not part.isdigit() or int(part) <= 0 for part in parts):
+        return None
+    return ",".join(str(int(part)) for part in parts)
 
 
 def llama_runtime_args() -> list[str]:

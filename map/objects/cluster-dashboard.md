@@ -75,6 +75,9 @@ The dashboard is the coordination boundary: it turns worker observations into sa
   separate `COMPUTE_KOMBINAT_SAFE_RUNTIME=1` switch overrides unit-level
   values for bounded recovery/canary launches and is recorded as
   `safe_runtime`/`fit=off`.
+  A validated `COMPUTE_KOMBINAT_SAFE_TENSOR_SPLIT` may pin a measured canary
+  split into the launch plan when the device count matches; it is never used
+  by default scheduling.
 - Browser POST authentication accepts HTTPS origins and parses the session body
   before authorization. Dashboard-facing qualification tools can trust the
   configured private CA through `COMPUTE_KOMBINAT_CA_CERT`.
