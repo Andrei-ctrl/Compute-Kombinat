@@ -6,12 +6,20 @@ TARGET_DIR="${COMPUTE_KOMBINAT_TARGET:-/opt/compute-kombinat/application/cluster
 BACKUP_DIR="/var/lib/compute-kombinat/backup/cluster-dashboard-$(date +%Y%m%d-%H%M%S)"
 SERVICE="compute-kombinat-dashboard.service"
 RPC_SERVICE="compute-kombinat-rpc.service"
-HEALTH_URL="${COMPUTE_KOMBINAT_HEALTH_URL:-http://127.0.0.1:8787/api/state}"
+HEALTH_URL="${COMPUTE_KOMBINAT_HEALTH_URL:-}"
 LLAMA_BUILD_DIR="${COMPUTE_KOMBINAT_LLAMA_BUILD:-/home/cursor/src/llama-b11200-vulkan/llama-b11200}"
 BIN_DIR="/opt/compute-kombinat/bin"
 ENV_FILE="/etc/compute-kombinat/compute-kombinat.env"
 SYSTEMD_SOURCE_DIR="${COMPUTE_KOMBINAT_SYSTEMD_SOURCE:-$(dirname "$SOURCE_DIR")/deploy/systemd}"
 SYSTEMD_TARGET_DIR="/etc/systemd/system"
+
+if [ -z "$HEALTH_URL" ]; then
+  if [ -r "$ENV_FILE" ] && grep -q '^COMPUTE_KOMBINAT_TLS_CERT=/' "$ENV_FILE"; then
+    HEALTH_URL="https://127.0.0.1:8787/api/state"
+  else
+    HEALTH_URL="http://127.0.0.1:8787/api/state"
+  fi
+fi
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "must run as root" >&2
@@ -82,7 +90,11 @@ if ! cp -a "$SOURCE_DIR/." "$TARGET_DIR" ||
   exit 1
 fi
 sleep 2
-if ! curl --fail --silent --show-error --max-time 10 "$HEALTH_URL" >/dev/null; then
+HEALTH_CURL_ARGS=""
+case "$HEALTH_URL" in
+  https://*) HEALTH_CURL_ARGS="--insecure" ;;
+esac
+if ! curl $HEALTH_CURL_ARGS --fail --silent --show-error --max-time 10 "$HEALTH_URL" >/dev/null; then
   rollback
   echo "dashboard health check failed, restored backup: $BACKUP_DIR" >&2
   exit 1
