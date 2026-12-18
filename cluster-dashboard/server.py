@@ -144,6 +144,7 @@ SERVER_PROBE_PORT = int(env("SERVER_PROBE_PORT", "50053") or "50053")
 PHONE_PROBE_HOST = env("PHONE_PROBE_HOST")
 PHONE_PROBE_PORT = int(env("PHONE_PROBE_PORT", "50052") or "50052")
 PC_PROBE_PORT = int(env("PC_PROBE_PORT", "50052") or "50052")
+LAN_PEERS = env("LAN_PEERS")
 TRANSPORT_MODE = env("TRANSPORT_MODE", "lan" if os.name != "nt" else "tailscale") or ("lan" if os.name != "nt" else "tailscale")
 WORKER_REGISTRY_PATH = env("WORKER_REGISTRY_PATH")
 WORKER_REGISTRY = WorkerRegistry(WORKER_REGISTRY_PATH or None)
@@ -391,6 +392,68 @@ def tailscale_peers() -> list[dict]:
             }
         )
     return peers
+
+
+def configured_lan_peers() -> list[dict]:
+    """Return the stable LAN inventory without making it inference membership.
+
+    Entries use ``name,ip,os`` separated by semicolons.  This is deliberately
+    configuration-driven rather than a blind /24 scan: phones can change IPs,
+    and probing every address on a home network is both noisy and ambiguous.
+    The worker port is sampled so the dashboard can distinguish a known LAN
+    device from a device that is currently serving RPC.
+    """
+    peers: list[dict] = []
+    for raw in (LAN_PEERS or "").split(";"):
+        parts = [part.strip() for part in raw.split(",")]
+        if len(parts) < 2 or not parts[0] or not parts[1]:
+            continue
+        name, ip = parts[0], parts[1]
+        os_name = parts[2] if len(parts) > 2 and parts[2] else "lan"
+        port = PHONE_PROBE_PORT if is_mobile_os(os_name) else PC_PROBE_PORT
+        online = bool(port_open(ip, port))
+        peers.append(
+            {
+                "ip": ip,
+                "name": name,
+                "os": os_name,
+                "status": "LAN RPC online" if online else "LAN peer reachable; RPC unavailable",
+                "online": online,
+                "lan_online": online,
+                "tailscale_online": False,
+                "role": peer_role(name, os_name),
+                "unit_title": unit_title(name, os_name),
+                "transport": "lan",
+            }
+        )
+    return peers
+
+
+def cluster_peers() -> list[dict]:
+    """Merge Tailscale and configured LAN identity without duplicating rows."""
+    merged: dict[str, dict] = {}
+    for peer in tailscale_peers():
+        row = dict(peer)
+        row["tailscale_online"] = bool(peer.get("online"))
+        row["lan_online"] = False
+        row["transport"] = "tailscale"
+        merged[row["name"]] = row
+    for lan in configured_lan_peers():
+        row = merged.get(lan["name"])
+        if row is None:
+            merged[lan["name"]] = dict(lan)
+            continue
+        row["lan_ip"] = lan["ip"]
+        row["lan_online"] = bool(lan.get("lan_online"))
+        # In LAN mode use the LAN address as the operational identity. Keep
+        # the Tailscale address for diagnostics and rollback visibility.
+        row["tailscale_ip"] = row.get("ip")
+        if TRANSPORT_MODE in {"lan", "auto"}:
+            row["ip"] = lan["ip"]
+            row["online"] = bool(lan.get("lan_online"))
+            row["status"] = lan["status"]
+            row["transport"] = "lan"
+    return list(merged.values())
 
 
 def server_stats() -> dict:
@@ -1273,7 +1336,7 @@ def _devices_for_ip(by_endpoint: dict[str, list[dict]], ip: str) -> list[dict]:
 
 
 def build_state() -> dict:
-    peers = tailscale_peers()
+    peers = cluster_peers()
     live = discover_live_workers()
     local_total, local_free = memory_status()
     srv = server_stats()
@@ -1319,7 +1382,8 @@ def build_state() -> dict:
     for peer in peers:
         item = dict(peer)
         item["online"] = bool(peer.get("online"))
-        item["tailscale_online"] = item["online"]
+        item["tailscale_online"] = bool(peer.get("tailscale_online", peer.get("online")))
+        item["lan_online"] = bool(peer.get("lan_online", False))
         item["ram_total"] = None
         item["ram_free"] = None
         item["cores"] = None
