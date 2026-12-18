@@ -20,6 +20,14 @@ def validate_bind_configuration(host: str, token: str) -> None:
         raise ValueError("a dashboard auth token is required when binding outside loopback")
 
 
+def validate_tls_configuration(host: str, certificate: str, private_key: str) -> None:
+    """Require a complete TLS pair whenever the dashboard leaves loopback."""
+    if is_loopback_host(host):
+        return
+    if not str(certificate or "").strip() or not str(private_key or "").strip():
+        raise ValueError("TLS certificate and private key are required for LAN dashboard access")
+
+
 def authorize_api_request(
     host: str,
     token: str,
