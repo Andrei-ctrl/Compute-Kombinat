@@ -22,6 +22,15 @@ class SystemdTemplateTests(unittest.TestCase):
             self.assertIn("Restart=on-failure", text)
             self.assertIn("EnvironmentFile=-/etc/compute-kombinat/compute-kombinat.env", text)
 
+    def test_services_are_owned_by_the_platform_target(self):
+        dashboard = self.read("compute-kombinat-dashboard.service")
+        rpc = self.read("compute-kombinat-rpc.service")
+        self.assertIn("WantedBy=compute-kombinat.target", dashboard)
+        self.assertIn("WantedBy=compute-kombinat.target", rpc)
+        self.assertIn("BindsTo=compute-kombinat-rpc.service", dashboard)
+        self.assertIn("PartOf=compute-kombinat.target", dashboard)
+        self.assertIn("PartOf=compute-kombinat.target", rpc)
+
     def test_rpc_wrapper_is_explicit_and_fail_closed(self):
         text = self.read("start-rpc.sh")
         self.assertIn('set -eu', text)

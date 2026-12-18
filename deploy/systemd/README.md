@@ -29,8 +29,14 @@ sudo install -Dm644 deploy/systemd/compute-kombinat-dashboard.service /etc/syste
 sudo install -Dm644 deploy/systemd/compute-kombinat-rpc.service /etc/systemd/system/compute-kombinat-rpc.service
 sudo install -Dm755 deploy/systemd/start-rpc.sh /usr/local/lib/compute-kombinat/start-rpc.sh
 sudo systemctl daemon-reload
-sudo systemctl enable --now compute-kombinat.target
+sudo systemctl enable compute-kombinat.target
+sudo systemctl enable compute-kombinat-dashboard.service compute-kombinat-rpc.service
+sudo systemctl start compute-kombinat.target
 ```
+
+The target owns both services. They start with the platform, and the dashboard
+follows the RPC worker lifecycle so a worker loss causes a clean dashboard
+restart path.
 
 The model coordinator remains an explicit dashboard action until runtime
 placement evidence and recovery checks pass. `compute-kombinat-rpc.service`
