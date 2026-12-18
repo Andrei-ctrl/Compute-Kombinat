@@ -29,6 +29,51 @@ _ENV_EXACT = frozenset(
     }
 )
 
+_FLASH_ATTN_VALUES = frozenset({"off", "on", "auto"})
+_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def flash_attention_mode() -> str | None:
+    """Return the validated ``-fa`` mode requested through the environment.
+
+    An unset or invalid value keeps llama.cpp's build default. Invalid values
+    are ignored so a typo cannot inject an arbitrary argument into a launch.
+    """
+    value = env("LLAMA_FLASH_ATTN", "").strip().lower()
+    if value in _FLASH_ATTN_VALUES:
+        return value
+    return None
+
+
+def no_warmup_enabled() -> bool:
+    """Return whether the opt-in ``--no-warmup`` launch flag is enabled."""
+    value = env("LLAMA_NO_WARMUP", "").strip().lower()
+    return value in _TRUE_VALUES
+
+
+def runtime_flags_snapshot() -> dict[str, Any]:
+    """Effective diagnostic runtime flags, independent of raw env spelling."""
+    return {
+        "flash_attn": flash_attention_mode(),
+        "no_warmup": no_warmup_enabled(),
+    }
+
+
+def llama_runtime_args() -> list[str]:
+    """Build validated optional llama-server runtime arguments.
+
+    The empty environment produces an empty list, preserving historical
+    command lines byte-for-byte. Only the documented enum and boolean values
+    can add arguments.
+    """
+    args: list[str] = []
+    flash_attn = flash_attention_mode()
+    if flash_attn is not None:
+        args.extend(["-fa", flash_attn])
+    if no_warmup_enabled():
+        args.append("--no-warmup")
+    return args
+
 
 def diagnostics_root(models_dir: Path | None = None) -> Path:
     root = models_dir or Path(env("MODELS_DIR", r"D:\models"))
@@ -88,6 +133,7 @@ class DiagnosticsSession:
         self._peak_working_set = 0
         self._stop_mem = threading.Event()
         self._mem_thread: threading.Thread | None = None
+        self._runtime_flags = runtime_flags_snapshot()
         date = datetime.now().strftime("%Y%m%d")
         self._stdout_path = self.session_dir / f"stdout-{date}.log"
         self._stdout = self._stdout_path.open("a", encoding="utf-8", errors="replace")
@@ -116,7 +162,11 @@ class DiagnosticsSession:
             json.dumps(workers, indent=2, default=str) + "\n",
             encoding="utf-8",
         )
-        payload = {"placement": placement, "model": meta or {}}
+        payload = {
+            "placement": placement,
+            "model": meta or {},
+            "runtime_flags": dict(self._runtime_flags),
+        }
         (self.session_dir / "placement_plan.json").write_text(
             json.dumps(payload, indent=2, default=str) + "\n",
             encoding="utf-8",
@@ -175,6 +225,7 @@ class DiagnosticsSession:
             "peak_working_set_bytes": peak or None,
             "log_tail": list(log_tail_lines[-200:]),
             "rpc_devices": rpc_devices,
+            "runtime_flags": dict(self._runtime_flags),
             "stdout_log": str(self._stdout_path),
         }
         path = self.session_dir / "exit_report.json"

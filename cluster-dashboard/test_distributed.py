@@ -176,6 +176,35 @@ class DistributedTests(unittest.TestCase):
         self.assertEqual(actual["source"], "runtime_log")
         self.assertEqual(distributed.placement_verification(actual, True), "runtime_verified")
 
+    def test_runtime_flags_fingerprint_tracks_optional_launch_flags(self):
+        with mock.patch.object(
+            distributed,
+            "runtime_flags_snapshot",
+            return_value={"flash_attn": "off", "no_warmup": True},
+        ):
+            flags = distributed.runtime_flags_fingerprint(2048)
+        self.assertEqual(flags["flash_attn"], "off")
+        self.assertTrue(flags["no_warmup"])
+
+    def test_build_server_command_adds_optional_runtime_flags(self):
+        with (
+            mock.patch.object(distributed, "_server_binary", return_value=Path("llama-server")),
+            mock.patch.object(distributed, "llama_debug_verbose_args", return_value=[]),
+            mock.patch.object(
+                distributed,
+                "llama_runtime_args",
+                return_value=["-fa", "auto", "--no-warmup"],
+            ),
+        ):
+            command = distributed.build_server_command(
+                Path("model.gguf"),
+                "127.0.0.1:50052",
+                2048,
+                "1",
+                devices=[{"id": "RPC0", "endpoint": "127.0.0.1:50052"}],
+            )
+        self.assertEqual(command[-3:], ["-fa", "auto", "--no-warmup"])
+
     def test_placement_verification_distinguishes_launch_plan(self):
         self.assertEqual(
             distributed.placement_verification(
