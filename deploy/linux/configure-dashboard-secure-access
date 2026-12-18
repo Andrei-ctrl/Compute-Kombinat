@@ -16,6 +16,10 @@ HOSTNAME_SHORT="andruserver"
 HOSTNAME_FQDN="andruserver.tailc1abff.ts.net"
 
 command -v openssl >/dev/null 2>&1 || { echo "openssl is required" >&2; exit 1; }
+if ! command -v avahi-daemon >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y avahi-daemon
+fi
 install -d -o cursor -g cursor -m 0700 "$TOKEN_DIR"
 install -d -o root -g compute-kombinat -m 0750 "$TLS_DIR"
 install -d -o root -g compute-kombinat -m 0750 "$(dirname "$ENV_FILE")"
@@ -82,6 +86,7 @@ chmod 0600 "$CA_KEY"
 if command -v ufw >/dev/null 2>&1; then
   ufw allow in on wlp3s0 from 192.168.1.0/24 to any port 22 proto tcp >/dev/null || true
   ufw allow in on tailscale0 from 100.64.0.0/10 to any port 22 proto tcp >/dev/null || true
+  ufw allow in on wlp3s0 from 192.168.1.0/24 to any port 5353 proto udp >/dev/null || true
   ufw delete allow 8787/tcp >/dev/null 2>&1 || true
   ufw delete deny 8787/tcp >/dev/null 2>&1 || true
   ufw insert 1 allow in on wlp3s0 from 192.168.1.0/24 to any port 8787 proto tcp >/dev/null
@@ -92,6 +97,10 @@ if command -v ufw >/dev/null 2>&1; then
     ufw default allow outgoing >/dev/null
     ufw --force enable >/dev/null
   fi
+fi
+
+if command -v systemctl >/dev/null 2>&1 && command -v avahi-daemon >/dev/null 2>&1; then
+  systemctl enable --now avahi-daemon
 fi
 
 systemctl daemon-reload
