@@ -10,6 +10,8 @@ HEALTH_URL="${COMPUTE_KOMBINAT_HEALTH_URL:-http://127.0.0.1:8787/api/state}"
 LLAMA_BUILD_DIR="${COMPUTE_KOMBINAT_LLAMA_BUILD:-/home/ckoperator/src/llama-b11200-vulkan/llama-b11200}"
 BIN_DIR="/opt/compute-kombinat/bin"
 ENV_FILE="/etc/compute-kombinat/compute-kombinat.env"
+SYSTEMD_SOURCE_DIR="${COMPUTE_KOMBINAT_SYSTEMD_SOURCE:-$(dirname "$SOURCE_DIR")/deploy/systemd}"
+SYSTEMD_TARGET_DIR="/etc/systemd/system"
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "must run as root" >&2
@@ -17,6 +19,10 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 if [ ! -d "$SOURCE_DIR" ] || [ ! -f "$SOURCE_DIR/server.py" ]; then
   echo "source dashboard is missing: $SOURCE_DIR" >&2
+  exit 1
+fi
+if [ ! -d "$SYSTEMD_SOURCE_DIR" ]; then
+  echo "systemd templates are missing: $SYSTEMD_SOURCE_DIR" >&2
   exit 1
 fi
 
@@ -52,6 +58,11 @@ ensure_env LLAMA_DEBUG 1
 ensure_env TRANSPORT_MODE lan
 ensure_env SERVER_ENDPOINT 127.0.0.1:50053
 chmod 0640 "$ENV_FILE"
+install -Dm644 "$SYSTEMD_SOURCE_DIR/compute-kombinat.target" "$SYSTEMD_TARGET_DIR/compute-kombinat.target"
+install -Dm644 "$SYSTEMD_SOURCE_DIR/compute-kombinat-dashboard.service" "$SYSTEMD_TARGET_DIR/compute-kombinat-dashboard.service"
+install -Dm644 "$SYSTEMD_SOURCE_DIR/compute-kombinat-rpc.service" "$SYSTEMD_TARGET_DIR/compute-kombinat-rpc.service"
+systemctl daemon-reload
+systemctl enable compute-kombinat.target >/dev/null
 rollback() {
   rm -rf "$TARGET_DIR"
   install -d -o compute-kombinat -g compute-kombinat "$TARGET_DIR"
