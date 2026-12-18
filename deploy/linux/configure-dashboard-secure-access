@@ -25,6 +25,13 @@ if ! command -v avahi-daemon >/dev/null 2>&1 && command -v apt-get >/dev/null 2>
   apt-get update
   DEBIAN_FRONTEND=noninteractive apt-get install -y avahi-daemon
 fi
+# Keep the passwordless maintenance entry point aligned with the reviewed
+# repository copy. This is intentionally the only updater path that is
+# replaced by this privileged workflow.
+UPDATER_SOURCE="$(dirname "$0")/compute-kombinat-update"
+if [ -f "$UPDATER_SOURCE" ]; then
+  install -o root -g root -m 0755 "$UPDATER_SOURCE" /usr/local/sbin/compute-kombinat-update
+fi
 install -d -o cursor -g cursor -m 0700 "$TOKEN_DIR"
 install -d -o root -g compute-kombinat -m 0755 "$TLS_DIR"
 install -d -o root -g compute-kombinat -m 0750 "$(dirname "$ENV_FILE")"

@@ -74,6 +74,9 @@ The updater allows up to 30 seconds for its first authenticated state request,
 because the first refresh may perform bounded LAN discovery. Override this
 with `COMPUTE_KOMBINAT_HEALTH_TIMEOUT` only when the deployment environment
 has a justified, measured need.
+The privileged `--secure-access` maintenance path also refreshes the installed
+updater from this reviewed source copy, so later updates keep the bounded
+health timeout and rollback behavior without a separate manual install.
 
 On Windows, run `tools/configure_windows_rpc_firewall.ps1` from an elevated
 PowerShell prompt (use `-WhatIf` first). It replaces the legacy broad RPC
