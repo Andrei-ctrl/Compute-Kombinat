@@ -109,6 +109,24 @@ class LayerAttachTests(unittest.TestCase):
 
 
 class BackendCompatibilityTests(unittest.TestCase):
+    def test_linux_server_stats_uses_local_probe_without_ssh_host(self):
+        completed = mock.Mock(
+            returncode=0,
+            stdout="8\n16384000 8192000\n100000000 90000000\n0.0.0.0:50053\n__NVIDIA__\n",
+            stderr="",
+        )
+        with (
+            mock.patch.object(server, "SSH_HOST", ""),
+            mock.patch.object(server.os, "name", "posix"),
+            mock.patch.object(server, "run", return_value=completed) as run_mock,
+        ):
+            stats = server.server_stats()
+
+        self.assertTrue(stats["ok"])
+        self.assertEqual(stats["cores"], 8)
+        self.assertEqual(stats["listeners"], ["0.0.0.0:50053"])
+        self.assertEqual(run_mock.call_args.args[0][:2], ["sh", "-c"])
+
     def test_backend_info_reports_loaded_and_current_source_metadata(self):
         source = mock.Mock()
         source.stat.return_value = mock.Mock(st_mtime_ns=123)

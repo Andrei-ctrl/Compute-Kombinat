@@ -3,6 +3,9 @@ set -eu
 
 SOURCE_DIR="${COMPUTE_KOMBINAT_SOURCE:-/home/cursor/src/cross-platform-llm-client/cluster-dashboard}"
 TARGET_DIR="${COMPUTE_KOMBINAT_TARGET:-/opt/compute-kombinat/application/cluster-dashboard}"
+APP_SOURCE_DIR="${COMPUTE_KOMBINAT_APP_SOURCE:-$(dirname "$SOURCE_DIR")}"
+MUSIC_SOURCE_DIR="$APP_SOURCE_DIR/music"
+MUSIC_TARGET_DIR="/opt/compute-kombinat/application/music"
 BACKUP_DIR="/var/lib/compute-kombinat/backup/cluster-dashboard-$(date +%Y%m%d-%H%M%S)"
 SERVICE="compute-kombinat-dashboard.service"
 RPC_SERVICE="compute-kombinat-rpc.service"
@@ -83,7 +86,10 @@ rollback() {
 }
 
 if ! cp -a "$SOURCE_DIR/." "$TARGET_DIR" ||
+   ! install -d -o compute-kombinat -g compute-kombinat "$MUSIC_TARGET_DIR" ||
+   ! { [ ! -d "$MUSIC_SOURCE_DIR" ] || cp -a "$MUSIC_SOURCE_DIR/." "$MUSIC_TARGET_DIR"; } ||
    ! chown -R compute-kombinat:compute-kombinat "$TARGET_DIR" ||
+   ! chown -R compute-kombinat:compute-kombinat "$MUSIC_TARGET_DIR" ||
    ! systemctl restart compute-kombinat.target; then
   rollback
   echo "dashboard update failed, restored backup: $BACKUP_DIR" >&2
