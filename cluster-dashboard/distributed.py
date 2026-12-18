@@ -74,11 +74,18 @@ try:
         begin_session as _begin_diag_session,
         diagnostics_root as _diagnostics_root,
         llama_debug_verbose_args,
+        llama_runtime_args,
+        runtime_flags_snapshot,
     )
 except ImportError:
     _begin_diag_session = None
     _diagnostics_root = None
     llama_debug_verbose_args = lambda: []  # type: ignore[misc, assignment]
+    llama_runtime_args = lambda: []  # type: ignore[misc, assignment]
+    runtime_flags_snapshot = lambda: {  # type: ignore[misc, assignment]
+        "flash_attn": None,
+        "no_warmup": False,
+    }
 
 MODELS_DIR = Path(env("MODELS_DIR", "/var/lib/compute-kombinat/models" if os.name != "nt" else r"D:\models"))
 _LOCAL_LLAMA_DEFAULT = (
@@ -721,6 +728,7 @@ def runtime_flags_fingerprint(ctx: int) -> dict[str, Any]:
         "ngl": 999,
         "split_mode": "layer",
         "jinja": True,
+        **runtime_flags_snapshot(),
     }
 
 
@@ -975,6 +983,7 @@ def build_server_command(
     if tensor_split:
         args.extend(["--tensor-split", tensor_split])
     args.extend(llama_debug_verbose_args())
+    args.extend(llama_runtime_args())
     return args
 
 

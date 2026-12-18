@@ -30,6 +30,36 @@ class ServerDiagnosticsTests(unittest.TestCase):
         with mock.patch("server_diagnostics.env", return_value=""):
             self.assertEqual(server_diagnostics.llama_debug_verbose_args(), [])
 
+    def test_runtime_flags_default_to_no_extra_arguments(self):
+        with mock.patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(server_diagnostics.llama_runtime_args(), [])
+            self.assertEqual(
+                server_diagnostics.runtime_flags_snapshot(),
+                {"flash_attn": None, "no_warmup": False},
+            )
+
+    def test_runtime_flags_accept_only_safe_values(self):
+        with mock.patch.dict(
+            "os.environ",
+            {"LLAMA_FLASH_ATTN": "ON", "LLAMA_NO_WARMUP": "yes"},
+            clear=True,
+        ):
+            self.assertEqual(
+                server_diagnostics.llama_runtime_args(),
+                ["-fa", "on", "--no-warmup"],
+            )
+            self.assertEqual(
+                server_diagnostics.runtime_flags_snapshot(),
+                {"flash_attn": "on", "no_warmup": True},
+            )
+
+        with mock.patch.dict(
+            "os.environ",
+            {"LLAMA_FLASH_ATTN": "--rpc evil", "LLAMA_NO_WARMUP": "maybe"},
+            clear=True,
+        ):
+            self.assertEqual(server_diagnostics.llama_runtime_args(), [])
+
     def test_begin_session_writes_artifacts(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -49,6 +79,8 @@ class ServerDiagnosticsTests(unittest.TestCase):
             self.assertTrue((session.path / "workers.json").is_file())
             plan = json.loads((session.path / "placement_plan.json").read_text(encoding="utf-8"))
             self.assertEqual(plan["placement"]["tensor_split"], "1,1")
+            self.assertIn("runtime_flags", plan)
+            self.assertEqual(plan["runtime_flags"]["no_warmup"], False)
             latest = (root / "diagnostics" / "latest.txt").read_text(encoding="utf-8").strip()
             self.assertEqual(latest, str(session.path))
             session.close_without_report()
@@ -75,6 +107,7 @@ class ServerDiagnosticsTests(unittest.TestCase):
             self.assertEqual(data["reason"], "test")
             self.assertEqual(len(data["log_tail"]), 200)
             self.assertEqual(data["rpc_devices"][0]["id"], "RPC0")
+            self.assertIn("runtime_flags", data)
             report_path2 = session.finalize(2, [], reason="again")
             data2 = json.loads(report_path2.read_text(encoding="utf-8"))
             self.assertEqual(data2["exit_code"], 1)
