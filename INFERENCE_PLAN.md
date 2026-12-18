@@ -182,3 +182,7 @@ write access to the model directory.
   real token and certificate pair before LAN browser access is enabled.
 - Runtime model loading, mobile qualification, B-matrix experiments and the
   sustained A+ gates remain live validation work.
+- `tools/linux_coordinator_canary.py` now provides the controlled Linux
+  Coordinator entry gate. It requests a model load through Dashboard API and
+  refuses success unless the coordinator is healthy, placement matches and
+  evidence is `runtime_verified`.
