@@ -1,7 +1,7 @@
 # LAN migration status
 
-The migration has a working Linux service layer and a verified Windows to
-Linux RPC path. This status records the evidence that is available before the
+The migration has a working Linux service layer and a verified bidirectional
+LAN RPC path. This status records the evidence that is available before the
 full qualification matrix.
 
 ## Verified
@@ -10,6 +10,12 @@ full qualification matrix.
   active.
 - Linux RPC listens on `0.0.0.0:50053`.
 - Windows to Linux TCP and RPC probes work during a maintenance window.
+- Linux can reach the Windows RPC endpoint at `192.168.250.3:50052` and its own
+  RPC endpoint at `192.168.250.14:50053`; a joint `--list-devices` probe returns
+  four RPC devices.
+- A direct tiny-model canary with `--no-warmup --flash-attn off` completed and
+  emitted device-level layer assignments. See
+  `audit_current/lan_runtime_canary_20261218.md`.
 - The core 14B load used `127.0.0.1:50052` and `192.168.250.14:50053`.
 - The diagnostic log observed model, KV and compute buffers for all four core
   RPC devices.
@@ -25,24 +31,30 @@ full qualification matrix.
 - Per-endpoint discovery fallback that remains diagnostic until a complete
   membership snapshot is available.
 - Runtime buffer evidence parsing for endpoint-local RPC device IDs.
+- A named `server-only` launch profile for a Linux-only fallback, with bounded
+  core/server refresh scopes so mobile discovery cannot block a core load.
+- Opt-in `LLAMA_FLASH_ATTN` and `LLAMA_NO_WARMUP` flags are included in the
+  runtime fingerprint and diagnostics artifacts.
+- A Windows firewall helper that narrows RPC ingress to the home LAN and
+  Tailscale CIDRs (requires an elevated PowerShell session).
 - Command-line evidence is classified as launch evidence. It cannot alone
   satisfy runtime placement qualification.
 - The Stage A+ harness accepts `STAGE_A_EXPECTED_RPC` for LAN runs.
 
 ## Remaining gates
 
-1. Install the latest updater on Linux and provision the native
-   `llama-server`, `llama-cli` and shared libraries.
-2. Copy Qwen2.5-14B to the Linux model directory and verify its checksum.
-3. Configure a non-loopback dashboard bind with a real bearer token, then
-   verify access from Windows over LAN.
-4. Start Linux as coordinator and load the model with LAN endpoints only.
-5. Confirm `runtime_verified` from model buffer evidence and the ordered
-   device map.
-6. Run a short canary and the A+ 30-minute sustained workload.
-7. Run LAN-B0 through LAN-B11 with one configuration change per experiment.
-8. Qualify Windows, S10, S23 and iPhone separately before mobile joint loads.
-9. Test worker loss, recovery, rollback and the 60-minute final soak.
+1. Deploy the `linux-compute` source to the Linux service. The current remote
+   checkout has uncommitted changes, so it must be backed up or replaced by a
+   clean worktree before the updater is run.
+2. Run the Windows firewall helper elevated if the PC must also accept LAN
+   initiated RPC; the current Linux coordinator path already reaches Windows.
+3. Load Qwen2.5-14B with the diagnostic flags, capture runtime layer evidence,
+   then repeat with default flags for comparison.
+4. Confirm `runtime_verified` for Qwen and run a short canary followed by the
+   A+ 30-minute sustained workload.
+5. Run LAN-B0 through LAN-B11 with one configuration change per experiment.
+6. Qualify Windows, S10, S23 and iPhone separately before mobile joint loads.
+7. Test worker loss, recovery, rollback and the 60-minute final soak.
 
 The migration is ready for the next controlled maintenance window. It is not
 yet a production qualification because the Linux coordinator, mobile joins,
