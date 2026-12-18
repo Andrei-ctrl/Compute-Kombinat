@@ -71,6 +71,7 @@ ensure_env SERVER_ENDPOINT 127.0.0.1:50053
 ensure_env PC_ENDPOINT 192.168.1.3:50052
 ensure_env LAN_RPC_ENDPOINTS 192.168.1.3:50052,127.0.0.1:50053
 ensure_env RPC_ENDPOINTS 192.168.1.3:50052,127.0.0.1:50053
+ensure_env LAN_PEERS 'desktop-nbm87lt,192.168.1.3,windows;andruserver,192.168.1.14,linux;iphone-15,192.168.1.8,ios;galaxy-s10,192.168.1.17,android;galaxy-s23,192.168.1.16,android'
 chmod 0640 "$ENV_FILE"
 install -Dm644 "$SYSTEMD_SOURCE_DIR/compute-kombinat.target" "$SYSTEMD_TARGET_DIR/compute-kombinat.target"
 install -Dm644 "$SYSTEMD_SOURCE_DIR/compute-kombinat-dashboard.service" "$SYSTEMD_TARGET_DIR/compute-kombinat-dashboard.service"

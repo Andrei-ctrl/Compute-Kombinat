@@ -109,6 +109,51 @@ class LayerAttachTests(unittest.TestCase):
 
 
 class BackendCompatibilityTests(unittest.TestCase):
+    def test_configured_lan_peers_are_inventory_only_and_probe_worker_port(self):
+        with (
+            mock.patch.object(server, "LAN_PEERS", "phone,192.168.1.8,ios;pc,192.168.1.3,windows"),
+            mock.patch.object(server, "port_open", side_effect=[True, False]),
+        ):
+            peers = server.configured_lan_peers()
+
+        self.assertEqual([peer["name"] for peer in peers], ["phone", "pc"])
+        self.assertTrue(peers[0]["lan_online"])
+        self.assertFalse(peers[1]["lan_online"])
+        self.assertEqual(peers[0]["transport"], "lan")
+
+    def test_cluster_peers_prefers_lan_address_in_lan_mode(self):
+        with (
+            mock.patch.object(server, "TRANSPORT_MODE", "lan"),
+            mock.patch.object(
+                server,
+                "tailscale_peers",
+                return_value=[
+                    {"name": "pc", "ip": "100.96.224.9", "os": "windows", "online": False}
+                ],
+            ),
+            mock.patch.object(
+                server,
+                "configured_lan_peers",
+                return_value=[
+                    {
+                        "name": "pc",
+                        "ip": "192.168.1.3",
+                        "os": "windows",
+                        "online": True,
+                        "lan_online": True,
+                        "tailscale_online": False,
+                        "status": "LAN RPC online",
+                    }
+                ],
+            ),
+        ):
+            peer = server.cluster_peers()[0]
+
+        self.assertEqual(peer["ip"], "192.168.1.3")
+        self.assertEqual(peer["tailscale_ip"], "100.96.224.9")
+        self.assertTrue(peer["online"])
+        self.assertTrue(peer["lan_online"])
+
     def test_linux_server_stats_uses_local_probe_without_ssh_host(self):
         completed = mock.Mock(
             returncode=0,
