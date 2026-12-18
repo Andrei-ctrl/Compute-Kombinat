@@ -16,6 +16,10 @@ full qualification matrix.
 - A direct tiny-model canary with `--no-warmup --flash-attn off` completed and
   emitted device-level layer assignments. See
   `audit_current/lan_runtime_canary_20261218.md`.
+- Qwen2.5-14B also completed a diagnostic canary with explicit
+  `--tensor-split 4,10,4,31`, `--no-warmup` and Flash Attention disabled;
+  final runtime evidence matched the Windows GPU/CPU + Linux Vulkan/CPU map.
+  See `audit_current/lan_qwen_runtime_canary_20261218.md`.
 - The core 14B load used `127.0.0.1:50052` and `192.168.1.14:50053`.
 - The diagnostic log observed model, KV and compute buffers for all four core
   RPC devices.
@@ -48,10 +52,10 @@ full qualification matrix.
    clean worktree before the updater is run.
 2. Run the Windows firewall helper elevated if the PC must also accept LAN
    initiated RPC; the current Linux coordinator path already reaches Windows.
-3. Load Qwen2.5-14B with the diagnostic flags, capture runtime layer evidence,
-   then repeat with default flags for comparison.
-4. Confirm `runtime_verified` for Qwen and run a short canary followed by the
-   A+ 30-minute sustained workload.
+3. Repeat the Qwen canary with default warmup/Flash-Attention flags and compare
+   stability against the diagnostic run.
+4. Run a short dashboard-managed canary followed by the A+ 30-minute sustained
+   workload.
 5. Run LAN-B0 through LAN-B11 with one configuration change per experiment.
 6. Qualify Windows, S10, S23 and iPhone separately before mobile joint loads.
 7. Test worker loss, recovery, rollback and the 60-minute final soak.
