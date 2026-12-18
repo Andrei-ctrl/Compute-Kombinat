@@ -51,6 +51,7 @@ sys.path.insert(0, str(TOOLS))
 import benchmark_db  # noqa: E402
 import schedule_profiles as stage_f_profiles  # noqa: E402
 from stage_a_common import extract_delta_text, iter_sse_chunks  # noqa: E402
+from http_support import dashboard_ssl_context  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Experimental targets (documented; not hard gates)
@@ -543,7 +544,9 @@ def _http_json(
     )
     t0 = time.perf_counter()
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        context = dashboard_ssl_context(req.full_url)
+        kwargs = {"context": context} if context is not None else {}
+        with urllib.request.urlopen(req, timeout=timeout, **kwargs) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             code = int(resp.status)
     except urllib.error.HTTPError as exc:
@@ -660,7 +663,9 @@ def default_live_executor(cfg: MatrixConfig, workload: dict[str, Any]) -> RunMet
     last: dict[str, Any] = {}
     visible_parts: list[str] = []
     try:
-        with urllib.request.urlopen(req, timeout=600) as resp:
+        context = dashboard_ssl_context(req.full_url)
+        kwargs = {"context": context} if context is not None else {}
+        with urllib.request.urlopen(req, timeout=600, **kwargs) as resp:
             for chunk, first_text_ms in iter_sse_chunks(resp, t0):
                 last = chunk
                 if ttft_ms is None and first_text_ms is not None:

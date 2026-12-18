@@ -38,10 +38,8 @@ done
 
 # Full snapshot list (prefer /data/local/tmp — survives better than Download)
 for LIST in \
-  /data/local/tmp/cluster_lockdown.packages.txt \
   /data/local/tmp/s23_cluster_lockdown.packages.txt \
-  /sdcard/Download/s23_cluster_lockdown.packages.txt \
-  /sdcard/Download/s10_cluster_lockdown.packages.txt
+  /sdcard/Download/s23_cluster_lockdown.packages.txt
 do
   if [ -f "$LIST" ]; then
     echo "$(date): applying package list $LIST" >> "$LOG"

@@ -17,6 +17,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from http_support import dashboard_ssl_context
+
 
 DEFAULT_LENGTHS = (16, 64, 128, 256, 512, 1024)
 PROMPT_UNIT = "Compute Kombinat measures prompt prefill latency. "
@@ -57,7 +59,9 @@ def _stream_request(base_url: str, prompt: str, max_tokens: int) -> dict[str, An
     timings: dict[str, Any] = {}
     text_parts: list[str] = []
     try:
-        with urllib.request.urlopen(request, timeout=900) as response:
+        context = dashboard_ssl_context(request.full_url)
+        kwargs = {"context": context} if context is not None else {}
+        with urllib.request.urlopen(request, timeout=900, **kwargs) as response:
             for raw in response:
                 line = raw.decode(errors="replace").strip()
                 if not line.startswith("data:"):

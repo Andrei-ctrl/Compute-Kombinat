@@ -14,6 +14,8 @@ import urllib.parse
 import urllib.request
 from typing import Any, Sequence
 
+from http_support import dashboard_ssl_context
+
 
 DEFAULT_DASHBOARD_URL = "http://127.0.0.1:8787"
 DEFAULT_MAX_AGE_SECONDS = 120.0
@@ -43,7 +45,7 @@ class SnapshotError(RuntimeError):
 def _dashboard_url(raw: str) -> str:
     parsed = urllib.parse.urlsplit(raw)
     if (
-        parsed.scheme != "http"
+        parsed.scheme not in {"http", "https"}
         or parsed.username is not None
         or parsed.password is not None
         or parsed.path not in ("", "/")
@@ -64,7 +66,7 @@ def _dashboard_url(raw: str) -> str:
         raise SnapshotError(f"invalid dashboard URL port: {exc}") from exc
     if port is not None and not 1 <= port <= 65535:
         raise SnapshotError("dashboard URL port must be between 1 and 65535")
-    return f"http://{parsed.netloc}"
+    return f"{parsed.scheme}://{parsed.netloc}"
 
 
 def fetch_dashboard_state(dashboard_url: str, *, timeout: float = 5.0) -> dict[str, Any]:
@@ -72,7 +74,9 @@ def fetch_dashboard_state(dashboard_url: str, *, timeout: float = 5.0) -> dict[s
     origin = _dashboard_url(dashboard_url)
     url = f"{origin}/api/state"
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        context = dashboard_ssl_context(url)
+        kwargs = {"context": context} if context is not None else {}
+        with urllib.request.urlopen(url, timeout=timeout, **kwargs) as response:
             if response.status != 200:
                 raise SnapshotError(f"dashboard GET /api/state returned HTTP {response.status}")
             state = json.loads(response.read().decode("utf-8"))

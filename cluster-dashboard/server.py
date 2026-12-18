@@ -620,17 +620,21 @@ def _probe_worker(item: tuple[dict, str, int]) -> dict | None:
     peer, host, port = item
     if not port_open(host, port, timeout=1.2):
         return None
-    # Keep the peer's Tailscale IP in the endpoint so RPC and UI match,
-    # except when the worker is this PC (llama listens on loopback).
-    endpoint_host = "127.0.0.1" if peer["name"] == PC_NAME else peer["ip"]
-    if peer["name"] == PC_NAME and host == "127.0.0.1":
-        endpoint_host = "127.0.0.1"
+    # Use the same transport address that was probed. The Linux dashboard's
+    # own worker stays on loopback, while all LAN peers retain their LAN IP.
+    # This keeps discovery, RPC telemetry and coordinator membership aligned.
+    if peer["name"] == SERVER_NAME and host in {"127.0.0.1", "localhost"}:
+        endpoint = SERVER_ENDPOINT or f"127.0.0.1:{port}"
+    elif peer["name"] == PC_NAME and host in {"127.0.0.1", "localhost"} and os.name == "nt":
+        endpoint = f"127.0.0.1:{port}"
+    else:
+        endpoint = f"{peer['ip']}:{port}"
     return {
         "name": peer["name"],
         "ip": peer["ip"],
         "os": peer.get("os") or "",
         "port": port,
-        "endpoint": f"{endpoint_host}:{port}",
+        "endpoint": endpoint,
         "mobile": is_mobile_os(peer.get("os")) or peer["name"] == PHONE_NAME,
     }
 
@@ -643,13 +647,13 @@ def discover_live_workers(force: bool = False) -> list[dict]:
         if not force and cached and now - float(_cache.get("live_at") or 0) < LIVE_WORKER_TTL:
             return cached
 
-    peers = tailscale_peers()
+    peers = cluster_peers()
     probes: list[tuple[dict, str, int]] = []
     for peer in peers:
         if not peer.get("online"):
             continue
         for port in worker_ports():
-            host = "127.0.0.1" if peer["name"] == PC_NAME else peer["ip"]
+            host = "127.0.0.1" if peer["name"] == SERVER_NAME and os.name != "nt" else peer["ip"]
             probes.append((peer, host, port))
 
     added: list[dict] = []
@@ -693,7 +697,7 @@ def discover_live_workers(force: bool = False) -> list[dict]:
 
 def discover_extra_workers() -> dict:
     """Online Tailscale machines beyond the configured PC/server, with open ports."""
-    peers = tailscale_peers()
+    peers = cluster_peers()
     known_names = {name for name in (PC_NAME, SERVER_NAME) if name}
     live = discover_live_workers(force=True)
     others = [
@@ -1985,10 +1989,11 @@ def origin_allowed(origin: str | None, host: str | None) -> bool:
     if not origin:
         return True
     expected_host = (host or f"{HOST}:{PORT}").strip()
+    schemes = {"https"} if TLS_CERT and TLS_KEY else {"http"}
     allowed = {
-        f"http://{expected_host}",
-        f"http://127.0.0.1:{PORT}",
-        f"http://localhost:{PORT}",
+        f"{scheme}://{candidate}"
+        for scheme in schemes
+        for candidate in (expected_host, f"127.0.0.1:{PORT}", f"localhost:{PORT}")
     }
     return origin.rstrip("/") in allowed
 
@@ -2196,23 +2201,6 @@ class Handler(BaseHTTPRequestHandler):
         if not origin_allowed(headers.get("Origin"), headers.get("Host")):
             self._send(403, {"error": "Cross-origin request refused."}, "application/json")
             return
-        authorized = authorize_api_request(
-            HOST, AUTH_TOKEN, headers.get("Authorization"), headers.get("Cookie"),
-            getattr(self, "client_address", ("127.0.0.1", 0))[0], TRUSTED_NETWORKS,
-        )
-        if self.path == "/api/auth/session":
-            supplied = str(data.get("token") or "").strip()
-            if is_loopback_host(HOST) or (AUTH_TOKEN and hmac.compare_digest(supplied, AUTH_TOKEN)):
-                cookie_flags = " HttpOnly; SameSite=Strict; Path=/"
-                if TLS_CERT and TLS_KEY:
-                    cookie_flags += "; Secure"
-                self._send(200, {"ok": True}, "application/json", {"Set-Cookie": f"compute_kombinat_session={AUTH_TOKEN};{cookie_flags}"})
-            else:
-                self._send(401, {"error": "invalid dashboard token"}, "application/json")
-            return
-        if self.path.startswith("/api/") and not authorized:
-            self._send(401, {"error": "dashboard authorization required"}, "application/json")
-            return
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -2226,6 +2214,24 @@ class Handler(BaseHTTPRequestHandler):
             data = parse_json_object(raw)
         except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
             self._send(400, {"error": "JSON object required."}, "application/json")
+            return
+        client_ip = getattr(self, "client_address", ("127.0.0.1", 0))[0]
+        authorized = authorize_api_request(
+            HOST, AUTH_TOKEN, headers.get("Authorization"), headers.get("Cookie"),
+            client_ip, TRUSTED_NETWORKS,
+        )
+        if self.path == "/api/auth/session":
+            supplied = str(data.get("token") or "").strip()
+            if authorized or is_loopback_host(HOST) or (AUTH_TOKEN and hmac.compare_digest(supplied, AUTH_TOKEN)):
+                cookie_flags = " HttpOnly; SameSite=Strict; Path=/"
+                if TLS_CERT and TLS_KEY:
+                    cookie_flags += "; Secure"
+                self._send(200, {"ok": True}, "application/json", {"Set-Cookie": f"compute_kombinat_session={AUTH_TOKEN};{cookie_flags}"})
+            else:
+                self._send(401, {"error": "invalid dashboard token"}, "application/json")
+            return
+        if self.path.startswith("/api/") and not authorized:
+            self._send(401, {"error": "dashboard authorization required"}, "application/json")
             return
         if self.path.startswith("/api/v1/workers/"):
             self._worker_route(data)
@@ -2321,9 +2327,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 start_llama_download(model_id)
-            except RuntimeError as exc:
+            except (RuntimeError, ValueError) as exc:
                 release_work()
                 self._send(409, {"error": str(exc)}, "application/json")
+                return
+            except Exception:  # noqa: BLE001
+                release_work()
+                self._send(500, {"error": "Unable to start model download."}, "application/json")
                 return
             release_work()
             self._send(202, {"ok": True, "message": "Download started."}, "application/json")

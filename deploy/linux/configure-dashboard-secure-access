@@ -97,9 +97,14 @@ if command -v ufw >/dev/null 2>&1; then
   ufw allow in on "$LAN_INTERFACE" from "$LAN_CIDR" to any port 5353 proto udp >/dev/null || true
   ufw delete allow 8787/tcp >/dev/null 2>&1 || true
   ufw delete deny 8787/tcp >/dev/null 2>&1 || true
+  ufw delete allow 50053/tcp >/dev/null 2>&1 || true
+  ufw delete deny 50053/tcp >/dev/null 2>&1 || true
   ufw insert 1 allow in on "$LAN_INTERFACE" from "$LAN_CIDR" to any port 8787 proto tcp >/dev/null
   ufw insert 2 allow in on tailscale0 from 100.64.0.0/10 to any port 8787 proto tcp >/dev/null
   ufw insert 3 deny in to any port 8787 proto tcp >/dev/null
+  ufw insert 4 allow in on "$LAN_INTERFACE" from "$LAN_CIDR" to any port 50053 proto tcp >/dev/null
+  ufw insert 5 allow in on tailscale0 from 100.64.0.0/10 to any port 50053 proto tcp >/dev/null
+  ufw insert 6 deny in to any port 50053 proto tcp >/dev/null
   if ufw status | grep -q '^Status: inactive'; then
     ufw default deny incoming >/dev/null
     ufw default allow outgoing >/dev/null
