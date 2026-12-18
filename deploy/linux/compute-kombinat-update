@@ -28,6 +28,22 @@ if [ "$(id -u)" -ne 0 ]; then
   echo "must run as root" >&2
   exit 1
 fi
+
+# Keep the sudo surface narrow: the single approved updater entry point may
+# optionally apply the reviewed TLS/firewall configuration, but it never
+# accepts an arbitrary command or shell fragment.
+if [ "${1:-}" = "--secure-access" ]; then
+  SECURE_SCRIPT="$(dirname "$SOURCE_DIR")/deploy/linux/configure-dashboard-secure-access"
+  if [ ! -f "$SECURE_SCRIPT" ]; then
+    echo "secure access script is missing: $SECURE_SCRIPT" >&2
+    exit 1
+  fi
+  exec sh "$SECURE_SCRIPT"
+fi
+if [ "$#" -ne 0 ]; then
+  echo "usage: $0 [--secure-access]" >&2
+  exit 2
+fi
 if [ ! -d "$SOURCE_DIR" ] || [ ! -f "$SOURCE_DIR/server.py" ]; then
   echo "source dashboard is missing: $SOURCE_DIR" >&2
   exit 1
