@@ -35,6 +35,7 @@ MAX_DECOMPRESSED_BYTES = 16 * 1024 * 1024
 AUTH_TOKEN = os.environ.get("COMPUTE_KOMBINAT_AUTH_TOKEN", "")
 TLS_CERT = os.environ.get("COMPUTE_KOMBINAT_TLS_CERT", "")
 TLS_KEY = os.environ.get("COMPUTE_KOMBINAT_TLS_KEY", "")
+TRUSTED_NETWORKS = os.environ.get("COMPUTE_KOMBINAT_TRUSTED_NETWORKS", "")
 AUTOLOAD_MODEL = os.environ.get("COMPUTE_KOMBINAT_AUTOLOAD_MODEL", "").strip()
 AUTOLOAD_CONTEXT = int(os.environ.get("COMPUTE_KOMBINAT_AUTOLOAD_CONTEXT", "2048") or "2048")
 AUTOLOAD_MODE = os.environ.get("COMPUTE_KOMBINAT_AUTOLOAD_MODE", "fastest").strip()
@@ -1993,11 +1994,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
         headers = getattr(self, "headers", {})
-        authorized = authorize_api_request(HOST, AUTH_TOKEN, headers.get("Authorization"), headers.get("Cookie"))
+        authorized = authorize_api_request(
+            HOST, AUTH_TOKEN, headers.get("Authorization"), headers.get("Cookie"),
+            getattr(self, "client_address", ("127.0.0.1", 0))[0], TRUSTED_NETWORKS,
+        )
         if path.startswith("/api/") and path != "/api/auth/session" and not authorized:
             self._send(401, {"error": "dashboard authorization required"}, "application/json")
             return
         if path == "/login":
+            if authorized:
+                self.send_response(302)
+                self.send_header("Location", "/")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
             self._send(200, """<!doctype html><meta charset='utf-8'><title>Compute Kombinat login</title>
 <style>body{font:16px system-ui;max-width:28rem;margin:15vh auto;background:#10140f;color:#f3e7bd;padding:2rem}input,button{font:inherit;padding:.6rem;margin:.4rem 0;width:100%}button{cursor:pointer}</style>
 <h1>Compute Kombinat</h1><p>Enter the dashboard access token.</p><form id='f'><input id='t' type='password' autocomplete='current-password' required><button>Sign in</button></form><p id='e'></p><script>const form=document.getElementById('f'),field=document.getElementById('t'),error=document.getElementById('e');form.addEventListener('submit',async event=>{event.preventDefault();const response=await fetch('/api/auth/session',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:field.value.trim()})});if(response.ok)location.href='/';else error.textContent='Access denied';});</script>""", "text/html; charset=utf-8")
@@ -2101,7 +2111,10 @@ class Handler(BaseHTTPRequestHandler):
         if not origin_allowed(headers.get("Origin"), headers.get("Host")):
             self._send(403, {"error": "Cross-origin request refused."}, "application/json")
             return
-        authorized = authorize_api_request(HOST, AUTH_TOKEN, headers.get("Authorization"), headers.get("Cookie"))
+        authorized = authorize_api_request(
+            HOST, AUTH_TOKEN, headers.get("Authorization"), headers.get("Cookie"),
+            getattr(self, "client_address", ("127.0.0.1", 0))[0], TRUSTED_NETWORKS,
+        )
         if self.path == "/api/auth/session":
             supplied = str(data.get("token") or "").strip()
             if is_loopback_host(HOST) or (AUTH_TOKEN and hmac.compare_digest(supplied, AUTH_TOKEN)):

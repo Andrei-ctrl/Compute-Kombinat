@@ -18,6 +18,18 @@ class DashboardSecurityTests(unittest.TestCase):
         self.assertTrue(authorize_api_request("192.168.1.14", "secret", "Bearer secret"))
         self.assertTrue(authorize_api_request("192.168.1.14", "secret", None, "compute_kombinat_session=secret"))
 
+    def test_configured_lan_network_can_skip_token(self):
+        self.assertTrue(
+            authorize_api_request(
+                "0.0.0.0", "secret", None, None, "192.168.1.42", "192.168.1.0/24"
+            )
+        )
+        self.assertFalse(
+            authorize_api_request(
+                "0.0.0.0", "secret", None, None, "100.119.147.60", "192.168.1.0/24"
+            )
+        )
+
     def test_non_loopback_requires_complete_tls_pair(self):
         validate_tls_configuration("127.0.0.1", "", "")
         with self.assertRaises(ValueError):

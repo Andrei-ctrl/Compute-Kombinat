@@ -105,6 +105,7 @@ Edit the values for your installation. In particular:
 | `TRANSPORT_MODE` | `lan` on Linux, `tailscale` on Windows unless explicitly changed |
 | `LAN_RPC_ENDPOINTS`, `TAILSCALE_RPC_ENDPOINTS` | Optional transport-specific ordered endpoint lists |
 | `COMPUTE_KOMBINAT_BIND_HOST`, `COMPUTE_KOMBINAT_AUTH_TOKEN` | Dashboard bind and bearer token when exposing it beyond localhost |
+| `COMPUTE_KOMBINAT_TRUSTED_NETWORKS` | Optional CIDR list that can access the Dashboard without a bearer token, such as `192.168.1.0/24` |
 | `COMPUTE_KOMBINAT_TLS_CERT`, `COMPUTE_KOMBINAT_TLS_KEY` | TLS certificate and private key required for a LAN bind |
 | `COMPUTE_KOMBINAT_AUTOLOAD_MODEL` | Optional catalog model id loaded after Linux startup |
 | `COMPUTE_KOMBINAT_API_URL` | Dashboard API base URL used by local tooling |

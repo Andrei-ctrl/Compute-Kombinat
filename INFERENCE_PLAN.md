@@ -175,7 +175,8 @@ write access to the model directory.
   binding and platform-level startup timeout assertions.
 - LAN dashboard authentication supports bearer tokens and browser sessions.
   Non-loopback binds require both authentication and a configured TLS
-  certificate pair.
+  certificate pair. A configured trusted LAN CIDR can skip the token for
+  local development while Tailscale remains authenticated by default.
 - GGUF catalog responses expose a consistent `ready` field alongside the
   compatibility `present` field.
 - The Linux host still requires deployment of the latest unit files and a
