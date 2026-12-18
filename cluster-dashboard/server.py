@@ -2031,6 +2031,14 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 self._send(500, {"error": str(exc)}, "application/json")
             return
+        if path == "/api/models":
+            self._send(200, {
+                "schema_version": 1,
+                "models": list_gguf_models(),
+                "download": llama_status().get("download", {}),
+                "models_dir": llama_status().get("models_dir"),
+            }, "application/json")
+            return
         if path == "/api/layers/optimize":
             # GET returns the latest preview; optional ?model=&mode= refreshes it.
             query = ""
@@ -2113,7 +2121,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/chat":
             self._with_slot(lambda: self._proxy_chat(data))
             return
-        if self.path in ("/api/llama/load", "/api/llama/unload", "/api/llama/download"):
+        if self.path in ("/api/llama/load", "/api/llama/unload", "/api/llama/download", "/api/models/download"):
             self._llama_route(data)
             return
         if self.path not in ("/api/ollama/start", "/api/ollama/load"):
@@ -2180,7 +2188,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(429, {"error": "Too many requests in progress."}, "application/json")
             return
         path = self.path
-        if path == "/api/llama/download":
+        if path in ("/api/llama/download", "/api/models/download"):
             model_id = data.get("model") or ""
             if not isinstance(model_id, str) or not model_id:
                 release_work()
