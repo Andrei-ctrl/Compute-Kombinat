@@ -1,9 +1,9 @@
 # Linux server deployment
 
-These units are templates for a Linux-hosted Compute Kombinat control plane.
-They are source artifacts only. They do not alter the current Windows
-deployment and they do not start or stop a remote service when copied into the
-repository.
+These units define a Linux-hosted Compute Kombinat control plane. The guarded
+updater in `deploy/linux/compute-kombinat-update` provisions the native
+llama.cpp runtime when the expected build directory is present, then restarts
+the RPC worker before the dashboard and checks the API health endpoint.
 
 ## Layout
 

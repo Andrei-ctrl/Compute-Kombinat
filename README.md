@@ -76,9 +76,11 @@ The reference setup is a Windows coordinator with a local CPU/CUDA worker and a 
 The server-centric migration is being delivered incrementally. Linux systemd
 templates, a transport-independent endpoint registry, authenticated worker
 registration, a Windows worker agent and mobile lifecycle policy are available
-under `deploy/systemd/`, `cluster-dashboard/` and `tools/`. The current active
-deployment remains Windows-led with Tailscale selected by default. LAN-only
-serving stays behind the migration and runtime-placement gates. See the
+under `deploy/systemd/`, `cluster-dashboard/` and `tools/`. Linux can now run
+the native llama.cpp coordinator and local RPC worker through systemd. LAN
+endpoints are explicit, while Tailscale remains available for rollback and
+remote management. Mobile devices stay outside serving placement until their
+worker, thermal and recovery gates pass. See the
 [LAN migration audit](docs/LAN_MIGRATION_AUDIT_2026-12-17.md) and the
 [migration runbook](deploy/systemd/LAN_MIGRATION_RUNBOOK.md).
 
@@ -100,7 +102,7 @@ Edit the values for your installation. In particular:
 | `MODELS_DIR` | Directory containing local GGUF files |
 | `PC_ENDPOINT`, `SERVER_ENDPOINT` | The two core RPC endpoints, including ports |
 | `RPC_ENDPOINTS` | Endpoints used for discovery; keep it consistent with your intended topology |
-| `TRANSPORT_MODE` | `tailscale` by default, or explicit `lan` / `auto` during migration |
+| `TRANSPORT_MODE` | `lan` on Linux, `tailscale` on Windows unless explicitly changed |
 | `LAN_RPC_ENDPOINTS`, `TAILSCALE_RPC_ENDPOINTS` | Optional transport-specific ordered endpoint lists |
 | `COMPUTE_KOMBINAT_BIND_HOST`, `COMPUTE_KOMBINAT_AUTH_TOKEN` | Dashboard bind and bearer token when exposing it beyond localhost |
 | `SSH_HOST`, `LLAMA_CLI` | SSH user/host and remote CLI path |
