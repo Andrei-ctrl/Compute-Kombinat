@@ -121,6 +121,15 @@ class BackendCompatibilityTests(unittest.TestCase):
         self.assertFalse(peers[1]["lan_online"])
         self.assertEqual(peers[0]["transport"], "lan")
 
+    def test_lan_linux_peer_uses_server_rpc_port(self):
+        with (
+            mock.patch.object(server, "LAN_PEERS", "andruserver,192.168.1.14,linux"),
+            mock.patch.object(server, "SERVER_NAME", "andruserver"),
+            mock.patch.object(server, "port_open", return_value=True) as probe,
+        ):
+            server.configured_lan_peers()
+        self.assertEqual(probe.call_args.args, ("192.168.1.14", server.SERVER_PROBE_PORT))
+
     def test_cluster_peers_prefers_lan_address_in_lan_mode(self):
         with (
             mock.patch.object(server, "TRANSPORT_MODE", "lan"),

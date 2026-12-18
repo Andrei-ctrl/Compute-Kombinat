@@ -410,7 +410,12 @@ def configured_lan_peers() -> list[dict]:
             continue
         name, ip = parts[0], parts[1]
         os_name = parts[2] if len(parts) > 2 and parts[2] else "lan"
-        port = PHONE_PROBE_PORT if is_mobile_os(os_name) else PC_PROBE_PORT
+        if name == SERVER_NAME or os_name.lower() == "linux":
+            port = SERVER_PROBE_PORT
+        elif is_mobile_os(os_name):
+            port = PHONE_PROBE_PORT
+        else:
+            port = PC_PROBE_PORT
         online = bool(port_open(ip, port))
         peers.append(
             {
