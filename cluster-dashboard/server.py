@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import io
 import json
+import hmac
 from datetime import datetime, timezone
 import os
 import re
@@ -108,7 +109,7 @@ from memory_accounting import (  # noqa: E402
 )
 from transport import normalize_transport  # noqa: E402
 from worker_registry import WorkerRegistry  # noqa: E402
-from security import authorize_api_request, validate_bind_configuration  # noqa: E402
+from security import authorize_api_request, is_loopback_host, validate_bind_configuration  # noqa: E402
 OLLAMA = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
 _TAILSCALE_DEFAULT = (
     shutil.which("tailscale")
@@ -1924,7 +1925,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:
         return
 
-    def _send(self, code: int, payload: dict | str, content_type: str) -> None:
+    def _send(self, code: int, payload: dict | str, content_type: str, extra_headers: dict[str, str] | None = None) -> None:
         body = payload if isinstance(payload, bytes) else (
             payload.encode() if isinstance(payload, str) else json.dumps(payload).encode()
         )
@@ -1932,6 +1933,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for key, value in (extra_headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -1983,8 +1986,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
         headers = getattr(self, "headers", {})
-        if path.startswith("/api/") and not authorize_api_request(HOST, AUTH_TOKEN, headers.get("Authorization")):
+        authorized = authorize_api_request(HOST, AUTH_TOKEN, headers.get("Authorization"), headers.get("Cookie"))
+        if path.startswith("/api/") and path != "/api/auth/session" and not authorized:
             self._send(401, {"error": "dashboard authorization required"}, "application/json")
+            return
+        if path == "/login":
+            self._send(200, """<!doctype html><meta charset='utf-8'><title>Compute Kombinat login</title>
+<style>body{font:16px system-ui;max-width:28rem;margin:15vh auto;background:#10140f;color:#f3e7bd;padding:2rem}input,button{font:inherit;padding:.6rem;margin:.4rem 0;width:100%}button{cursor:pointer}</style>
+<h1>Compute Kombinat</h1><p>Enter the dashboard access token.</p><form id='f'><input id='t' type='password' autocomplete='current-password' required><button>Sign in</button></form><p id='e'></p><script>f.onsubmit=async e=>{e.preventDefault();let r=await fetch('/api/auth/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:t.value})});if(r.ok)location.href='/';else document.querySelector('#e').textContent='Access denied';}</script>""", "text/html; charset=utf-8")
             return
         if path == "/api/v1/workers":
             self._send(200, {"schema_version": 1, "workers": WORKER_REGISTRY.snapshot()}, "application/json")
@@ -2085,7 +2094,15 @@ class Handler(BaseHTTPRequestHandler):
         if not origin_allowed(headers.get("Origin"), headers.get("Host")):
             self._send(403, {"error": "Cross-origin request refused."}, "application/json")
             return
-        if self.path.startswith("/api/") and not authorize_api_request(HOST, AUTH_TOKEN, headers.get("Authorization")):
+        authorized = authorize_api_request(HOST, AUTH_TOKEN, headers.get("Authorization"), headers.get("Cookie"))
+        if self.path == "/api/auth/session":
+            supplied = str(data.get("token") or "")
+            if is_loopback_host(HOST) or (AUTH_TOKEN and hmac.compare_digest(supplied, AUTH_TOKEN)):
+                self._send(200, {"ok": True}, "application/json", {"Set-Cookie": f"compute_kombinat_session={AUTH_TOKEN}; HttpOnly; SameSite=Strict; Path=/"})
+            else:
+                self._send(401, {"error": "invalid dashboard token"}, "application/json")
+            return
+        if self.path.startswith("/api/") and not authorized:
             self._send(401, {"error": "dashboard authorization required"}, "application/json")
             return
         try:

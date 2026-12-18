@@ -11,9 +11,12 @@ class DashboardSecurityTests(unittest.TestCase):
     def test_non_loopback_requires_token(self):
         with self.assertRaises(ValueError):
             validate_bind_configuration("192.168.1.14", "")
+        with self.assertRaises(ValueError):
+            validate_bind_configuration("0.0.0.0", "change-me-before-start")
         validate_bind_configuration("192.168.1.14", "secret")
         self.assertFalse(authorize_api_request("192.168.1.14", "secret", "Bearer wrong"))
         self.assertTrue(authorize_api_request("192.168.1.14", "secret", "Bearer secret"))
+        self.assertTrue(authorize_api_request("192.168.1.14", "secret", None, "compute_kombinat_session=secret"))
 
 
 if __name__ == "__main__":
