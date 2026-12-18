@@ -32,18 +32,24 @@ else:
 try:
     from core_profile import (
         CORE_PROFILE_NAME,
+        SERVER_ONLY_PROFILE_NAME,
         LaunchProfile,
         filter_to_core_devices,
+        filter_to_server_only_devices,
         get_core_profile,
+        get_server_only_profile,
         missing_required_endpoints,
         normalize_endpoint,
         order_devices_by_endpoints,
     )
 except ImportError:  # optional during partial checkouts
     CORE_PROFILE_NAME = "core"
+    SERVER_ONLY_PROFILE_NAME = "server-only"
     LaunchProfile = None  # type: ignore[misc, assignment]
     filter_to_core_devices = None  # type: ignore[assignment]
+    filter_to_server_only_devices = None  # type: ignore[assignment]
     get_core_profile = None  # type: ignore[assignment]
+    get_server_only_profile = None  # type: ignore[assignment]
     missing_required_endpoints = None  # type: ignore[assignment]
     normalize_endpoint = lambda e: (e or "").strip().lower()  # type: ignore[misc, assignment]
     order_devices_by_endpoints = None  # type: ignore[assignment]
@@ -767,8 +773,15 @@ def freeze_launch_membership(
         )
     profile_name, endpoints = _profile_name_and_endpoints(profile)
 
-    if filter_to_core_devices is not None and profile_name == CORE_PROFILE_NAME:
+    if profile_name == CORE_PROFILE_NAME and filter_to_core_devices is not None:
         scoped = filter_to_core_devices(devices, endpoints or None)
+    elif profile_name == SERVER_ONLY_PROFILE_NAME and filter_to_server_only_devices is not None:
+        selected = (
+            profile
+            if LaunchProfile is not None and isinstance(profile, LaunchProfile)
+            else None
+        )
+        scoped = filter_to_server_only_devices(devices, selected)
     else:
         scoped = [dict(d) for d in devices]
 
@@ -897,8 +910,11 @@ def _capture_last_known_good() -> LastKnownGoodSnapshot | None:
         not path
         or not model_id
         or ctx < 64
-        or profile_name != CORE_PROFILE_NAME
-        or str(profile.get("profile") or "") != CORE_PROFILE_NAME
+        or profile_name not in {CORE_PROFILE_NAME, SERVER_ONLY_PROFILE_NAME}
+        or str(profile.get("profile") or "") not in {
+            CORE_PROFILE_NAME,
+            SERVER_ONLY_PROFILE_NAME,
+        }
         or not endpoints
         or len(endpoints) != len(set(endpoints))
         or placement_match(placement, actual) is not True
@@ -2026,8 +2042,11 @@ def _identified_load_failure(
     )
     if (
         observation.source != LOAD_FAILURE_OBSERVATION_SOURCE
-        or profile_name != CORE_PROFILE_NAME
-        or str(last_known_good.profile.get("profile") or "") != CORE_PROFILE_NAME
+        or profile_name not in {CORE_PROFILE_NAME, SERVER_ONLY_PROFILE_NAME}
+        or str(last_known_good.profile.get("profile") or "") not in {
+            CORE_PROFILE_NAME,
+            SERVER_ONLY_PROFILE_NAME,
+        }
         or not expected
         or len(expected) != len(set(expected))
         or observed_endpoints != expected

@@ -42,12 +42,29 @@ The model coordinator remains an explicit dashboard action until runtime
 placement evidence and recovery checks pass. `compute-kombinat-rpc.service`
 only starts the local worker.
 
+The default inference profile is `core`, which requires the configured PC and
+Linux server endpoints. Set `COMPUTE_KOMBINAT_LAUNCH_PROFILE=server-only`
+for a controlled diagnostic load that probes and launches only the Linux
+server RPC endpoint; phones and the Windows worker remain discovery-only.
+This profile is a fallback for qualification, not evidence that the PC worker
+is healthy.
+
+For RPC warmup diagnosis, `LLAMA_FLASH_ATTN=off|on|auto` and
+`LLAMA_NO_WARMUP=1` are opt-in launch flags. They are recorded in the
+diagnostics artifacts and must not be used to promote a run unless the exact
+flags are included in its benchmark identity.
+
 The dashboard stays on loopback unless `COMPUTE_KOMBINAT_BIND_HOST` names a
 LAN address. A non-loopback bind requires a real
 `COMPUTE_KOMBINAT_AUTH_TOKEN` plus `COMPUTE_KOMBINAT_TLS_CERT` and
 `COMPUTE_KOMBINAT_TLS_KEY`. The server refuses an unauthenticated or
 unencrypted LAN bind. Add a trusted LAN firewall rule before exposing the
 dashboard to other devices.
+
+On Windows, run `tools/configure_windows_rpc_firewall.ps1` from an elevated
+PowerShell prompt (use `-WhatIf` first). It replaces the legacy broad RPC
+program rules with TCP/50052 rules limited to the configured LAN and Tailscale
+CIDRs. The script never changes rules unless explicitly run as Administrator.
 
 Set `COMPUTE_KOMBINAT_TRUSTED_NETWORKS=` when local Wi-Fi
 clients should use the Dashboard without entering a bearer token. Tailscale

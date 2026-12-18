@@ -83,7 +83,12 @@ def music_file() -> Path | None:
 
 
 sys.path.insert(0, str(ROOT))
-from core_profile import get_core_profile  # noqa: E402
+from core_profile import (  # noqa: E402
+    CORE_PROFILE_NAME,
+    SERVER_ONLY_PROFILE_NAME,
+    get_core_profile,
+    get_server_only_profile,
+)
 from distributed import (  # noqa: E402
     LOAD_FAILURE_OBSERVATION_SOURCE,
     LoadFailureObservation,
@@ -139,6 +144,10 @@ PHONE_HOST = env("PHONE_HOST")
 PC_ENDPOINT = env("PC_ENDPOINT")
 PHONE_ENDPOINT = env("PHONE_ENDPOINT")
 SERVER_ENDPOINT = env("SERVER_ENDPOINT")
+LAUNCH_PROFILE_NAME = (
+    env("COMPUTE_KOMBINAT_LAUNCH_PROFILE", env("LAUNCH_PROFILE", CORE_PROFILE_NAME))
+    or CORE_PROFILE_NAME
+).strip().lower()
 SERVER_PROBE_HOST = env("SERVER_PROBE_HOST")
 SERVER_PROBE_PORT = int(env("SERVER_PROBE_PORT", "50053") or "50053")
 PHONE_PROBE_HOST = env("PHONE_PROBE_HOST")
@@ -188,6 +197,26 @@ _state_lock = threading.Lock()
 _state_refresh_lock = threading.Lock()
 _state_refreshing = False
 SCHEDULE_MODES = ("fastest", "max_capacity", "balanced", "all_workers")
+
+
+def configured_launch_profile(name: str | None = None):
+    """Resolve the explicit inference membership profile from configuration."""
+    selected = (name or LAUNCH_PROFILE_NAME or CORE_PROFILE_NAME).strip().lower()
+    if selected == CORE_PROFILE_NAME:
+        return get_core_profile()
+    if selected == SERVER_ONLY_PROFILE_NAME:
+        return get_server_only_profile()
+    raise ValueError(
+        "COMPUTE_KOMBINAT_LAUNCH_PROFILE must be 'core' or 'server-only'."
+    )
+
+
+def profile_refresh_scope(profile) -> str:
+    return (
+        SERVER_ONLY_PROFILE_NAME
+        if getattr(profile, "name", "") == SERVER_ONLY_PROFILE_NAME
+        else "core"
+    )
 
 _cache = {
     "rpc_at": 0.0,
@@ -571,6 +600,8 @@ def rpc_targets(*, scope: str = "all") -> str:
     """Endpoints for llama-cli --rpc: currently live workers only."""
     if scope == "core":
         return get_core_profile().rpc_csv()
+    if scope == SERVER_ONLY_PROFILE_NAME:
+        return get_server_only_profile().rpc_csv()
     with _lock:
         live = list(_cache.get("live") or [])
         saved = _cache.get("endpoints") or ""
@@ -917,8 +948,8 @@ def refresh_rpc(force: bool = False, *, scope: str = "all") -> list[dict]:
         if not force and now - _cache["rpc_at"] < 20 and _cache["rpc"]:
             return list(_cache["rpc"])
     # Ensure the live worker list is current before building --rpc targets.
-    if scope == "core":
-        targets = rpc_targets(scope="core")
+    if scope in {"core", SERVER_ONLY_PROFILE_NAME}:
+        targets = rpc_targets(scope=scope)
     else:
         discover_live_workers(force=force)
         targets = rpc_targets()
@@ -929,7 +960,10 @@ def refresh_rpc(force: bool = False, *, scope: str = "all") -> list[dict]:
                 return []
             return list(_cache["rpc"] or [])
 
-    devices = _list_rpc_devices_resilient(targets, timeout=8 if scope == "core" else 25)
+    devices = _list_rpc_devices_resilient(
+        targets,
+        timeout=8 if scope in {"core", SERVER_ONLY_PROFILE_NAME} else 25,
+    )
     with _lock:
         live_rows = list(_cache.get("live") or [])
         phone_hosts = set(_cache.get("phone_hosts") or set())
@@ -1692,6 +1726,7 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         "memory_accounting": memory_accounting,
         "schedule_mode": schedule_mode,
         "schedule_model": schedule_model,
+        "launch_profile": LAUNCH_PROFILE_NAME,
         **adaptive_state,
         "auto_distribute": auto_distribute,
         "excluded_devices": excluded_devices,
@@ -1996,12 +2031,16 @@ def run_job(action: str, model: str = "", ctx: int = 2048, schedule_mode: str | 
                 _cache["schedule_mode"] = mode
                 if model:
                     _cache["schedule_model"] = model
+            profile = configured_launch_profile()
+            refresh_scope = profile_refresh_scope(profile)
             if PHONE_HOST:
                 phone_hosts.add(PHONE_HOST)
             # Joint --list-devices (not resilient per-peer) certifies inference
             # membership; refresh_rpc remains diagnostic-only for the UI cache.
-            core_rpc_targets = lambda: rpc_targets(scope="core")
-            core_refresh_rpc = lambda force=False: refresh_rpc(force=force, scope="core")
+            core_rpc_targets = lambda: rpc_targets(scope=refresh_scope)
+            core_refresh_rpc = lambda force=False: refresh_rpc(
+                force=force, scope=refresh_scope
+            )
             message = load_llama_model(
                 model,
                 ctx,
@@ -2010,7 +2049,7 @@ def run_job(action: str, model: str = "", ctx: int = 2048, schedule_mode: str | 
                 phone_hosts=phone_hosts,
                 schedule_mode=mode,
                 joint_list_devices=_list_rpc_devices,
-                profile=get_core_profile(),
+                profile=profile,
                 load_failure_observer=observe_load_failure,
             )
         elif action == "llama_unload":
