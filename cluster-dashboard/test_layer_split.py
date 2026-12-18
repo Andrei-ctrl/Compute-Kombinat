@@ -102,6 +102,23 @@ class LayerSplitTests(unittest.TestCase):
         self.assertNotIn("10.0.0.2:1", endpoints)
         self.assertTrue(any(e["endpoint"] == "10.0.0.2:1" for e in plan.excluded))
 
+    def test_one_layer_preview_relaxes_distributed_minimum(self):
+        """Tiny catalog models must not fail because two layers cannot be split."""
+        plan = schedule_layers(
+            [
+                _device("10.0.0.1:1", 16000, 8000, "A"),
+                _device("10.0.0.2:1", 16000, 8000, "B"),
+            ],
+            model_mib=18.2,
+            n_layers=1,
+            mode="fastest",
+            min_devices=2,
+            kv_mib=64,
+        )
+        self.assertTrue(plan.ok, plan.error)
+        self.assertEqual(sum(d["layers"] for d in plan.devices), 1)
+        self.assertEqual(len(plan.devices), 1)
+
     def test_unequal_layer_sizes(self):
         sizes = [50.0] * 5 + [200.0] * 5  # later layers heavier
         plan = schedule_layers(
