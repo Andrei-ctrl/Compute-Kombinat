@@ -1759,6 +1759,11 @@ def _start_server_process(
                     row["device_key"] = f"{endpoint}|{id_map[old_id]}"
             rows.append(row)
         launch_placement[field] = rows
+    # The caller uses this placement again when health-only evidence is the
+    # strongest evidence available. Keep that object aligned with the local
+    # launch ids, rather than falling back to the global joint-probe ids.
+    placement.clear()
+    placement.update(launch_placement)
     cmd = build_server_command(
         path,
         launch_rpc,
