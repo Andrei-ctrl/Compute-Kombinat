@@ -35,7 +35,7 @@ class ServerDiagnosticsTests(unittest.TestCase):
             self.assertEqual(server_diagnostics.llama_runtime_args(), [])
             self.assertEqual(
                 server_diagnostics.runtime_flags_snapshot(),
-                {"flash_attn": None, "no_warmup": False},
+                {"flash_attn": None, "no_warmup": False, "safe_runtime": False},
             )
 
     def test_runtime_flags_accept_only_safe_values(self):
@@ -50,7 +50,7 @@ class ServerDiagnosticsTests(unittest.TestCase):
             )
             self.assertEqual(
                 server_diagnostics.runtime_flags_snapshot(),
-                {"flash_attn": "on", "no_warmup": True},
+                {"flash_attn": "on", "no_warmup": True, "safe_runtime": False},
             )
 
         with mock.patch.dict(
@@ -59,6 +59,25 @@ class ServerDiagnosticsTests(unittest.TestCase):
             clear=True,
         ):
             self.assertEqual(server_diagnostics.llama_runtime_args(), [])
+
+    def test_safe_runtime_overrides_unit_llama_values(self):
+        with mock.patch.dict(
+            "os.environ",
+            {
+                "COMPUTE_KOMBINAT_SAFE_RUNTIME": "1",
+                "LLAMA_FLASH_ATTN": "on",
+                "LLAMA_NO_WARMUP": "0",
+            },
+            clear=True,
+        ):
+            self.assertEqual(
+                server_diagnostics.llama_runtime_args(),
+                ["-fa", "off", "--no-warmup"],
+            )
+            self.assertEqual(
+                server_diagnostics.runtime_flags_snapshot(),
+                {"flash_attn": "off", "no_warmup": True, "safe_runtime": True},
+            )
 
     def test_begin_session_writes_artifacts(self):
         with tempfile.TemporaryDirectory() as tmp:

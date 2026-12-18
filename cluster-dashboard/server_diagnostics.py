@@ -33,12 +33,26 @@ _FLASH_ATTN_VALUES = frozenset({"off", "on", "auto"})
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 
 
+def safe_runtime_enabled() -> bool:
+    """Return whether the bounded diagnostic runtime is explicitly enabled.
+
+    Systemd deployments may provide LLAMA_* values in a unit EnvironmentFile,
+    which can mask the dashboard dotenv file.  This separate switch is kept
+    outside that namespace so the operator can request the known-safe launch
+    flags without editing a unit file.
+    """
+    value = env("COMPUTE_KOMBINAT_SAFE_RUNTIME", "").strip().lower()
+    return value in _TRUE_VALUES
+
+
 def flash_attention_mode() -> str | None:
     """Return the validated ``-fa`` mode requested through the environment.
 
     An unset or invalid value keeps llama.cpp's build default. Invalid values
     are ignored so a typo cannot inject an arbitrary argument into a launch.
     """
+    if safe_runtime_enabled():
+        return "off"
     value = env("LLAMA_FLASH_ATTN", "").strip().lower()
     if value in _FLASH_ATTN_VALUES:
         return value
@@ -47,6 +61,8 @@ def flash_attention_mode() -> str | None:
 
 def no_warmup_enabled() -> bool:
     """Return whether the opt-in ``--no-warmup`` launch flag is enabled."""
+    if safe_runtime_enabled():
+        return True
     value = env("LLAMA_NO_WARMUP", "").strip().lower()
     return value in _TRUE_VALUES
 
@@ -56,6 +72,7 @@ def runtime_flags_snapshot() -> dict[str, Any]:
     return {
         "flash_attn": flash_attention_mode(),
         "no_warmup": no_warmup_enabled(),
+        "safe_runtime": safe_runtime_enabled(),
     }
 
 

@@ -71,7 +71,10 @@ The dashboard is the coordination boundary: it turns worker observations into sa
   point. `tools/install_windows_rpc_task.ps1` can bind it to user logon without
   creating a second dashboard process.
 - `server_diagnostics.py` validates opt-in `LLAMA_FLASH_ATTN` and
-  `LLAMA_NO_WARMUP` flags and records them with placement artifacts.
+  `LLAMA_NO_WARMUP` flags and records them with placement artifacts. The
+  separate `COMPUTE_KOMBINAT_SAFE_RUNTIME=1` switch overrides unit-level
+  values for bounded recovery/canary launches and is recorded as
+  `safe_runtime`.
 - Browser POST authentication accepts HTTPS origins and parses the session body
   before authorization. Dashboard-facing qualification tools can trust the
   configured private CA through `COMPUTE_KOMBINAT_CA_CERT`.
