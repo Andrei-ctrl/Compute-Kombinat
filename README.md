@@ -104,6 +104,7 @@ Edit the values for your installation. In particular:
 | `RPC_ENDPOINTS` | Endpoints used for discovery; keep it consistent with your intended topology |
 | `TRANSPORT_MODE` | `lan` on Linux, `tailscale` on Windows unless explicitly changed |
 | `LAN_RPC_ENDPOINTS`, `TAILSCALE_RPC_ENDPOINTS` | Optional transport-specific ordered endpoint lists |
+| `LAN_PEERS` | Explicit `name,ip,os;...` LAN inventory merged with Tailscale discovery; inventory does not grant inference membership |
 | `COMPUTE_KOMBINAT_BIND_HOST`, `COMPUTE_KOMBINAT_AUTH_TOKEN` | Dashboard bind and bearer token when exposing it beyond localhost |
 | `COMPUTE_KOMBINAT_TRUSTED_NETWORKS` | Optional CIDR list that can access the Dashboard without a bearer token, such as `192.168.1.0/24` |
 | `COMPUTE_KOMBINAT_TLS_CERT`, `COMPUTE_KOMBINAT_TLS_KEY` | TLS certificate and private key required for a LAN bind |
@@ -130,6 +131,14 @@ For the reference backends, start a worker on each host using your actual binary
 ```
 
 Restrict these listening ports to your private network. Use compatible coordinator/worker builds and adjust the backend names to those exposed by your binaries. The [Windows bring-up helper](tools/start_cluster.ps1) automates the reference installation, but currently contains machine-specific paths and addresses; review those before using it on another system.
+
+For the server-owned layout, start only the Windows worker with
+`tools/start_windows_rpc.ps1`. To make it persistent for the current Windows
+user, run `tools/install_windows_rpc_task.ps1` once. It registers the RPC worker
+at logon and does not start a second dashboard. Configure stable DHCP leases
+for the addresses listed in `LAN_PEERS`; phones remain visible as LAN peers but
+must pass their individual qualification and recovery gates before joining the
+mandatory model RPC list.
 
 ### 3. Launch and deploy
 
