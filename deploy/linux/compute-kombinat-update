@@ -94,7 +94,24 @@ HEALTH_CURL_ARGS=""
 case "$HEALTH_URL" in
   https://*) HEALTH_CURL_ARGS="--insecure" ;;
 esac
-if ! curl $HEALTH_CURL_ARGS --fail --silent --show-error --max-time 10 "$HEALTH_URL" >/dev/null; then
+health_token=""
+if [ -r "$ENV_FILE" ]; then
+  health_token="$(sed -n 's/^COMPUTE_KOMBINAT_AUTH_TOKEN=//p' "$ENV_FILE" | head -n 1)"
+fi
+if [ -n "$health_token" ]; then
+  if ! curl $HEALTH_CURL_ARGS --header "Authorization: Bearer $health_token" --fail --silent --show-error --max-time 10 "$HEALTH_URL" >/dev/null; then
+    health_check_failed=1
+  else
+    health_check_failed=0
+  fi
+else
+  if ! curl $HEALTH_CURL_ARGS --fail --silent --show-error --max-time 10 "$HEALTH_URL" >/dev/null; then
+    health_check_failed=1
+  else
+    health_check_failed=0
+  fi
+fi
+if [ "$health_check_failed" -ne 0 ]; then
   rollback
   echo "dashboard health check failed, restored backup: $BACKUP_DIR" >&2
   exit 1
