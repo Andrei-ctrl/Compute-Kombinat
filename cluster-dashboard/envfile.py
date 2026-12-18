@@ -21,7 +21,14 @@ def load_env() -> None:
             if not line or line.startswith("#") or "=" not in line:
                 continue
             key, value = line.split("=", 1)
-            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+            normalized_key = key.strip()
+            normalized_value = value.strip().strip('"').strip("'")
+            # systemd EnvironmentFile entries are often present but empty.
+            # Treat an empty process value as unset so a colocated, operator-
+            # owned `.env` can provide an opt-in diagnostic or endpoint value.
+            # Non-empty process values remain authoritative.
+            if not os.environ.get(normalized_key, "").strip():
+                os.environ[normalized_key] = normalized_value
         break
     _LOADED = True
 
