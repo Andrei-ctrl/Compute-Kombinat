@@ -52,6 +52,22 @@ class DistributedTests(unittest.TestCase):
             rows = distributed.scan_local_ggufs(root)
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["filename"], "custom.gguf")
+        self.assertTrue(rows[0]["ready"])
+
+    def test_model_catalog_exposes_ready_and_present_consistently(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Qwen2.5-14B-Instruct-Q4_K_M.gguf").write_bytes(b"x" * 12)
+            previous = distributed.MODELS_DIR
+            try:
+                distributed.MODELS_DIR = root
+                rows = distributed.list_gguf_models()
+            finally:
+                distributed.MODELS_DIR = previous
+        qwen = next(row for row in rows if row["id"] == "qwen2.5-14b-instruct-q4_k_m")
+        self.assertTrue(qwen["present"])
+        self.assertTrue(qwen["ready"])
+        self.assertEqual(qwen["size_bytes"], 12)
 
     def test_placement_fits_tiny_model(self):
         devices = [

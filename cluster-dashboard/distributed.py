@@ -339,6 +339,7 @@ def scan_local_ggufs(directory: Path | None = None) -> list[dict]:
                     "approx_params": known.get("approx_params"),
                     "quant": known.get("quant"),
                     "catalog": True,
+                    "ready": True,
                 }
             )
         else:
@@ -352,6 +353,7 @@ def scan_local_ggufs(directory: Path | None = None) -> list[dict]:
                     "approx_params": None,
                     "quant": None,
                     "catalog": False,
+                    "ready": True,
                 }
             )
     return found
@@ -371,13 +373,14 @@ def list_gguf_models() -> list[dict]:
                 **row,
                 "path": on_disk["path"] if on_disk else None,
                 "present": on_disk is not None,
+                "ready": on_disk is not None,
                 "size_bytes": on_disk["size_bytes"] if on_disk else row.get("size_bytes"),
             }
         )
     for filename, row in local.items():
         if filename in seen:
             continue
-        merged.append({**row, "present": True})
+        merged.append({**row, "present": True, "ready": True})
     return merged
 
 
