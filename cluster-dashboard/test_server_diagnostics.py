@@ -35,7 +35,13 @@ class ServerDiagnosticsTests(unittest.TestCase):
             self.assertEqual(server_diagnostics.llama_runtime_args(), [])
             self.assertEqual(
                 server_diagnostics.runtime_flags_snapshot(),
-                {"flash_attn": None, "no_warmup": False, "safe_runtime": False, "fit": None},
+                {
+                    "flash_attn": None,
+                    "no_warmup": False,
+                    "safe_runtime": False,
+                    "fit": None,
+                    "tensor_split_override": None,
+                },
             )
 
     def test_runtime_flags_accept_only_safe_values(self):
@@ -50,7 +56,13 @@ class ServerDiagnosticsTests(unittest.TestCase):
             )
             self.assertEqual(
                 server_diagnostics.runtime_flags_snapshot(),
-                {"flash_attn": "on", "no_warmup": True, "safe_runtime": False, "fit": None},
+                {
+                    "flash_attn": "on",
+                    "no_warmup": True,
+                    "safe_runtime": False,
+                    "fit": None,
+                    "tensor_split_override": None,
+                },
             )
 
         with mock.patch.dict(
@@ -76,8 +88,36 @@ class ServerDiagnosticsTests(unittest.TestCase):
             )
             self.assertEqual(
                 server_diagnostics.runtime_flags_snapshot(),
-                {"flash_attn": "off", "no_warmup": True, "safe_runtime": True, "fit": "off"},
+                {
+                    "flash_attn": "off",
+                    "no_warmup": True,
+                    "safe_runtime": True,
+                    "fit": "off",
+                    "tensor_split_override": None,
+                },
             )
+
+    def test_safe_tensor_split_override_is_validated(self):
+        with mock.patch.dict(
+            "os.environ",
+            {
+                "COMPUTE_KOMBINAT_SAFE_RUNTIME": "1",
+                "COMPUTE_KOMBINAT_SAFE_TENSOR_SPLIT": "4, 10, 4, 31",
+            },
+            clear=True,
+        ):
+            self.assertEqual(
+                server_diagnostics.safe_tensor_split_override(), "4,10,4,31"
+            )
+        with mock.patch.dict(
+            "os.environ",
+            {
+                "COMPUTE_KOMBINAT_SAFE_RUNTIME": "0",
+                "COMPUTE_KOMBINAT_SAFE_TENSOR_SPLIT": "4,10,4,31",
+            },
+            clear=True,
+        ):
+            self.assertIsNone(server_diagnostics.safe_tensor_split_override())
 
     def test_begin_session_writes_artifacts(self):
         with tempfile.TemporaryDirectory() as tmp:

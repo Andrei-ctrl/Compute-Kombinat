@@ -82,6 +82,7 @@ try:
         llama_debug_verbose_args,
         llama_runtime_args,
         runtime_flags_snapshot,
+        safe_tensor_split_override,
     )
 except ImportError:
     _begin_diag_session = None
@@ -92,6 +93,7 @@ except ImportError:
         "flash_attn": None,
         "no_warmup": False,
     }
+    safe_tensor_split_override = lambda: None  # type: ignore[misc, assignment]
 
 MODELS_DIR = Path(env("MODELS_DIR", "/var/lib/compute-kombinat/models" if os.name != "nt" else r"D:\models"))
 _LOCAL_LLAMA_DEFAULT = (
@@ -1990,6 +1992,32 @@ def prepare_launch_plan(
     )
     if not placement.get("ok"):
         raise RuntimeError(placement.get("error") or "Model does not fit the cluster.")
+
+    # A measured diagnostic split can be supplied for a known heterogeneous
+    # canary. Keep it inside the plan so command, evidence and reuse identity
+    # agree; never silently rewrite normal/adaptive scheduling.
+    override = safe_tensor_split_override()
+    predicted_before_override = list(
+        placement.get("predicted_devices") or placement.get("devices") or []
+    )
+    if override and len(predicted_before_override) == len(override.split(",")):
+        parts = [int(part) for part in override.split(",")]
+        cursor = 0
+        updated_rows: list[dict[str, Any]] = []
+        for row, layers in zip(predicted_before_override, parts):
+            item = dict(row)
+            item["split"] = layers
+            item["layers"] = layers
+            item["layer_range"] = [cursor, cursor + layers]
+            item["safe_tensor_split_override"] = True
+            updated_rows.append(item)
+            cursor += layers
+        placement = dict(placement)
+        placement["tensor_split"] = override
+        placement["n_layers"] = cursor
+        placement["safe_tensor_split_override"] = True
+        placement["predicted_devices"] = updated_rows
+        placement["devices"] = list(updated_rows)
 
     # Align predicted device order with frozen membership when possible.
     predicted = placement.get("predicted_devices") or placement.get("devices") or []
