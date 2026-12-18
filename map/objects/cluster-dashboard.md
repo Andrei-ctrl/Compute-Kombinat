@@ -21,6 +21,8 @@ The dashboard is the coordination boundary: it turns worker observations into sa
 - `distributed.py` owns distributed placement, profile selection and coordinator state.
 - `layer_split.py` keeps stable host/backend `device_key` values and accepts per-device
   measured layer and network costs, so CPU and GPU backends sharing one endpoint stay distinct.
+  Tiny one-layer catalog models relax the normal two-worker minimum because a contiguous
+  split cannot assign one layer to multiple devices.
 - `scheduler_policy.py` provides pure reload break-even and rebalance hysteresis decisions
   for the adaptive scheduler.
 - `role_assignment.py` ranks coordinator, target, draft and standby roles from a measured
