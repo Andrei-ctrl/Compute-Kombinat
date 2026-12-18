@@ -3,6 +3,7 @@ Description=Compute Kombinat local llama.cpp RPC worker
 Wants=network-online.target
 After=network-online.target
 Before=compute-kombinat-dashboard.service
+PartOf=compute-kombinat.target
 
 [Service]
 Type=simple
@@ -20,4 +21,4 @@ ProtectHome=true
 ReadWritePaths=/var/lib/compute-kombinat
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=compute-kombinat.target
