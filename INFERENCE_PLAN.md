@@ -142,6 +142,11 @@ Linux-only fallback. It must be qualified independently from the default
 diagnostic launch flags and are part of the runtime fingerprint when set; a
 run with either flag is not interchangeable with the default profile.
 
+On 2026-12-18, a direct LAN tiny-model canary produced runtime layer evidence
+on both RPC endpoints (`audit_current/lan_runtime_canary_20261218.md`). This
+clears the transport/runtime-evidence gate for the tiny model only. Qwen 14B
+still requires a separate diagnostic load and the full A+ qualification.
+
 The latest read-only probes discover S23, S10 and iPhone individually and jointly with the restored PC/server core. Joint identity validation now treats `endpoint + backend/device id` as the identity, so CUDA+CPU backends on one host are not incorrectly rejected as duplicates. These are discovery/capacity results only: no mobile was joined to the running model, and live qualification still requires an explicit launch adapter, model identity, thermal evidence and recovery checks.
 
 ## Server-centric architecture and LAN migration status
