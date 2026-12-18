@@ -109,6 +109,7 @@ Edit the values for your installation. In particular:
 | `COMPUTE_KOMBINAT_TRUSTED_NETWORKS` | Optional CIDR list that can access the Dashboard without a bearer token, such as `192.168.250.0/24` |
 | `COMPUTE_KOMBINAT_TLS_CERT`, `COMPUTE_KOMBINAT_TLS_KEY` | TLS certificate and private key required for a LAN bind |
 | `COMPUTE_KOMBINAT_CA_CERT` | CA certificate path used by HTTPS-aware diagnostics and qualification tools |
+| `COMPUTE_KOMBINAT_DIAGNOSTICS_DIR` | Portable output directory for benchmark and qualification artifacts |
 | `COMPUTE_KOMBINAT_AUTOLOAD_MODEL` | Optional catalog model id loaded after Linux startup |
 | `COMPUTE_KOMBINAT_API_URL` | Dashboard API base URL used by local tooling |
 | `SSH_HOST`, `LLAMA_CLI` | SSH user/host and remote CLI path |

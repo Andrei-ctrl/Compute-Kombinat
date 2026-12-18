@@ -15,7 +15,17 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 
-DIAG_DIR = Path(r"D:\models\diagnostics")
+_DEFAULT_MODELS_DIR = os.environ.get(
+    "MODELS_DIR",
+    r"D:\models" if os.name == "nt" else "/var/lib/compute-kombinat/models",
+)
+DIAG_DIR = Path(
+    os.environ.get(
+        "COMPUTE_KOMBINAT_DIAGNOSTICS_DIR",
+        str(Path(_DEFAULT_MODELS_DIR) / "diagnostics") if os.name == "nt" else "audit_current",
+    )
+)
+MODELS_DIR = Path(_DEFAULT_MODELS_DIR)
 
 EXPECTED_CTX = 2048
 EXPECTED_BATCH = 128
