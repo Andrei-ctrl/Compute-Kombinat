@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import unittest
+import json
 from pathlib import Path
 from unittest import mock
 
@@ -23,6 +24,73 @@ def _dev(endpoint: str, device_id: str, *, free_mib: int = 8000, **extra) -> dic
 
 
 class CoreProfileTests(unittest.TestCase):
+    def test_server_only_profile_uses_configured_server_endpoint(self):
+        profile = core_profile.get_server_only_profile(
+            server_endpoint="linux.example:50053"
+        )
+        self.assertEqual(profile.name, "server-only")
+        self.assertEqual(profile.endpoints, ("linux.example:50053",))
+        self.assertEqual(profile.members, (core_profile.SERVER_MEMBER,))
+        self.assertEqual(
+            profile.as_dict(),
+            {
+                "name": "server-only",
+                "endpoints": ["linux.example:50053"],
+                "members": [core_profile.SERVER_MEMBER],
+            },
+        )
+        json.dumps(profile.as_dict())
+
+    def test_server_only_profile_reads_server_endpoint_configuration(self):
+        with mock.patch("core_profile.env", side_effect=lambda key, default="": {
+            "SERVER_ENDPOINT": "192.168.1.14:50053",
+        }.get(key, default)):
+            profile = core_profile.get_server_only_profile()
+        self.assertEqual(profile.endpoints, ("192.168.1.14:50053",))
+
+    def test_server_only_filter_excludes_pc_and_mobile_devices(self):
+        profile = core_profile.get_server_only_profile(
+            server_endpoint="192.168.1.14:50053"
+        )
+        devices = [
+            _dev("192.168.1.14:50053", "RPC0"),
+            _dev("192.168.1.3:50052", "RPC1"),
+            _dev("192.168.1.16:50052", "RPC2", mobile=True),
+            _dev("192.168.1.8:50052", "RPC3", phone=True),
+        ]
+        kept = core_profile.filter_to_server_only_devices(devices, profile)
+        self.assertEqual([device["id"] for device in kept], ["RPC0"])
+
+    def test_server_only_membership_freezes_only_server_endpoint(self):
+        profile = core_profile.get_server_only_profile(
+            server_endpoint="192.168.1.14:50053"
+        )
+        devices = [
+            _dev("192.168.1.3:50052", "RPC0"),
+            _dev("192.168.1.14:50053", "RPC1"),
+            _dev("192.168.1.16:50052", "RPC2", mobile=True),
+        ]
+        membership = distributed.freeze_launch_membership(
+            devices,
+            profile=profile,
+            joint_ok=True,
+        )
+        self.assertEqual(membership["profile"], "server-only")
+        self.assertEqual(membership["endpoints"], ["192.168.1.14:50053"])
+        self.assertEqual(membership["device_ids"], ["RPC1"])
+
+    def test_existing_core_profile_is_unchanged(self):
+        profile = core_profile.get_core_profile(
+            pc_endpoint="192.168.1.3:50052",
+            server_endpoint="192.168.1.14:50053",
+        )
+        self.assertEqual(profile.name, "core")
+        self.assertEqual(profile.members, (core_profile.PC_MEMBER, core_profile.SERVER_MEMBER))
+        self.assertEqual(
+            profile.endpoints,
+            ("192.168.1.3:50052", "192.168.1.14:50053"),
+        )
+
     def test_core_endpoints_from_env_defaults(self):
         with mock.patch.dict("os.environ", {}, clear=False):
             with mock.patch("core_profile.env", side_effect=lambda k, d="": d):

@@ -10,6 +10,7 @@ dashboard or a competing model process.
 [CmdletBinding()]
 param(
   [int] $Port = 50052,
+  [string] $BindHost = '0.0.0.0',
   [switch] $StopExisting
 )
 
@@ -37,7 +38,7 @@ if ($existing) {
 }
 
 $deviceCsv = if ($binDir -match 'cuda') { 'CUDA0,CPU' } elseif ($binDir -match 'vulkan') { 'Vulkan0,CPU' } else { 'CPU' }
-$args = @('-H', '0.0.0.0', '-p', "$Port", '-t', '4', '-c', '-d', $deviceCsv)
+$args = @('-H', $BindHost, '-p', "$Port", '-t', '4', '-c', '-d', $deviceCsv)
 Start-Process -FilePath $rpcExe -ArgumentList $args -WorkingDirectory $binDir -WindowStyle Hidden | Out-Null
 
 $deadline = (Get-Date).AddSeconds(8)
@@ -48,4 +49,4 @@ do {
 if (-not $tcp) {
   throw "Windows RPC did not accept connections on 127.0.0.1:$Port."
 }
-Write-Host "Windows RPC :$Port is ready ($deviceCsv) using $binDir"
+Write-Host "Windows RPC :$Port is ready ($deviceCsv) using $binDir (bind $BindHost)"

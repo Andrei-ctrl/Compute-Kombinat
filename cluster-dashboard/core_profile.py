@@ -15,6 +15,7 @@ from typing import Any, Iterable
 from envfile import env
 
 CORE_PROFILE_NAME = "core"
+SERVER_ONLY_PROFILE_NAME = "server-only"
 
 # Stable defaults when .env omits endpoints (plan §1).
 if env("TRANSPORT_MODE", "").lower() == "lan" or __import__("os").name != "nt":
@@ -111,6 +112,26 @@ def get_core_profile(
     )
 
 
+def server_only_endpoints(*, server_endpoint: str | None = None) -> list[str]:
+    """Return the configured server endpoint as a one-node launch set."""
+    endpoint = resolve_server_endpoint(server_endpoint)
+    return [endpoint] if endpoint else []
+
+
+def get_server_only_profile(*, server_endpoint: str | None = None) -> LaunchProfile:
+    """Build a serializable profile that can launch on the server alone.
+
+    The profile intentionally contains only ``SERVER_MEMBER`` and the resolved
+    server endpoint. PC, Android and iOS devices cannot enter this profile even
+    when they appear in a discovery result.
+    """
+    return LaunchProfile(
+        name=SERVER_ONLY_PROFILE_NAME,
+        endpoints=tuple(server_only_endpoints(server_endpoint=server_endpoint)),
+        members=(SERVER_MEMBER,),
+    )
+
+
 def is_core_endpoint(
     endpoint: str,
     core: Iterable[str] | LaunchProfile | None = None,
@@ -150,6 +171,24 @@ def filter_to_core_devices(
         if not is_core_endpoint(endpoint, allowed):
             continue
         kept.append(row)
+    return kept
+
+
+def filter_to_server_only_devices(
+    devices: Iterable[dict],
+    profile: LaunchProfile | None = None,
+) -> list[dict]:
+    """Keep only non-mobile devices matching the server-only profile."""
+    selected = profile or get_server_only_profile()
+    allowed = {normalize_endpoint(endpoint) for endpoint in selected.endpoints}
+    kept: list[dict] = []
+    for raw in devices:
+        row = dict(raw)
+        if row.get("mobile") or row.get("phone"):
+            continue
+        endpoint = normalize_endpoint(str(row.get("endpoint") or ""))
+        if endpoint in allowed:
+            kept.append(row)
     return kept
 
 

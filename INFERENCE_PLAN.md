@@ -136,6 +136,12 @@ The first implementation wave is complete and has passed its offline gates.
 
 The next live gate is full-device discovery and calibration. It must run under normal workstation load, qualify Android and iOS workers individually, and collect RPC and prefill timing before adaptive scheduling or speculative decoding is promoted. The latest A+ run remains a stability result. Its placement is not a valid runtime allocation result when the active llama.cpp build emits no device-level allocation evidence.
 
+The launch path now exposes an explicit `server-only` profile for a controlled
+Linux-only fallback. It must be qualified independently from the default
+`core` PC+server profile. `LLAMA_FLASH_ATTN` and `LLAMA_NO_WARMUP` are
+diagnostic launch flags and are part of the runtime fingerprint when set; a
+run with either flag is not interchangeable with the default profile.
+
 The latest read-only probes discover S23, S10 and iPhone individually and jointly with the restored PC/server core. Joint identity validation now treats `endpoint + backend/device id` as the identity, so CUDA+CPU backends on one host are not incorrectly rejected as duplicates. These are discovery/capacity results only: no mobile was joined to the running model, and live qualification still requires an explicit launch adapter, model identity, thermal evidence and recovery checks.
 
 ## Server-centric architecture and LAN migration status

@@ -19,6 +19,9 @@ The dashboard is the coordination boundary: it turns worker observations into sa
 
 - `server.py` serves the dashboard and API.
 - `distributed.py` owns distributed placement, profile selection and coordinator state.
+- `core_profile.py` defines the ordered `core` membership and the explicit
+  `server-only` fallback profile; profile selection is recorded in launch and
+  reuse fingerprints.
 - `layer_split.py` keeps stable host/backend `device_key` values and accepts per-device
   measured layer and network costs, so CPU and GPU backends sharing one endpoint stay distinct.
   Tiny one-layer catalog models relax the normal two-worker minimum because a contiguous
@@ -67,6 +70,8 @@ The dashboard is the coordination boundary: it turns worker observations into sa
 - `tools/start_windows_rpc.ps1` is the Windows-side worker lifecycle entry
   point. `tools/install_windows_rpc_task.ps1` can bind it to user logon without
   creating a second dashboard process.
+- `server_diagnostics.py` validates opt-in `LLAMA_FLASH_ATTN` and
+  `LLAMA_NO_WARMUP` flags and records them with placement artifacts.
 - Browser POST authentication accepts HTTPS origins and parses the session body
   before authorization. Dashboard-facing qualification tools can trust the
   configured private CA through `COMPUTE_KOMBINAT_CA_CERT`.
