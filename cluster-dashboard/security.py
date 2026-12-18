@@ -39,6 +39,11 @@ def authorize_api_request(
 ) -> bool:
     if is_loopback_host(host):
         return True
+    # A local updater/health checker talks to a non-loopback listener through
+    # 127.0.0.1. Treat that peer as local without requiring a bearer token;
+    # LAN and Tailscale clients still follow the CIDR/token policy below.
+    if client_ip and is_loopback_host(client_ip):
+        return True
     if client_ip and is_trusted_network(client_ip, trusted_networks):
         return True
     scheme, _, supplied = str(authorization or "").strip().partition(" ")
