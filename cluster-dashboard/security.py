@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 from http.cookies import SimpleCookie
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -33,8 +34,12 @@ def authorize_api_request(
     token: str,
     authorization: str | None,
     cookie_header: str | None = None,
+    client_ip: str | None = None,
+    trusted_networks: str = "",
 ) -> bool:
     if is_loopback_host(host):
+        return True
+    if client_ip and is_trusted_network(client_ip, trusted_networks):
         return True
     scheme, _, supplied = str(authorization or "").strip().partition(" ")
     if scheme.lower() == "bearer" and bool(supplied) and hmac.compare_digest(supplied.strip(), str(token)):
@@ -46,3 +51,18 @@ def authorize_api_request(
         return False
     session = cookies.get("compute_kombinat_session")
     return bool(session and hmac.compare_digest(session.value, str(token)))
+
+
+def is_trusted_network(client_ip: str, networks: str) -> bool:
+    """Return true only when the peer address belongs to configured CIDRs."""
+    try:
+        address = ipaddress.ip_address(str(client_ip).strip())
+    except ValueError:
+        return False
+    for raw in str(networks or "").split(","):
+        try:
+            if address in ipaddress.ip_network(raw.strip(), strict=False):
+                return True
+        except ValueError:
+            continue
+    return False

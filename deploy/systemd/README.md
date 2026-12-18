@@ -49,5 +49,10 @@ LAN address. A non-loopback bind requires a real
 unencrypted LAN bind. Add a trusted LAN firewall rule before exposing the
 dashboard to other devices.
 
+Set `COMPUTE_KOMBINAT_TRUSTED_NETWORKS=` when local Wi-Fi
+clients should use the Dashboard without entering a bearer token. Tailscale
+clients remain authenticated unless their CIDR is explicitly added to this
+setting.
+
 Use `LAN_MIGRATION_RUNBOOK.md` for the controlled transport change and rollback
 sequence. It requires a maintenance window while an active RPC session exists.
