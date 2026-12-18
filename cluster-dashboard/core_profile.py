@@ -17,8 +17,12 @@ from envfile import env
 CORE_PROFILE_NAME = "core"
 
 # Stable defaults when .env omits endpoints (plan §1).
-DEFAULT_PC_ENDPOINT = "127.0.0.1:50052"
-DEFAULT_SERVER_ENDPOINT = "100.120.220.60:50053"
+if env("TRANSPORT_MODE", "").lower() == "lan" or __import__("os").name != "nt":
+    DEFAULT_PC_ENDPOINT = "192.168.250.3:50052"
+    DEFAULT_SERVER_ENDPOINT = "192.168.250.14:50053"
+else:
+    DEFAULT_PC_ENDPOINT = "127.0.0.1:50052"
+    DEFAULT_SERVER_ENDPOINT = "100.120.220.60:50053"
 
 PC_MEMBER = "pc"
 SERVER_MEMBER = "cluster-server"

@@ -135,7 +135,7 @@ SERVER_PROBE_PORT = int(env("SERVER_PROBE_PORT", "50053") or "50053")
 PHONE_PROBE_HOST = env("PHONE_PROBE_HOST")
 PHONE_PROBE_PORT = int(env("PHONE_PROBE_PORT", "50052") or "50052")
 PC_PROBE_PORT = int(env("PC_PROBE_PORT", "50052") or "50052")
-TRANSPORT_MODE = env("TRANSPORT_MODE", "tailscale") or "tailscale"
+TRANSPORT_MODE = env("TRANSPORT_MODE", "lan" if os.name != "nt" else "tailscale") or ("lan" if os.name != "nt" else "tailscale")
 WORKER_REGISTRY_PATH = env("WORKER_REGISTRY_PATH")
 WORKER_REGISTRY = WorkerRegistry(WORKER_REGISTRY_PATH or None)
 # stories15M-q4_0.gguf. Small enough that every live device can hold it,

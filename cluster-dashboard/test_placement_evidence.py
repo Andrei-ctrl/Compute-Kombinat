@@ -4,6 +4,10 @@ import placement_evidence
 
 
 class PlacementEvidenceTests(unittest.TestCase):
+    def test_command_line_cannot_certify_runtime_even_with_device_flag(self):
+        actual = {"source": "runtime_probe", "device_observed": True}
+        self.assertEqual(placement_evidence.placement_verification(actual, True), "launch_verified")
+
     def test_split_only_log_is_not_runtime_verified(self):
         actual = placement_evidence.parse_actual_allocation(["tensor_split = 8,8"])
         self.assertEqual(placement_evidence.placement_verification(actual, True), "runtime_split_only")
