@@ -1918,10 +1918,14 @@ def current_state() -> dict:
         if cached:
             _schedule_state_refresh()
             return _state_snapshot(with_live_control_plane(cached))
-        state = build_state()
+        # Keep the first health/UI request bounded after a service restart.
+        # The core profile is enough to expose coordinator status while the
+        # broader LAN inventory refreshes in the background.
+        state = build_state(refresh_scope="core")
         _cache["state"] = state
         _cache["state_at"] = time.time()
         _cache["state_refresh_error"] = None
+        _schedule_state_refresh()
         return _state_snapshot(state)
 
 

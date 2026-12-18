@@ -54,6 +54,29 @@ class StateCacheMetadataTests(unittest.TestCase):
         self.assertIn("RuntimeError: offline", server._cache["state_refresh_error"])
         self.assertFalse(server._state_refreshing)
 
+    def test_cold_start_uses_core_snapshot_and_schedules_full_refresh(self):
+        original = {
+            "state": server._cache.get("state"),
+            "state_at": server._cache.get("state_at"),
+            "state_refresh_error": server._cache.get("state_refresh_error"),
+        }
+        try:
+            server._cache["state"] = None
+            server._cache["state_at"] = 0.0
+            server._cache["state_refresh_error"] = None
+            with (
+                mock.patch.object(server, "build_state", return_value={"machines": []}) as build,
+                mock.patch.object(server, "llama_status", return_value={"running": False}),
+                mock.patch.object(server, "_schedule_state_refresh") as schedule,
+            ):
+                snapshot = server.current_state()
+            build.assert_called_once_with(refresh_scope="core")
+            schedule.assert_called_once_with()
+            self.assertEqual(snapshot["machines"], [])
+        finally:
+            for key, value in original.items():
+                server._cache[key] = value
+
 
 if __name__ == "__main__":
     unittest.main()
