@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -32,6 +33,8 @@ MAX_BODY_BYTES = 8 * 1024 * 1024
 MAX_ATTACHMENT_BYTES = 6 * 1024 * 1024
 MAX_DECOMPRESSED_BYTES = 16 * 1024 * 1024
 AUTH_TOKEN = os.environ.get("COMPUTE_KOMBINAT_AUTH_TOKEN", "")
+TLS_CERT = os.environ.get("COMPUTE_KOMBINAT_TLS_CERT", "")
+TLS_KEY = os.environ.get("COMPUTE_KOMBINAT_TLS_KEY", "")
 MAX_EXTRACT_SECONDS = 5
 MAX_CONCURRENT_JOBS = 2
 _work_slots = threading.BoundedSemaphore(MAX_CONCURRENT_JOBS)
@@ -109,7 +112,7 @@ from memory_accounting import (  # noqa: E402
 )
 from transport import normalize_transport  # noqa: E402
 from worker_registry import WorkerRegistry  # noqa: E402
-from security import authorize_api_request, is_loopback_host, validate_bind_configuration  # noqa: E402
+from security import authorize_api_request, is_loopback_host, validate_bind_configuration, validate_tls_configuration  # noqa: E402
 OLLAMA = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
 _TAILSCALE_DEFAULT = (
     shutil.which("tailscale")
@@ -2098,7 +2101,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/auth/session":
             supplied = str(data.get("token") or "")
             if is_loopback_host(HOST) or (AUTH_TOKEN and hmac.compare_digest(supplied, AUTH_TOKEN)):
-                self._send(200, {"ok": True}, "application/json", {"Set-Cookie": f"compute_kombinat_session={AUTH_TOKEN}; HttpOnly; SameSite=Strict; Path=/"})
+                cookie_flags = " HttpOnly; SameSite=Strict; Path=/"
+                if TLS_CERT and TLS_KEY:
+                    cookie_flags += "; Secure"
+                self._send(200, {"ok": True}, "application/json", {"Set-Cookie": f"compute_kombinat_session={AUTH_TOKEN};{cookie_flags}"})
             else:
                 self._send(401, {"error": "invalid dashboard token"}, "application/json")
             return
@@ -2688,8 +2694,15 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     validate_bind_configuration(HOST, AUTH_TOKEN)
+    validate_tls_configuration(HOST, TLS_CERT, TLS_KEY)
     httpd = ThreadingHTTPServer((HOST, PORT), Handler)
-    print(f"Cluster dashboard at http://{HOST}:{PORT}", flush=True)
+    scheme = "http"
+    if TLS_CERT and TLS_KEY:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(certfile=TLS_CERT, keyfile=TLS_KEY)
+        httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
+        scheme = "https"
+    print(f"Cluster dashboard at {scheme}://{HOST}:{PORT}", flush=True)
     httpd.serve_forever()
 
 

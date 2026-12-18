@@ -1,6 +1,6 @@
 import unittest
 
-from security import authorize_api_request, validate_bind_configuration
+from security import authorize_api_request, validate_bind_configuration, validate_tls_configuration
 
 
 class DashboardSecurityTests(unittest.TestCase):
@@ -17,6 +17,12 @@ class DashboardSecurityTests(unittest.TestCase):
         self.assertFalse(authorize_api_request("192.168.1.14", "secret", "Bearer wrong"))
         self.assertTrue(authorize_api_request("192.168.1.14", "secret", "Bearer secret"))
         self.assertTrue(authorize_api_request("192.168.1.14", "secret", None, "compute_kombinat_session=secret"))
+
+    def test_non_loopback_requires_complete_tls_pair(self):
+        validate_tls_configuration("127.0.0.1", "", "")
+        with self.assertRaises(ValueError):
+            validate_tls_configuration("0.0.0.0", "/etc/cert.pem", "")
+        validate_tls_configuration("192.168.1.14", "/etc/cert.pem", "/etc/key.pem")
 
 
 if __name__ == "__main__":
