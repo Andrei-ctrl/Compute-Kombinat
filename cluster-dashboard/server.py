@@ -2000,7 +2000,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/login":
             self._send(200, """<!doctype html><meta charset='utf-8'><title>Compute Kombinat login</title>
 <style>body{font:16px system-ui;max-width:28rem;margin:15vh auto;background:#10140f;color:#f3e7bd;padding:2rem}input,button{font:inherit;padding:.6rem;margin:.4rem 0;width:100%}button{cursor:pointer}</style>
-<h1>Compute Kombinat</h1><p>Enter the dashboard access token.</p><form id='f'><input id='t' type='password' autocomplete='current-password' required><button>Sign in</button></form><p id='e'></p><script>f.onsubmit=async e=>{e.preventDefault();let r=await fetch('/api/auth/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:t.value})});if(r.ok)location.href='/';else document.querySelector('#e').textContent='Access denied';}</script>""", "text/html; charset=utf-8")
+<h1>Compute Kombinat</h1><p>Enter the dashboard access token.</p><form id='f'><input id='t' type='password' autocomplete='current-password' required><button>Sign in</button></form><p id='e'></p><script>const form=document.getElementById('f'),field=document.getElementById('t'),error=document.getElementById('e');form.addEventListener('submit',async event=>{event.preventDefault();const response=await fetch('/api/auth/session',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:field.value.trim()})});if(response.ok)location.href='/';else error.textContent='Access denied';});</script>""", "text/html; charset=utf-8")
             return
         if path == "/api/v1/workers":
             self._send(200, {"schema_version": 1, "workers": WORKER_REGISTRY.snapshot()}, "application/json")
@@ -2103,7 +2103,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         authorized = authorize_api_request(HOST, AUTH_TOKEN, headers.get("Authorization"), headers.get("Cookie"))
         if self.path == "/api/auth/session":
-            supplied = str(data.get("token") or "")
+            supplied = str(data.get("token") or "").strip()
             if is_loopback_host(HOST) or (AUTH_TOKEN and hmac.compare_digest(supplied, AUTH_TOKEN)):
                 cookie_flags = " HttpOnly; SameSite=Strict; Path=/"
                 if TLS_CERT and TLS_KEY:
