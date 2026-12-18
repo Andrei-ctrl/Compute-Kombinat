@@ -1725,18 +1725,48 @@ def _start_server_process(
     global _launch_membership, _diag_session
     if _diag_session is not None:
         _finalize_diag_session(None, reason="superseded")
-    snapshot = list(devices or (membership or {}).get("devices") or [])
+    snapshot = [dict(device) for device in (devices or (membership or {}).get("devices") or [])]
+    # A joint probe may assign global RPC ids (for example RPC2/RPC3), but a
+    # subset launch has a shorter --rpc list and llama.cpp renumbers it from
+    # RPC0. Derive the command and evidence from one local launch snapshot so
+    # a server-only placement cannot silently target the wrong endpoint.
+    launch_rpc_parts: list[str] = []
+    seen_endpoints: set[str] = set()
+    id_map: dict[str, str] = {}
+    for index, device in enumerate(snapshot):
+        endpoint = normalize_endpoint(str(device.get("endpoint") or ""))
+        if endpoint and endpoint not in seen_endpoints:
+            seen_endpoints.add(endpoint)
+            launch_rpc_parts.append(endpoint)
+        old_id = str(device.get("id") or "").strip()
+        new_id = f"RPC{index}"
+        if old_id:
+            id_map[old_id] = new_id
+        device["id"] = new_id
+        if endpoint:
+            device["device_key"] = f"{endpoint}|{new_id}"
+    launch_rpc = ",".join(launch_rpc_parts) or rpc
+    launch_placement = dict(placement)
+    for field in ("predicted_devices", "devices"):
+        rows = []
+        for raw in placement.get(field) or []:
+            row = dict(raw)
+            old_id = str(row.get("id") or "").strip()
+            if old_id in id_map:
+                row["id"] = id_map[old_id]
+                endpoint = normalize_endpoint(str(row.get("endpoint") or ""))
+                if endpoint:
+                    row["device_key"] = f"{endpoint}|{id_map[old_id]}"
+            rows.append(row)
+        launch_placement[field] = rows
     cmd = build_server_command(
         path,
-        rpc,
+        launch_rpc,
         ctx,
         tensor_split,
         devices=snapshot,
-        # IDs come from one joint --list-devices probe across the full RPC
-        # endpoint list. Preserve those global IDs: renumbering a selected
-        # remote RPC2/RPC3 pair to RPC0/RPC1 would target the first endpoint.
         renumber_devices=False,
-        preserve_rpc=True,
+        preserve_rpc=False,
     )
     if _begin_diag_session is not None:
         hint = str(meta.get("id") or meta.get("filename") or path.stem)
@@ -1744,7 +1774,7 @@ def _start_server_process(
             MODELS_DIR,
             hint,
             cmd,
-            placement,
+            launch_placement,
             snapshot,
             meta=meta,
         )
@@ -1789,10 +1819,10 @@ def _start_server_process(
             "n_parallel": 1,
             **fingerprint,
         }
-        _placement = placement
+        _placement = launch_placement
         _actual_allocation = None
         _tensor_split = tensor_split
-        _rpc_used = rpc
+        _rpc_used = launch_rpc
         _schedule_mode = schedule_mode
         _launch_membership = dict(membership) if membership else None
         _log_lines.clear()
