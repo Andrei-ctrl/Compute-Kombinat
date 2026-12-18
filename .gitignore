@@ -95,3 +95,15 @@ local_plugins/llama_flutter_android/ios/llama_ios/*
 
 # Compute Kombinat runtime profiles / benchmark cache
 cluster-dashboard/data/
+
+# Local diagnostics
+audit_current/
+
+# Local infrastructure certificates
+compute-kombinat-ca.crt
+
+# Secrets and credentials
+.env
+*.key
+*.pem
+*.auth
