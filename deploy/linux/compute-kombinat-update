@@ -10,6 +10,7 @@ BACKUP_DIR="/var/lib/compute-kombinat/backup/cluster-dashboard-$(date +%Y%m%d-%H
 SERVICE="compute-kombinat-dashboard.service"
 RPC_SERVICE="compute-kombinat-rpc.service"
 HEALTH_URL="${COMPUTE_KOMBINAT_HEALTH_URL:-}"
+HEALTH_TIMEOUT="${COMPUTE_KOMBINAT_HEALTH_TIMEOUT:-30}"
 LLAMA_BUILD_DIR="${COMPUTE_KOMBINAT_LLAMA_BUILD:-/home/ckoperator/src/llama-b11200-vulkan/llama-b11200}"
 BIN_DIR="/opt/compute-kombinat/bin"
 ENV_FILE="/etc/compute-kombinat/compute-kombinat.env"
@@ -122,13 +123,13 @@ if [ -r "$ENV_FILE" ]; then
   health_token="$(sed -n 's/^COMPUTE_KOMBINAT_AUTH_TOKEN=//p' "$ENV_FILE" | head -n 1)"
 fi
 if [ -n "$health_token" ]; then
-  if ! curl $HEALTH_CURL_ARGS --header "Authorization: Bearer $health_token" --fail --silent --show-error --max-time 10 "$HEALTH_URL" >/dev/null; then
+  if ! curl $HEALTH_CURL_ARGS --header "Authorization: Bearer $health_token" --fail --silent --show-error --max-time "$HEALTH_TIMEOUT" "$HEALTH_URL" >/dev/null; then
     health_check_failed=1
   else
     health_check_failed=0
   fi
 else
-  if ! curl $HEALTH_CURL_ARGS --fail --silent --show-error --max-time 10 "$HEALTH_URL" >/dev/null; then
+  if ! curl $HEALTH_CURL_ARGS --fail --silent --show-error --max-time "$HEALTH_TIMEOUT" "$HEALTH_URL" >/dev/null; then
     health_check_failed=1
   else
     health_check_failed=0
