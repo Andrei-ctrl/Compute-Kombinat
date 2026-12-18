@@ -79,8 +79,12 @@ except ImportError:
     _diagnostics_root = None
     llama_debug_verbose_args = lambda: []  # type: ignore[misc, assignment]
 
-MODELS_DIR = Path(env("MODELS_DIR", r"D:\models"))
-_LOCAL_LLAMA_DEFAULT = r"C:\Users\andru\llama-b11200-win-cuda\llama-server.exe"
+MODELS_DIR = Path(env("MODELS_DIR", "/var/lib/compute-kombinat/models" if os.name != "nt" else r"D:\models"))
+_LOCAL_LLAMA_DEFAULT = (
+    "/opt/compute-kombinat/bin/llama-server"
+    if os.name != "nt"
+    else r"C:\Users\andru\llama-b11200-win-cuda\llama-server.exe"
+)
 LOCAL_LLAMA_SERVER = Path(env("LOCAL_LLAMA_SERVER", _LOCAL_LLAMA_DEFAULT))
 LLAMA_SERVER_HOST = env("LLAMA_SERVER_HOST", "127.0.0.1")
 LLAMA_SERVER_PORT = int(env("LLAMA_SERVER_PORT", "8080") or "8080")
@@ -1044,17 +1048,45 @@ def runtime_process_allocation(pid: int | None, predicted: dict | None) -> dict 
     observed_split = ",".join(str(value) for value in split_values)
     if predicted_ids != device_ids or predicted_split != observed_split:
         return None
+    with _lock:
+        log_lines = list(_allocation_lines) + list(_log_lines)
+    buffer_re = re.compile(
+        r"(?:load_tensors|llama_kv_cache|sched_reserve):\s+(RPC\d+)\[([^]]+)\]\s+"
+        r"(?:model|KV|compute) buffer size\s*=\s*([0-9.]+)\s*MiB",
+        re.IGNORECASE,
+    )
+    observed_buffers: dict[tuple[str, str], dict[str, float]] = {}
+    for line in log_lines:
+        match = buffer_re.search(line)
+        if not match or "model buffer" not in line.lower():
+            continue
+        local_id, endpoint, amount = match.groups()
+        observed_buffers[(normalize_endpoint(endpoint), local_id)] = {"model_mib": float(amount)}
+    # The llama.cpp log reports local RPC ids per endpoint. All planned
+    # endpoint/device pairs must have a model buffer before evidence is raised.
+    expected_pairs: list[tuple[str, str]] = []
+    endpoint_order = []
+    for raw in re.split(r"\s*,\s*", command.split("--rpc", 1)[1].split()[0]) if "--rpc" in command else []:
+        endpoint = normalize_endpoint(raw)
+        if endpoint and endpoint not in endpoint_order:
+            endpoint_order.append(endpoint)
+    for endpoint in endpoint_order:
+        for local_id in ("RPC0", "RPC1"):
+            if (endpoint, local_id) in observed_buffers:
+                expected_pairs.append((endpoint, local_id))
+    if len(expected_pairs) != len(device_ids):
+        return None
     cursor = 0
     devices = []
-    for device_id, count in zip(device_ids, layers):
-        devices.append({"id": device_id, "layers": count, "layer_range": [cursor, cursor + count]})
+    for device_id, count, pair in zip(device_ids, layers, expected_pairs):
+        devices.append({"id": device_id, "layers": count, "layer_range": [cursor, cursor + count], **observed_buffers[pair]})
         cursor += count
     return {
         "tensor_split": observed_split,
         "devices": devices,
-        "source": "runtime_probe",
+        "source": "runtime_log",
         "device_observed": True,
-        "evidence": "live_coordinator_command_line",
+        "evidence": "live_coordinator_command_line_and_model_buffers",
         "command": command,
     }
 

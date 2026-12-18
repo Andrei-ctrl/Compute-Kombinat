@@ -21,6 +21,7 @@ Coordinator lifecycle and evidence interpretation change at different rates, so 
 - Compares device identity before layer counts or relative splits.
 - Distinguishes `runtime_verified`, `runtime_split_only`, `health_verified`, `launch_verified` and unavailable evidence.
 - `health_verified` proves readiness only and cannot satisfy runtime placement qualification.
+- Process command-line evidence (`runtime_probe`) is classified as `launch_verified` and cannot qualify actual layer allocation.
 
 Citations: `cluster-dashboard/placement_evidence.py:1`, `cluster-dashboard/distributed.py:21`
 

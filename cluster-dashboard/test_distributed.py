@@ -149,11 +149,15 @@ class DistributedTests(unittest.TestCase):
         with mock.patch.object(
             distributed.subprocess,
             "run",
-            return_value=mock.Mock(stdout="llama-server --device RPC0,RPC1 --tensor-split 1,3\n"),
+            return_value=mock.Mock(stdout="llama-server --rpc 127.0.0.1:50052,192.168.1.14:50053 --device RPC0,RPC1 --tensor-split 1,3\n"),
         ):
-            actual = distributed.runtime_process_allocation(1234, predicted)
+            with mock.patch.object(distributed, "_allocation_lines", [
+                "load_tensors: RPC0[127.0.0.1:50052] model buffer size = 332 MiB",
+                "load_tensors: RPC0[192.168.1.14:50053] model buffer size = 166 MiB",
+            ]):
+                actual = distributed.runtime_process_allocation(1234, predicted)
         self.assertIsNotNone(actual)
-        self.assertEqual(actual["source"], "runtime_probe")
+        self.assertEqual(actual["source"], "runtime_log")
         self.assertEqual(distributed.placement_verification(actual, True), "runtime_verified")
 
     def test_placement_verification_distinguishes_launch_plan(self):
