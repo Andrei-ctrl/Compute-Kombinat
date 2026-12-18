@@ -42,6 +42,7 @@ from stage_a_common import (  # noqa: E402
     EXPECTED_RPC,
     EXPECTED_UBATCH,
     MODEL_SPEC,
+    MODELS_DIR,
     ConfigIdentity,
     compare_config_identity,
     content_is_empty,
@@ -144,7 +145,7 @@ def resolve_expected_model_path() -> str:
         path, _meta = resolve_model_path(MODEL_SPEC)
         return str(path)
     except Exception:
-        return str(Path(r"D:\models") / "Qwen2.5-14B-Instruct-Q4_K_M.gguf")
+        return str(MODELS_DIR / "Qwen2.5-14B-Instruct-Q4_K_M.gguf")
 
 
 def _device_from_status(st: dict) -> list[str]:

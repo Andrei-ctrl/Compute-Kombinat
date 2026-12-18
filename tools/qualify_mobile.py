@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -25,8 +26,19 @@ from typing import Any, Callable, TextIO
 DEFAULT_PHONE_HOST = "100.87.95.74"
 DEFAULT_PHONE_PORT = 50052
 DEFAULT_CORE_RPC = "127.0.0.1:50052,100.119.147.60:50053"
-DEFAULT_LLAMA_CLI = r"C:\Users\andru\llama-b11200-win\llama-cli.exe"
-DEFAULT_REPORT_DIR = Path(r"D:\models\diagnostics")
+DEFAULT_LLAMA_CLI = (
+    r"C:\Users\andru\llama-b11200-win\llama-cli.exe"
+    if os.name == "nt"
+    else "/opt/compute-kombinat/bin/llama-cli"
+)
+DEFAULT_REPORT_DIR = Path(
+    os.environ.get(
+        "COMPUTE_KOMBINAT_DIAGNOSTICS_DIR",
+        str(Path(os.environ.get("MODELS_DIR", r"D:\models")) / "diagnostics")
+        if os.name == "nt"
+        else "audit_current",
+    )
+)
 DEFAULT_START_LAYERS = 1
 DEFAULT_LAYERS_STEP = 1
 DEFAULT_MAX_LAYERS = 4
