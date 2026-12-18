@@ -73,8 +73,7 @@ rollback() {
 
 if ! cp -a "$SOURCE_DIR/." "$TARGET_DIR" ||
    ! chown -R compute-kombinat:compute-kombinat "$TARGET_DIR" ||
-   ! systemctl restart "$RPC_SERVICE" ||
-   ! systemctl restart "$SERVICE"; then
+   ! systemctl restart compute-kombinat.target; then
   rollback
   echo "dashboard update failed, restored backup: $BACKUP_DIR" >&2
   exit 1
