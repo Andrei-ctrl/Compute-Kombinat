@@ -402,11 +402,27 @@ def server_stats() -> dict:
         "echo __NVIDIA__; "
         "nvidia-smi --query-gpu=name,memory.total,memory.free --format=csv,noheader,nounits || true"
     )
+    # The dashboard is server-centric on Linux.  When no explicit SSH host is
+    # configured, collect the coordinator host's own facts locally instead of
+    # invoking ``ssh`` with an empty destination (which produces the misleading
+    # ``Could not resolve hostname`` footer error).  Windows keeps the explicit
+    # SSH path because its dashboard may be observing a separate Linux host.
+    if SSH_HOST:
+        command = [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=8",
+            SSH_HOST,
+            remote,
+        ]
+    elif os.name != "nt":
+        command = ["sh", "-c", remote]
+    else:
+        return {"ok": False, "error": "SSH host is not configured"}
     try:
-        proc = run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", SSH_HOST, remote],
-            timeout=25,
-        )
+        proc = run(command, timeout=25)
     except (subprocess.TimeoutExpired, OSError) as exc:
         return {"ok": False, "error": str(exc)}
     if proc.returncode != 0:
