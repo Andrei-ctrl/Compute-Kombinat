@@ -217,6 +217,7 @@ class BackendCompatibilityTests(unittest.TestCase):
         self.assertEqual(run_mock.call_count, 2)
         self.assertEqual(run_mock.call_args_list[1].args[0][:2], ["sh", "-c"])
 
+
     def test_backend_info_reports_loaded_and_current_source_metadata(self):
         source = mock.Mock()
         source.stat.return_value = mock.Mock(st_mtime_ns=123)
