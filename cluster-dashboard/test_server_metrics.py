@@ -198,6 +198,25 @@ class BackendCompatibilityTests(unittest.TestCase):
         self.assertEqual(stats["listeners"], ["0.0.0.0:50053"])
         self.assertEqual(run_mock.call_args.args[0][:2], ["sh", "-c"])
 
+    def test_linux_server_stats_falls_back_when_tailscale_ssh_is_stale(self):
+        failed = mock.Mock(returncode=255, stdout="", stderr="ssh: connect failed")
+        local = mock.Mock(
+            returncode=0,
+            stdout="8\n16384000 8192000\n100000000 90000000\n0.0.0.0:50053\n__NVIDIA__\n",
+            stderr="",
+        )
+        with (
+            mock.patch.object(server, "SSH_HOST", "ckoperator@100.120.220.60"),
+            mock.patch.object(server.os, "name", "posix"),
+            mock.patch.object(server, "run", side_effect=[failed, local]) as run_mock,
+        ):
+            stats = server.server_stats()
+
+        self.assertTrue(stats["ok"])
+        self.assertEqual(stats["free"], 8192000 * 1024)
+        self.assertEqual(run_mock.call_count, 2)
+        self.assertEqual(run_mock.call_args_list[1].args[0][:2], ["sh", "-c"])
+
     def test_backend_info_reports_loaded_and_current_source_metadata(self):
         source = mock.Mock()
         source.stat.return_value = mock.Mock(st_mtime_ns=123)
