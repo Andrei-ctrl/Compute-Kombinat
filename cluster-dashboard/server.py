@@ -1912,6 +1912,20 @@ def current_state() -> dict:
             live["job"] = dict(_job)
         return live
 
+    # Never let a dashboard poll join the same synchronous RPC/load path as a
+    # mutating job. The operator needs a responsive status endpoint precisely
+    # while a model is loading or being unloaded; the next poll after the job
+    # completes invalidates and rebuilds the live snapshot.
+    with _lock:
+        job_running = bool(_job.get("running"))
+        job_snapshot = dict(_job)
+        cached_during_job = _cache.get("state")
+    if job_running:
+        snapshot = dict(cached_during_job or {"machines": []})
+        snapshot["job"] = job_snapshot
+        snapshot.setdefault("llama", {})
+        return _state_snapshot(snapshot)
+
     cached = _cache.get("state")
     age = time.time() - float(_cache.get("state_at") or 0.0)
     if cached and age < STATE_CACHE_TTL:
