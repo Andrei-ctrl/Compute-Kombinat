@@ -64,7 +64,8 @@ The dashboard is the coordination boundary: it turns worker observations into sa
   files, verifies the catalog size and optional SHA256, then atomically
   activates the model in the configured models directory.
 - On the Linux server, `server.py` collects coordinator host metrics locally
-  when `SSH_HOST` is unset. The guarded Linux updater also deploys the shared
+  when `SSH_HOST` is unset, and falls back to the same local probe when a stale
+  Tailscale SSH target fails during LAN operation. The guarded Linux updater also deploys the shared
   repository `music/` assets beside the dashboard so `/march.mp3` remains a
   real runtime resource after an update.
 - `LAN_PEERS` provides an explicit LAN inventory that is merged with Tailscale

@@ -510,26 +510,42 @@ def server_stats() -> dict:
     # invoking ``ssh`` with an empty destination (which produces the misleading
     # ``Could not resolve hostname`` footer error).  Windows keeps the explicit
     # SSH path because its dashboard may be observing a separate Linux host.
+    commands: list[list[str]] = []
     if SSH_HOST:
-        command = [
-            "ssh",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=8",
-            SSH_HOST,
-            remote,
-        ]
-    elif os.name != "nt":
-        command = ["sh", "-c", remote]
-    else:
+        commands.append(
+            [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=8",
+                SSH_HOST,
+                remote,
+            ]
+        )
+    # On the Linux control-plane host, SSH is only an optional observation
+    # path. If a stale Tailscale SSH_HOST survives the LAN migration (or the
+    # host has no key to itself), fall back to the local /proc probe instead of
+    # dropping all server memory to null.
+    if os.name != "nt":
+        commands.append(["sh", "-c", remote])
+    if not commands:
         return {"ok": False, "error": "SSH host is not configured"}
-    try:
-        proc = run(command, timeout=25)
-    except (subprocess.TimeoutExpired, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
-    if proc.returncode != 0:
-        return {"ok": False, "error": (proc.stderr or proc.stdout or "ssh failed").strip()}
+
+    proc = None
+    errors: list[str] = []
+    for command in commands:
+        try:
+            candidate = run(command, timeout=25)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            errors.append(str(exc))
+            continue
+        if candidate.returncode == 0:
+            proc = candidate
+            break
+        errors.append((candidate.stderr or candidate.stdout or "probe failed").strip())
+    if proc is None:
+        return {"ok": False, "error": "; ".join(error for error in errors if error) or "memory probe failed"}
     lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
     nvidia_at = lines.index("__NVIDIA__") if "__NVIDIA__" in lines else len(lines)
     head = lines[:nvidia_at]
