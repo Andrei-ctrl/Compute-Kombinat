@@ -511,6 +511,14 @@ def server_stats() -> dict:
     # ``Could not resolve hostname`` footer error).  Windows keeps the explicit
     # SSH path because its dashboard may be observing a separate Linux host.
     commands: list[list[str]] = []
+    # The Linux dashboard is the control plane and therefore already has a
+    # trustworthy local view of its own memory, disk, listeners, and GPUs.
+    # Probe it first so a stale Tailscale SSH_HOST cannot add an 8-second
+    # connection timeout to every refresh after LAN migration. SSH remains a
+    # compatibility fallback for unusual installations where the local probe
+    # is unavailable.
+    if os.name != "nt":
+        commands.append(["sh", "-c", remote])
     if SSH_HOST:
         commands.append(
             [
@@ -523,12 +531,6 @@ def server_stats() -> dict:
                 remote,
             ]
         )
-    # On the Linux control-plane host, SSH is only an optional observation
-    # path. If a stale Tailscale SSH_HOST survives the LAN migration (or the
-    # host has no key to itself), fall back to the local /proc probe instead of
-    # dropping all server memory to null.
-    if os.name != "nt":
-        commands.append(["sh", "-c", remote])
     if not commands:
         return {"ok": False, "error": "SSH host is not configured"}
 
