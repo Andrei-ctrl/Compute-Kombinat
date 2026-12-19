@@ -1991,7 +1991,10 @@ def current_state() -> dict:
     cached = _cache.get("state")
     age = time.time() - float(_cache.get("state_at") or 0.0)
     if cached and age < STATE_CACHE_TTL:
-        return _state_snapshot(with_live_control_plane(cached))
+        snapshot = dict(cached)
+        with _lock:
+            snapshot["job"] = dict(_job)
+        return _state_snapshot(snapshot)
     if cached:
         # A post-load invalidation starts a potentially slow full worker
         # refresh. Keep the API responsive with the last complete snapshot
@@ -2002,7 +2005,10 @@ def current_state() -> dict:
                 snapshot["job"] = dict(_job)
             return _state_snapshot(snapshot)
         _schedule_state_refresh()
-        return _state_snapshot(with_live_control_plane(cached))
+        snapshot = dict(cached)
+        with _lock:
+            snapshot["job"] = dict(_job)
+        return _state_snapshot(snapshot)
     with _state_lock:
         cached = _cache.get("state")
         if cached:
