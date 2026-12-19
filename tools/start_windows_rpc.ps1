@@ -16,6 +16,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $dirs = @(
+  "$env:USERPROFILE\llama-b13501-win-cuda",
   "$env:USERPROFILE\llama-b11200-win-cuda",
   "$env:USERPROFILE\llama-b11200-win-vulkan",
   "$env:USERPROFILE\llama-b11200-win"

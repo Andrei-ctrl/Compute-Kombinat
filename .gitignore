@@ -95,6 +95,7 @@ local_plugins/llama_flutter_android/ios/llama_ios/*
 
 # Compute Kombinat runtime profiles / benchmark cache
 cluster-dashboard/data/
+cluster-dashboard/runtime/
 
 # Local diagnostics
 audit_current/
