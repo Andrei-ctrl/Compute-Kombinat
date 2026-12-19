@@ -1687,6 +1687,15 @@ def build_state(*, refresh_scope: str = "all") -> dict:
                 available_for_model_bytes = int(float(have) * 1024 * 1024)
 
     llama = llama_status()
+
+    def candidate_list_devices(endpoint: str) -> list[dict]:
+        # A TCP-open mobile PrivateLM port is not a llama.cpp RPC endpoint.
+        # Do not spend the full list-devices timeout on discovery-only phones.
+        parsed = endpoint_host_port(endpoint)
+        if parsed and parsed[0] in phone_hosts:
+            return []
+        return _list_rpc_devices(endpoint, timeout=8)
+
     workers_status = build_workers_status(
         collect_candidates(
             live=live,
@@ -1695,7 +1704,7 @@ def build_state(*, refresh_scope: str = "all") -> dict:
             named_endpoints=LAYER_ENDPOINTS,
         ),
         port_open=port_open,
-        list_devices=_list_rpc_devices,
+        list_devices=candidate_list_devices,
         llama=llama,
         inference_active=inference_active_count(),
     )
