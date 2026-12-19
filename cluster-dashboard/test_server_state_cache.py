@@ -77,7 +77,7 @@ class StateCacheMetadataTests(unittest.TestCase):
             for key, value in original.items():
                 server._cache[key] = value
 
-    def test_running_job_refreshes_live_coordinator_status(self):
+    def test_running_job_keeps_cached_snapshot_without_blocking_probe(self):
         original_job = dict(server._job)
         original_state = server._cache.get("state")
         try:
@@ -85,17 +85,12 @@ class StateCacheMetadataTests(unittest.TestCase):
             server._cache["state"] = {"machines": [{"name": "cached"}]}
             with (
                 mock.patch.object(server, "build_state", side_effect=AssertionError("probe")),
-                mock.patch.object(
-                    server,
-                    "llama_status",
-                    return_value={"healthy": False, "running": False},
-                ) as status,
+                mock.patch.object(server, "llama_server_healthy", return_value=False),
             ):
                 snapshot = server.current_state()
             self.assertEqual(snapshot["machines"][0]["name"], "cached")
             self.assertTrue(snapshot["job"]["running"])
-            self.assertEqual(snapshot["llama"]["healthy"], False)
-            status.assert_called_once_with()
+            self.assertNotIn("llama", snapshot)
         finally:
             server._job.clear()
             server._job.update(original_job)
@@ -112,21 +107,17 @@ class StateCacheMetadataTests(unittest.TestCase):
                 message="Working",
             )
             server._cache["state"] = {"machines": []}
-            live = {
-                "healthy": True,
-                "running": True,
-                "model_info": {
-                    "id": "stories15M-q4_0",
-                    "filename": "stories15M-q4_0.gguf",
-                    "name": "stories15M Q4_0",
-                },
-            }
-            with mock.patch.object(server, "llama_status", return_value=live):
+            response = mock.MagicMock()
+            response.read.return_value = b'{"data":[{"id":"stories15M-q4_0"}]}'
+            response.__enter__.return_value = response
+            with (
+                mock.patch.object(server, "llama_server_healthy", return_value=True),
+                mock.patch.object(server.urllib.request, "urlopen", return_value=response),
+            ):
                 snapshot = server.current_state()
             self.assertFalse(snapshot["job"]["running"])
             self.assertTrue(snapshot["job"]["ok"])
             self.assertIn("ready", snapshot["job"]["message"])
-            self.assertEqual(snapshot["llama"], live)
         finally:
             server._job.clear()
             server._job.update(original_job)
