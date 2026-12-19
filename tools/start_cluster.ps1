@@ -14,11 +14,14 @@ $Py = @(
   'python'
 ) | Where-Object { $_ -eq 'python' -or (Test-Path $_) } | Select-Object -First 1
 
-$LlamaCudaDir = 'C:\Users\andru\llama-b11200-win-cuda'
+$LlamaCudaDir = 'C:\Users\andru\llama-b13501-win-cuda'
+$LlamaCudaFallbackDir = 'C:\Users\andru\llama-b11200-win-cuda'
 $LlamaVulkanDir = 'C:\Users\andru\llama-b11200-win-vulkan'
 $LlamaCpuDir = 'C:\Users\andru\llama-b11200-win'
 if (Test-Path (Join-Path $LlamaCudaDir 'ggml-rpc-server.exe')) {
   $RpcBinDir = $LlamaCudaDir
+} elseif (Test-Path (Join-Path $LlamaCudaFallbackDir 'ggml-rpc-server.exe')) {
+  $RpcBinDir = $LlamaCudaFallbackDir
 } elseif (Test-Path (Join-Path $LlamaVulkanDir 'ggml-rpc-server.exe')) {
   $RpcBinDir = $LlamaVulkanDir
 } else {

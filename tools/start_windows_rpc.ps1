@@ -16,6 +16,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $dirs = @(
+  'C:\Users\andru\llama-b13501-win-cuda',
   'C:\Users\andru\llama-b11200-win-cuda',
   'C:\Users\andru\llama-b11200-win-vulkan',
   'C:\Users\andru\llama-b11200-win'
