@@ -2408,6 +2408,18 @@ def status_dict() -> dict:
             # Best-effort: Windows listener PID is owned by dashboard elsewhere.
             pid = None
 
+    persisted_loaded = deepcopy(loaded) if loaded else None
+    persisted_stale = bool(persisted_loaded) and not alive
+    if persisted_stale:
+        # A persisted snapshot is useful for recovery diagnostics, but must
+        # not be presented as an active model after its coordinator is gone.
+        loaded = None
+        placement = None
+        actual = None
+        membership = None
+        tensor_split = None
+        rpc = None
+        schedule_mode = None
     model_name = _model_label(loaded, (loaded or {}).get("path", "") if loaded else "")
     deployment = deployment_status()
     restart = restart_plan()
@@ -2427,10 +2439,16 @@ def status_dict() -> dict:
         "orphan": orphan,
         "pid": pid,
         "persisted_pid": persisted_pid,
-        "state_source": "live_process" if pid is not None else ("persisted_snapshot" if loaded else "none"),
+        "state_source": (
+            "live_process" if pid is not None
+            else "persisted_snapshot_stale" if persisted_stale
+            else "persisted_snapshot" if loaded
+            else "none"
+        ),
         # UI expects a string id/name for chat + status line.
         "model": model_name or None,
         "model_info": loaded,
+        "persisted_model_info": persisted_loaded if persisted_stale else None,
         "profile": (loaded or {}).get("profile") or (membership or {}).get("profile"),
         "membership": membership,
         "rpc": rpc,
