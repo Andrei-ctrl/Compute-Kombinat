@@ -77,6 +77,21 @@ class StateCacheMetadataTests(unittest.TestCase):
             for key, value in original.items():
                 server._cache[key] = value
 
+    def test_running_job_returns_cached_state_without_live_probe(self):
+        original_job = dict(server._job)
+        original_state = server._cache.get("state")
+        try:
+            server._job.update(running=True, action="llama_load", message="Working")
+            server._cache["state"] = {"machines": [{"name": "cached"}]}
+            with mock.patch.object(server, "build_state", side_effect=AssertionError("probe")):
+                snapshot = server.current_state()
+            self.assertEqual(snapshot["machines"][0]["name"], "cached")
+            self.assertTrue(snapshot["job"]["running"])
+        finally:
+            server._job.clear()
+            server._job.update(original_job)
+            server._cache["state"] = original_state
+
 
 if __name__ == "__main__":
     unittest.main()
