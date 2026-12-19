@@ -77,16 +77,56 @@ class StateCacheMetadataTests(unittest.TestCase):
             for key, value in original.items():
                 server._cache[key] = value
 
-    def test_running_job_returns_cached_state_without_live_probe(self):
+    def test_running_job_refreshes_live_coordinator_status(self):
         original_job = dict(server._job)
         original_state = server._cache.get("state")
         try:
-            server._job.update(running=True, action="llama_load", message="Working")
+            server._job.update(running=True, action="llama_load", model="fixture", message="Working")
             server._cache["state"] = {"machines": [{"name": "cached"}]}
-            with mock.patch.object(server, "build_state", side_effect=AssertionError("probe")):
+            with (
+                mock.patch.object(server, "build_state", side_effect=AssertionError("probe")),
+                mock.patch.object(
+                    server,
+                    "llama_status",
+                    return_value={"healthy": False, "running": False},
+                ) as status,
+            ):
                 snapshot = server.current_state()
             self.assertEqual(snapshot["machines"][0]["name"], "cached")
             self.assertTrue(snapshot["job"]["running"])
+            self.assertEqual(snapshot["llama"]["healthy"], False)
+            status.assert_called_once_with()
+        finally:
+            server._job.clear()
+            server._job.update(original_job)
+            server._cache["state"] = original_state
+
+    def test_healthy_requested_model_completes_stale_load_job(self):
+        original_job = dict(server._job)
+        original_state = server._cache.get("state")
+        try:
+            server._job.update(
+                running=True,
+                action="llama_load",
+                model="stories15M-q4_0",
+                message="Working",
+            )
+            server._cache["state"] = {"machines": []}
+            live = {
+                "healthy": True,
+                "running": True,
+                "model_info": {
+                    "id": "stories15M-q4_0",
+                    "filename": "stories15M-q4_0.gguf",
+                    "name": "stories15M Q4_0",
+                },
+            }
+            with mock.patch.object(server, "llama_status", return_value=live):
+                snapshot = server.current_state()
+            self.assertFalse(snapshot["job"]["running"])
+            self.assertTrue(snapshot["job"]["ok"])
+            self.assertIn("ready", snapshot["job"]["message"])
+            self.assertEqual(snapshot["llama"], live)
         finally:
             server._job.clear()
             server._job.update(original_job)
