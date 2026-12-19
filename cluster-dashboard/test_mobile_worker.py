@@ -21,5 +21,29 @@ class MobileWorkerLifecycleTests(unittest.TestCase):
         self.assertEqual(classify(MobileSnapshot("android", network_reachable=False))["state"], "offline")
 
 
+class MobileWorkerTelemetryBoundaryTests(unittest.TestCase):
+    def test_reachable_mobile_without_memory_telemetry_is_candidate_only(self):
+        result = classify(MobileSnapshot("android", network_reachable=True))
+        self.assertEqual(result["state"], "ready")
+        self.assertTrue(result["inference_candidate"])
+        self.assertTrue(result["qualification_required"])
+        for key in ("memory_available_mib", "memory_total_mib", "vram_available_mib",
+                    "vram_total_mib", "allocatable_mib", "deployable"):
+            self.assertNotIn(key, result)
+
+    def test_explicit_memory_telemetry_controls_headroom_without_inventing_values(self):
+        clear = classify(MobileSnapshot("android", memory_available_mib=3500,
+                                        memory_required_mib=3000))
+        self.assertEqual(clear["state"], "ready")
+        self.assertTrue(clear["qualification_required"])
+        pressure = classify(MobileSnapshot("android", memory_available_mib=1000,
+                                           memory_required_mib=3000))
+        self.assertEqual(pressure["state"], "memory_pressure")
+        self.assertFalse(pressure["inference_candidate"])
+        self.assertTrue(pressure["qualification_required"])
+        self.assertNotIn("memory_available_mib", pressure)
+        self.assertNotIn("vram_available_mib", pressure)
+
+
 if __name__ == "__main__":
     unittest.main()

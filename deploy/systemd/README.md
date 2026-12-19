@@ -93,3 +93,13 @@ setting.
 
 Use `LAN_MIGRATION_RUNBOOK.md` for the controlled transport change and rollback
 sequence. It requires a maintenance window while an active RPC session exists.
+
+### Split telemetry and inference paths
+
+Inference placement is selected independently from worker telemetry. Keep
+`TRANSPORT_MODE=lan` and `LAN_RPC_ENDPOINTS` pointed at LAN RPC workers so layer
+traffic stays local. A Windows or mobile worker agent may use the Dashboard's
+Tailscale URL for `/api/v1/workers/register` and `/metrics` when LAN access is
+unreliable; this does not add the Tailscale address to `--rpc`. A peer is not
+deployable until it reports explicit memory metrics and passes RPC/runtime
+qualification.

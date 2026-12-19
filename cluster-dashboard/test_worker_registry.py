@@ -59,6 +59,38 @@ class WorkerRegistryTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             registry.heartbeat("galaxy-s23", token="wrong")
 
+    def test_lan_mobile_registration_is_visible_without_fabricated_resources(self):
+        registry = WorkerRegistry()
+        registered = registry.register({
+            "device_id": "galaxy-s23-lan", "platform": "android",
+            "endpoints": {"lan": "192.168.250.16:50052"},
+            "capabilities": {"rpc": False},
+        })
+        self.assertEqual(registered["endpoints"]["lan"], "192.168.250.16:50052")
+        heartbeat = registry.heartbeat("galaxy-s23-lan",
+            token=registered["registration_token"], observed_at=50.0)
+        self.assertEqual(heartbeat["agent_state"], "ready")
+        self.assertNotIn("metrics", heartbeat)
+        row = registry.snapshot()[0]
+        self.assertEqual(row["device_id"], "galaxy-s23-lan")
+        for key in ("metrics", "resources", "membership", "memory_total_mib",
+                    "memory_available_mib", "vram_total_mib", "vram_available_mib"):
+            self.assertNotIn(key, row)
+
+    def test_explicit_ram_vram_metrics_are_stored_verbatim_without_membership(self):
+        registry = WorkerRegistry()
+        token = registry.register(self._payload())["registration_token"]
+        telemetry = {"memory_total_mib": 8000, "memory_available_mib": 3600,
+                     "vram_total_mib": 4096, "vram_available_mib": 3000}
+        row = registry.metrics("galaxy-s23", telemetry, token=token, observed_at=123.0)
+        self.assertEqual(row["metrics"], telemetry)
+        self.assertEqual(row["metrics_observed_at"], 123.0)
+        for key in ("membership", "resources", "memory_total_mib", "memory_available_mib",
+                    "vram_total_mib", "vram_available_mib"):
+            self.assertNotIn(key, row)
+        self.assertEqual(registry.snapshot()[0]["metrics"], telemetry)
+        self.assertNotIn("token_hash", registry.snapshot()[0])
+
 
 if __name__ == "__main__":
     unittest.main()

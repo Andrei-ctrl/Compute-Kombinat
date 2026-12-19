@@ -167,6 +167,31 @@ KNOWN_MODELS: list[dict] = [
         "quant": "Q4_K_M",
         "size_bytes": 19_851_336_576,
     },
+    {
+        "id": "qwen3.5-35b-a3b-q4_k_m",
+        "name": "Qwen3.5 35B A3B Q4_K_M",
+        "filename": "Qwen_Qwen3.5-35B-A3B-Q4_K_M.gguf",
+        "url": (
+            "https://huggingface.co/bartowski/Qwen_Qwen3.5-35B-A3B-GGUF/"
+            "resolve/main/Qwen_Qwen3.5-35B-A3B-Q4_K_M.gguf"
+        ),
+        "approx_params": 35_000_000_000,
+        "quant": "Q4_K_M",
+        "size_bytes": 22_285_080_384,
+    },
+    {
+        "id": "qwen3.5-35b-a3b-q3_k_m",
+        "name": "Qwen3.5 35B A3B Q3_K_M",
+        "filename": "Qwen_Qwen3.5-35B-A3B-Q3_K_M.gguf",
+        "url": (
+            "https://huggingface.co/bartowski/Qwen_Qwen3.5-35B-A3B-GGUF/"
+            "resolve/main/Qwen_Qwen3.5-35B-A3B-Q3_K_M.gguf"
+        ),
+        "approx_params": 35_000_000_000,
+        "quant": "Q3_K_M",
+        "size_bytes": 17_117_951_808,
+        "sha256": "eaef9194110fa86144b003e22f5058a3fb2810be0828c805ff0bec21601d2db8",
+    },
 ]
 
 _lock = threading.Lock()
