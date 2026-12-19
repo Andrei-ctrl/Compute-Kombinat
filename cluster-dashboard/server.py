@@ -1954,10 +1954,19 @@ def current_state() -> dict:
     # mutating job. The operator needs a responsive status endpoint precisely
     # while a model is loading or being unloaded; the next poll after the job
     # completes invalidates and rebuilds the live snapshot.
-    with _lock:
+    if not _lock.acquire(timeout=0.05):
+        # A coordinator post-load diagnostic must never make the status API
+        # wait behind the model lock. Return the last complete snapshot and
+        # let the next poll observe the finalized control-plane state.
+        snapshot = dict(_cache.get("state") or {"machines": []})
+        snapshot["job"] = dict(_job)
+        return _state_snapshot(snapshot)
+    try:
         job_running = bool(_job.get("running"))
         job_snapshot = dict(_job)
         cached_during_job = _cache.get("state")
+    finally:
+        _lock.release()
     if job_running:
         snapshot = dict(cached_during_job or {"machines": []})
         # A load can finish in llama-server before the worker thread has
