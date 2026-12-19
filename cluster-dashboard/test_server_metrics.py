@@ -198,8 +198,7 @@ class BackendCompatibilityTests(unittest.TestCase):
         self.assertEqual(stats["listeners"], ["0.0.0.0:50053"])
         self.assertEqual(run_mock.call_args.args[0][:2], ["sh", "-c"])
 
-    def test_linux_server_stats_falls_back_when_tailscale_ssh_is_stale(self):
-        failed = mock.Mock(returncode=255, stdout="", stderr="ssh: connect failed")
+    def test_linux_server_stats_prefers_local_probe_over_stale_tailscale_ssh(self):
         local = mock.Mock(
             returncode=0,
             stdout="8\n16384000 8192000\n100000000 90000000\n0.0.0.0:50053\n__NVIDIA__\n",
@@ -208,14 +207,32 @@ class BackendCompatibilityTests(unittest.TestCase):
         with (
             mock.patch.object(server, "SSH_HOST", "ckoperator@100.120.220.60"),
             mock.patch.object(server.os, "name", "posix"),
-            mock.patch.object(server, "run", side_effect=[failed, local]) as run_mock,
+            mock.patch.object(server, "run", return_value=local) as run_mock,
         ):
             stats = server.server_stats()
 
         self.assertTrue(stats["ok"])
         self.assertEqual(stats["free"], 8192000 * 1024)
+        self.assertEqual(run_mock.call_count, 1)
+        self.assertEqual(run_mock.call_args[0][0][:2], ["sh", "-c"])
+
+    def test_linux_server_stats_uses_ssh_only_when_local_probe_fails(self):
+        failed = mock.Mock(returncode=1, stdout="", stderr="local probe failed")
+        remote = mock.Mock(
+            returncode=0,
+            stdout="8\n16384000 8192000\n100000000 90000000\n0.0.0.0:50053\n__NVIDIA__\n",
+            stderr="",
+        )
+        with (
+            mock.patch.object(server, "SSH_HOST", "ckoperator@100.120.220.60"),
+            mock.patch.object(server.os, "name", "posix"),
+            mock.patch.object(server, "run", side_effect=[failed, remote]) as run_mock,
+        ):
+            stats = server.server_stats()
+
+        self.assertTrue(stats["ok"])
         self.assertEqual(run_mock.call_count, 2)
-        self.assertEqual(run_mock.call_args_list[1].args[0][:2], ["sh", "-c"])
+        self.assertEqual(run_mock.call_args_list[1].args[0][0], "ssh")
 
 
     def test_backend_info_reports_loaded_and_current_source_metadata(self):
