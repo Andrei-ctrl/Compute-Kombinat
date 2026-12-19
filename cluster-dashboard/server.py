@@ -1483,7 +1483,10 @@ def build_state(*, refresh_scope: str = "all") -> dict:
     rpc = refresh_rpc(scope=refresh_scope)
     with _lock:
         rpc_observed_at = _cache.get("rpc_at") or 0.0
-    pc_rpc = port_open("127.0.0.1", PC_PROBE_PORT)
+    pc_probe = endpoint_host_port(PC_ENDPOINT)
+    pc_rpc = (
+        port_open(*pc_probe) if pc_probe is not None else port_open("127.0.0.1", PC_PROBE_PORT)
+    )
     server_rpc = port_open(SERVER_PROBE_HOST, SERVER_PROBE_PORT) if SERVER_PROBE_HOST else False
     ollama = ollama_state()
     gpus = nvidia_gpus()
@@ -1533,10 +1536,17 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         item["mobile"] = is_mobile_os(peer.get("os")) or peer["name"] == PHONE_NAME
         hits = live_by_name.get(peer["name"]) or live_by_ip.get(peer["ip"]) or []
         if PC_NAME and peer["name"] == PC_NAME:
-            item["ram_total"] = local_total
-            item["ram_free"] = local_free
-            item["cores"] = os.cpu_count()
-            item["gpus"] = gpus
+            # The dashboard may run on Linux while observing a remote Windows
+            # PC over LAN. Never attribute the coordinator's local RAM to that
+            # remote row; use the PC RPC pools instead. Windows-hosted
+            # dashboards retain the historical local metrics path.
+            if os.name == "nt":
+                item["ram_total"] = local_total
+                item["ram_free"] = local_free
+                item["cores"] = os.cpu_count()
+                item["gpus"] = gpus
+            else:
+                apply_extra_memory(item, by_endpoint.get(PC_ENDPOINT, []))
             local_hits = [row for row in hits if row["endpoint"].startswith("127.0.0.1:")]
             item.update(
                 local_pc_worker_status(
