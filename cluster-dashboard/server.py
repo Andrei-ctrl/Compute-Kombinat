@@ -2034,7 +2034,9 @@ def _healthy_model_matches_job(requested: str) -> bool:
     if requested_norm in candidates:
         return True
     requested_name = Path(requested_norm).name
-    return requested_name in {Path(value).name for value in candidates}
+    names = {Path(value).name for value in candidates}
+    stems = {Path(value).stem for value in names}
+    return requested_name in names or requested_name in stems
 
 
 def _refresh_state_background() -> None:
