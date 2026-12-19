@@ -459,6 +459,8 @@ def _score_plan(
     compute = 0.0
     rpc = 0.0
     mem_slack = 0.0
+    used_fractions: list[float] = []
+    total_weight = float(prefix[n]) if n < len(prefix) else max(1.0, sum(sizes))
     for i, b in enumerate(budgets):
         a, c = cuts[i], cuts[i + 1]
         layers = c - a
@@ -468,6 +470,7 @@ def _score_plan(
         if need > b.usable_mib + 1e-6:
             return (math.inf, compute, rpc)
         mem_slack += b.usable_mib - need
+        used_fractions.append(need / total_weight if total_weight > 0 else 0.0)
         compute += _device_cost_ms(b, layers)
         if i + 1 < len(budgets) and cuts[i + 1] < n and cuts[i + 1] > cuts[i]:
             # boundary to next device that also has layers
@@ -475,18 +478,33 @@ def _score_plan(
                 if cuts[j + 1] > cuts[j]:
                     rpc += _rpc_cost_ms(b, budgets[j])
                     break
+    # Without per-device timing data, speed objectives are all equal for any
+    # cut using the same devices.  Break those ties symmetrically instead of
+    # letting input device order choose a pathological 1,1,1,rest layout that
+    # can overload a single CPU worker and trigger swap/timeout.
+    imbalance = 0.0
+    if len(used_fractions) > 1:
+        ideal = 1.0 / len(used_fractions)
+        imbalance = sum((fraction - ideal) ** 2 for fraction in used_fractions)
     total = compute + rpc
     if mode == "fastest":
-        return (total, compute, rpc)
+        return (total + 1e-6 * imbalance, compute, rpc)
     if mode == "max_capacity":
-        # Prefer more slack (negative for min objective)
-        return (-mem_slack + total * 1e-6, compute, rpc)
+        # Prefer more slack (negative for min objective), break exact ties
+        # with an even weight distribution.
+        return (-mem_slack + total * 1e-6 + 1e-6 * imbalance, compute, rpc)
     if mode == "balanced":
-        # Trade speed vs headroom vs fewer hops
+        # Trade speed vs headroom vs fewer hops; strongly avoid placing most
+        # of the model on one worker when an even split fits.
         hops = sum(1 for i in range(len(budgets) - 1) if cuts[i + 1] > cuts[i] and cuts[i + 2] > cuts[i + 1])
-        return (total - 0.15 * mem_slack + 2.0 * hops, compute, rpc)
-    # all_workers: already forced to use every device; minimize time
-    return (total, compute, rpc)
+        return (
+            total - 0.15 * mem_slack + 2.0 * hops + 20.0 * imbalance,
+            compute,
+            rpc,
+        )
+    # all_workers: already forced to use every device; minimize time, then
+    # prefer an even weight distribution when timing is unavailable.
+    return (total + 1e-6 * imbalance, compute, rpc)
 
 
 def _enumerate_contiguous(

@@ -102,6 +102,41 @@ class LayerSplitTests(unittest.TestCase):
         self.assertNotIn("10.0.0.2:1", endpoints)
         self.assertTrue(any(e["endpoint"] == "10.0.0.2:1" for e in plan.excluded))
 
+    def test_balanced_split_is_order_independent_and_avoids_extreme_skew(self):
+        base = [
+            _device("192.168.250.3:50052", 2047, 1605, "RPC2", kind="gpu", device_key="pc|gpu"),
+            _device("192.168.250.3:50052", 16269, 4321, "RPC3", kind="pc-cpu", device_key="pc|cpu"),
+            _device("127.0.0.1:50053", 2294, 2227, "RPC0", kind="server-gpu", device_key="server|gpu"),
+            _device("127.0.0.1:50053", 15880, 14209, "RPC1", kind="server-cpu", device_key="server|cpu"),
+        ]
+        n_layers = 48
+        model_mib = 8566.0
+        sizes = [model_mib / n_layers] * n_layers
+        plans = []
+        for devices in (base, list(reversed(base))):
+            plan = schedule_layers(
+                devices,
+                model_mib=model_mib,
+                n_layers=n_layers,
+                layer_sizes_mib=sizes,
+                mode="balanced",
+                ctx=2048,
+                kv_mib=896.0,
+                min_devices=2,
+            )
+            self.assertTrue(plan.ok, plan.error)
+            plans.append(plan)
+        first = {row["kind"]: row["layers"] for row in plans[0].devices}
+        second = {row["kind"]: row["layers"] for row in plans[1].devices}
+        self.assertEqual(first, second)
+        # All four devices participate, and no single worker receives nearly
+        # the whole 48-layer model (the old order-dependent tie chose 45).
+        self.assertEqual(set(first), {"gpu", "pc-cpu", "server-gpu", "server-cpu"})
+        self.assertEqual(sum(first.values()), n_layers)
+        self.assertLess(max(first.values()), 30)
+        self.assertGreater(first["pc-cpu"], 1)
+        self.assertGreater(first["server-cpu"], 1)
+
     def test_one_layer_preview_relaxes_distributed_minimum(self):
         """Tiny catalog models must not fail because two layers cannot be split."""
         plan = schedule_layers(
