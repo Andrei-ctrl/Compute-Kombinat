@@ -91,6 +91,29 @@ class ModelProfileTests(unittest.TestCase):
             self.assertGreater(profile["weight_mib"], 0)
             self.assertAlmostEqual(sum(profile["layer_sizes_mib"]), profile["weight_mib"], places=9)
 
+    def test_qwen35moe_metadata_marks_moe_without_inventing_tensor_memory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "qwen35moe.gguf"
+            kvs = (
+                _pack_kv_string("general.architecture", "qwen35moe")
+                + _pack_kv_u32("qwen35moe.block_count", 40)
+                + _pack_kv_u32("qwen35moe.context_length", 262144)
+                + _pack_kv_u32("qwen35moe.expert_count", 256)
+                + _pack_kv_u32("qwen35moe.expert_used_count", 8)
+            )
+            header = (b"GGUF" + struct.pack("<I", 3) + struct.pack("<Q", 0)
+                      + struct.pack("<Q", 4) + kvs)
+            path.write_bytes(header)
+            profile = model_profile.profile_gguf(path)
+            self.assertTrue(profile["ok"])
+            self.assertEqual(profile["architecture"], "qwen35moe")
+            self.assertEqual(profile["n_layers"], 40)
+            self.assertEqual(profile["ctx_train"], 262144)
+            self.assertTrue(profile["moe"])
+            self.assertIsNone(profile["quant"])
+            self.assertIsNone(profile["layer_sizes_mib"])
+            self.assertGreater(profile["weight_mib"], 0)
+
     def test_missing_file(self):
         profile = model_profile.profile_gguf(Path("/nonexistent/nope.gguf"))
         self.assertFalse(profile["ok"])
