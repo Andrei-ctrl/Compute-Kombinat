@@ -1976,6 +1976,14 @@ def current_state() -> dict:
     if cached and age < STATE_CACHE_TTL:
         return _state_snapshot(with_live_control_plane(cached))
     if cached:
+        # A post-load invalidation starts a potentially slow full worker
+        # refresh. Keep the API responsive with the last complete snapshot
+        # until that background refresh has published its replacement.
+        if _state_refreshing:
+            snapshot = dict(cached)
+            with _lock:
+                snapshot["job"] = dict(_job)
+            return _state_snapshot(snapshot)
         _schedule_state_refresh()
         return _state_snapshot(with_live_control_plane(cached))
     with _state_lock:
