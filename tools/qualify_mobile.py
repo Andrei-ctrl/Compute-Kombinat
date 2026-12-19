@@ -27,7 +27,7 @@ DEFAULT_PHONE_HOST = os.environ.get("PHONE_HOST", "phone.invalid")
 DEFAULT_PHONE_PORT = 50052
 DEFAULT_CORE_RPC = os.environ.get("RPC_ENDPOINTS", "127.0.0.1:50052,server.invalid:50053")
 DEFAULT_LLAMA_CLI = (
-    str(Path.home() / r"llama-b11200-win\llama-cli.exe")
+    str(Path.home() / r"llama-b13501-win-cuda\llama-cli.exe")
     if os.name == "nt"
     else "/opt/compute-kombinat/bin/llama-cli"
 )

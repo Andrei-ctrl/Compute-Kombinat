@@ -99,7 +99,7 @@ MODELS_DIR = Path(env("MODELS_DIR", "/var/lib/compute-kombinat/models" if os.nam
 _LOCAL_LLAMA_DEFAULT = (
     "/opt/compute-kombinat/bin/llama-server"
     if os.name != "nt"
-    else str(Path.home() / r"llama-b11200-win-cuda\llama-server.exe")
+    else str(Path.home() / r"llama-b13501-win-cuda\llama-server.exe")
 )
 LOCAL_LLAMA_SERVER = Path(env("LOCAL_LLAMA_SERVER", _LOCAL_LLAMA_DEFAULT))
 LLAMA_SERVER_HOST = env("LLAMA_SERVER_HOST", "127.0.0.1")
@@ -679,7 +679,7 @@ def estimate_placement(
 def _server_binary() -> Path:
     if LOCAL_LLAMA_SERVER.is_file():
         return LOCAL_LLAMA_SERVER
-    for sub in ("llama-b11200-win-cuda", "llama-b11200-win-vulkan", "llama-b11200-win"):
+    for sub in ("llama-b13501-win-cuda", "llama-b11200-win-cuda", "llama-b11200-win-vulkan", "llama-b11200-win"):
         candidate = Path.home() / sub / "llama-server.exe"
         if candidate.is_file():
             return candidate

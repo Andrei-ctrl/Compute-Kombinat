@@ -642,6 +642,7 @@ def local_llama_cli() -> Path | None:
     home = Path.home()
     candidates.extend(
         [
+            home / "llama-b13501-win-cuda" / "llama-cli.exe",
             home / "llama-b11200-win" / "llama-cli.exe",
             home / "llama-b11200-win-vulkan" / "llama-cli.exe",
             home / "llama-b11200-win-cuda" / "llama-cli.exe",
