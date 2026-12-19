@@ -254,6 +254,16 @@ def _invalidate_state_cache() -> None:
         _cache["state_refresh_error"] = None
 
 
+def _schedule_post_job_refresh() -> None:
+    """Refresh once more after a model job publishes its final process state."""
+    def refresh() -> None:
+        time.sleep(2.0)
+        _invalidate_state_cache()
+        _schedule_state_refresh()
+
+    threading.Thread(target=refresh, name="post-job-refresh", daemon=True).start()
+
+
 def run(args: list[str], timeout: float = 12) -> subprocess.CompletedProcess:
     return subprocess.run(
         args,
@@ -2229,10 +2239,12 @@ def run_job(action: str, model: str = "", ctx: int = 2048, schedule_mode: str | 
                 )
                 state["llama"] = live
         _invalidate_state_cache()
+        _schedule_post_job_refresh()
     except Exception as exc:  # noqa: BLE001 - surface the failure in the dashboard
         with _lock:
             _job.update(running=False, ok=False, message=str(exc))
         _invalidate_state_cache()
+        _schedule_post_job_refresh()
 
 
 def llama_load_body(data: dict) -> tuple[str, int, str | None]:
