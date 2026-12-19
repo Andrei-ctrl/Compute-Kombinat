@@ -102,6 +102,7 @@ from distributed import (  # noqa: E402
     quarantined_worker_endpoint,
     recover_worker_loss,
     start_download as start_llama_download,
+    server_healthy as llama_server_healthy,
     status_dict as llama_status,
     unload as unload_llama,
 )
@@ -1952,21 +1953,16 @@ def current_state() -> dict:
     if job_running:
         snapshot = dict(cached_during_job or {"machines": []})
         # A load can finish in llama-server before the worker thread has
-        # completed its diagnostic bookkeeping.  Keep the control-plane
-        # portion live while a job is running so the UI does not display a
-        # permanently stale "pending" state.  Only reconcile a job when the
-        # healthy coordinator reports the requested model; a healthy server
-        # serving a previous model must not clear a newer load operation.
-        live_llama = llama_status()
-        snapshot["llama"] = live_llama
+        # completed its diagnostic bookkeeping. Probe health and /v1/models
+        # directly here; llama_status() also reads coordinator state and can
+        # contend with the load thread while it is finalizing diagnostics.
         with _lock:
             if (
                 _job.get("running")
                 and _job.get("action") == "llama_load"
-                and _healthy_model_matches_job(live_llama, str(_job.get("model") or ""))
+                and _healthy_model_matches_job(str(_job.get("model") or ""))
             ):
-                model_info = live_llama.get("model_info") or {}
-                label = model_info.get("name") or model_info.get("id") or _job.get("model")
+                label = _job.get("model")
                 _job.update(
                     running=False,
                     ok=True,
@@ -2009,23 +2005,31 @@ def _schedule_state_refresh() -> None:
     thread.start()
 
 
-def _healthy_model_matches_job(status: dict, requested: str) -> bool:
-    """Return true only when a healthy coordinator serves ``requested``.
+def _healthy_model_matches_job(requested: str) -> bool:
+    """Return true only when the healthy coordinator serves ``requested``.
 
-    ``/api/state`` may be polled while the asynchronous load worker is doing
-    post-load diagnostics.  Matching the model identity prevents a healthy
-    old coordinator from falsely completing a newly requested load.
+    This intentionally avoids the dashboard coordinator lock.  The load
+    worker may still be finalizing its diagnostic snapshot while llama-server
+    is already accepting requests.
     """
-    if not isinstance(status, dict) or not status.get("healthy") or not requested:
+    if not requested or not llama_server_healthy():
         return False
-    info = status.get("model_info")
-    if not isinstance(info, dict):
+    try:
+        with urllib.request.urlopen(f"{llama_base_url()}/v1/models", timeout=2) as response:
+            payload = json.loads(response.read().decode(errors="replace"))
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError):
+        return False
+    rows = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
         return False
     requested_norm = requested.strip().lower()
-    candidates = {
-        str(info.get(key) or "").strip().lower()
-        for key in ("id", "name", "filename", "path")
-    }
+    candidates: set[str] = set()
+    for row in rows:
+        if isinstance(row, dict):
+            for key in ("id", "name", "model"):
+                value = str(row.get(key) or "").strip().lower()
+                if value:
+                    candidates.add(value)
     candidates.discard("")
     if requested_norm in candidates:
         return True
