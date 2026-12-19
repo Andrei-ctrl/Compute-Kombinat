@@ -49,6 +49,9 @@ The dashboard is the coordination boundary: it turns worker observations into sa
 - `mobile_worker.py` classifies Android and iOS lifecycle/resource telemetry
   without promoting a device into inference membership.
 - Recovery and diagnostics are separate modules consumed by the server.
+- Dashboard-owned llama.cpp loads use a bounded timeout from
+  `COMPUTE_KOMBINAT_LOAD_TIMEOUT` and clean up an unready coordinator before
+  reporting failure.
 - Linux selects native llama.cpp paths and LAN core endpoints by platform
   default. Windows keeps its local CUDA paths and can select LAN explicitly.
 - Runtime placement evidence combines the live coordinator command with model

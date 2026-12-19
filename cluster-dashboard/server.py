@@ -178,6 +178,12 @@ LAYER_NAMES = {
 
 MOBILE_OS = {"android", "ios"}
 LIVE_WORKER_TTL = 12.0
+try:
+    LLAMA_LOAD_TIMEOUT = max(
+        30.0, float(env("COMPUTE_KOMBINAT_LOAD_TIMEOUT", "180") or "180")
+    )
+except (TypeError, ValueError):
+    LLAMA_LOAD_TIMEOUT = 180.0
 STATE_CACHE_TTL = 2.0
 
 # Tailscale names we know how to describe. Anything else still appears.
@@ -2055,6 +2061,7 @@ def run_job(action: str, model: str = "", ctx: int = 2048, schedule_mode: str | 
                 joint_list_devices=_list_rpc_devices,
                 profile=profile,
                 load_failure_observer=observe_load_failure,
+                wait_timeout=LLAMA_LOAD_TIMEOUT,
             )
         elif action == "llama_unload":
             message = unload_llama()
