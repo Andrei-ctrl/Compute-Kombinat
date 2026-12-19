@@ -11,13 +11,13 @@ User=compute-kombinat
 Group=compute-kombinat
 WorkingDirectory=/opt/compute-kombinat
 EnvironmentFile=-/etc/compute-kombinat/compute-kombinat.env
-ExecStart=/home/ckoperator/src/cross-platform-llm-client/cluster-dashboard/runtime/ggml-rpc-server -H 0.0.0.0 -p 50053 -t 4 -c -d Vulkan0,CPU
+ExecStart=/opt/compute-kombinat/bin/ggml-rpc-server -H 0.0.0.0 -p 50053 -t 4 -c -d Vulkan0,CPU
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
-ProtectHome=false
+ProtectHome=true
 ReadWritePaths=/var/lib/compute-kombinat
 
 [Install]
