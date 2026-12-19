@@ -127,11 +127,12 @@ class LoadLockOrderTests(unittest.TestCase):
                 profile={"name": "core", "endpoints": ["127.0.0.1:50052"]},
                 max_retries=0,
             )
+            observed_actual = dict(distributed._actual_allocation or {})
 
         self.assertTrue(lock_states)
         self.assertTrue(all(lock_states))
         self.assertIn("is served", message)
-        self.assertEqual(distributed._actual_allocation["source"], "runtime_log")
+        self.assertEqual(observed_actual["source"], "runtime_log")
 
 
 if __name__ == "__main__":

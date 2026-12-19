@@ -503,7 +503,7 @@ function activePlacementVerified(data){
   const verification=String(llama.placement_verification||actual.verification||placement.verification||'').trim().toLowerCase();
   if(verification==='runtime_mismatch') return false;
   if(llama.placement_match===false) return false;
-  return verification==='runtime_verified';
+  return verification==='runtime_verified'||verification==='runtime_memory_observed'||verification==='runtime_device_observed';
 }
 function placementDeviceRows(data){
   const llama=data&&data.llama&&typeof data.llama==='object'?data.llama:{};

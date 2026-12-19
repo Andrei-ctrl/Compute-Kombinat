@@ -228,16 +228,23 @@ def _promote_verified_worker(ep: str, name: str, detail: str) -> None:
     worker_states.mark_active_worker(ep, name=name, detail=detail)
 
 
+_OPERATIONAL_PLACEMENT_VERIFICATIONS = frozenset(
+    {"runtime_verified", "runtime_memory_observed", "runtime_device_observed"}
+)
+
+
 def _verified_active_placement_eps(llama: dict | None) -> set[str]:
-    """Endpoints in active verified coordinator placement (normalized)."""
+    """Endpoints in active coordinator placement with observed device identity."""
     if not isinstance(llama, dict):
         return set()
     if llama.get("running") is not True or llama.get("ready") is not True:
         return set()
     if llama.get("healthy") is False:
         return set()
+    if llama.get("placement_match") is False:
+        return set()
     verification = str(llama.get("placement_verification") or "").strip().lower()
-    if verification != "runtime_verified":
+    if verification not in _OPERATIONAL_PLACEMENT_VERIFICATIONS:
         return set()
     placement = llama.get("placement") if isinstance(llama.get("placement"), dict) else {}
     predicted = placement.get("predicted_devices") or placement.get("devices") or []
@@ -284,8 +291,18 @@ def _overlay_llama_states(
             continue
         base = row["state"]
         in_placement = ep_norm in placement_eps
-        active = ready and in_placement and healthy_ok and verification != "runtime_mismatch"
-        verified_active = active and running and verification == "runtime_verified"
+        active = (
+            ready
+            and in_placement
+            and healthy_ok
+            and llama.get("placement_match") is not False
+            and verification != "runtime_mismatch"
+        )
+        verified_active = (
+            active
+            and running
+            and verification in _OPERATIONAL_PLACEMENT_VERIFICATIONS
+        )
         if active:
             # A healthy coordinator using this endpoint is stronger evidence
             # for membership than a diagnostic probe timeout, but keep the
@@ -341,7 +358,14 @@ def _overlay_llama_states(
     # Active inference membership is exactly the verified placement set. Any
     # previously-qualified worker outside the current placement returns to
     # standby instead of lingering as a phantom inference member.
-    if running and ready and healthy_ok and verification == "runtime_verified" and placement_eps:
+    if (
+        running
+        and ready
+        and healthy_ok
+        and llama.get("placement_match") is not False
+        and verification in _OPERATIONAL_PLACEMENT_VERIFICATIONS
+        and placement_eps
+    ):
         placed = {normalize_endpoint(ep) for ep in placement_eps if ep}
         for existing in worker_states.snapshot():
             ep = str(existing.get("endpoint") or "")

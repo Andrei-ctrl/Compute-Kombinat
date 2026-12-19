@@ -225,8 +225,16 @@ LAN_PEERS = env("LAN_PEERS")
 TRANSPORT_MODE = env("TRANSPORT_MODE", "lan" if os.name != "nt" else "tailscale") or ("lan" if os.name != "nt" else "tailscale")
 WORKER_REGISTRY_PATH = env("WORKER_REGISTRY_PATH")
 WORKER_REGISTRY = WorkerRegistry(WORKER_REGISTRY_PATH or None)
+_DEPLOYMENT_HISTORY_ENV = env("DEPLOYMENT_HISTORY_PATH")
+_BENCHMARK_DB_ENV = env("BENCHMARK_DB_PATH")
+if not _BENCHMARK_DB_ENV and _DEPLOYMENT_HISTORY_ENV:
+    # Keep benchmark and deployment history together when the deployment
+    # routes mutable SQLite state to a writable persistent directory.
+    _BENCHMARK_DB_ENV = str(
+        Path(_DEPLOYMENT_HISTORY_ENV).expanduser().with_name("benchmarks.sqlite")
+    )
 DEPLOYMENT_HISTORY = deployment_history.DeploymentHistory(
-    env("DEPLOYMENT_HISTORY_PATH") or None
+    _DEPLOYMENT_HISTORY_ENV or None
 )
 LAYER_ENDPOINTS = {
     PC_NAME: PC_ENDPOINT,
@@ -423,7 +431,8 @@ def _benchmark_status_snapshot() -> dict | None:
 
 
 BENCHMARK_RUNNER = benchmark_runner.BenchmarkRunner(
-    status_provider=_benchmark_status_snapshot
+    db_path=Path(_BENCHMARK_DB_ENV) if _BENCHMARK_DB_ENV else None,
+    status_provider=_benchmark_status_snapshot,
 )
 
 
@@ -1342,12 +1351,19 @@ def _first_timestamp(mapping: object, keys: tuple[str, ...]) -> str | None:
     return None
 
 
-def _verified_placement_context(llama: dict | None) -> dict:
-    """Extract the single authoritative verified-placement device view.
+_OPERATIONAL_PLACEMENT_VERIFICATIONS = frozenset(
+    {"runtime_verified", "runtime_memory_observed", "runtime_device_observed"}
+)
 
-    Active verified inference state is authoritative over secondary discovery
-    probes. Missing fields stay missing (None) so callers never fabricate
-    measurements or freshness timestamps.
+
+def _verified_placement_context(llama: dict | None) -> dict:
+    """Extract the single authoritative active-placement device view.
+
+    Active inference state is authoritative over secondary discovery probes
+    when runtime device identity is observed. Full layer-placement
+    verification remains separately reported in ``verification``. Missing
+    fields stay missing (None) so callers never fabricate measurements or
+    freshness timestamps.
     """
     context: dict = {
         "active": False,
@@ -1404,7 +1420,9 @@ def _verified_placement_context(llama: dict | None) -> dict:
         running
         and ready
         and healthy
-        and verification == "runtime_verified"
+        and verification in _OPERATIONAL_PLACEMENT_VERIFICATIONS
+        and llama.get("placement_match") is not False
+        and not actual.get("mapping_error")
     )
     if verified_flag and not raw_endpoints and membership:
         for raw in membership.get("endpoints") or []:

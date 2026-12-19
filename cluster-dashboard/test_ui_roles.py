@@ -44,7 +44,10 @@ class UiRoleContractTests(unittest.TestCase):
         self.assertIn("if(!llama.running) return false;", verified)
         self.assertIn("if(verification==='runtime_mismatch') return false;", verified)
         self.assertIn("if(llama.placement_match===false) return false;", verified)
-        self.assertIn("return verification==='runtime_verified';", verified)
+        self.assertIn(
+            "return verification==='runtime_verified'||verification==='runtime_memory_observed'||verification==='runtime_device_observed';",
+            verified,
+        )
         self.assertIn("if(!activePlacementVerified(data)) return eps;", serving)
         self.assertIn("if(llama.running&&(activeByWatch||activeByLadder))", role)
         self.assertNotIn("share!=null", role)
