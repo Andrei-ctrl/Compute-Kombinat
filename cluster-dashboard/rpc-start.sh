@@ -24,4 +24,5 @@ fi
 
 rpc_dir=$(dirname "$rpc_binary")
 export LD_LIBRARY_PATH="$rpc_dir:/opt/compute-kombinat/bin:${LD_LIBRARY_PATH:-}"
-exec "$rpc_binary" -H "$rpc_bind" -p "$rpc_port" -t "${RPC_THREADS:-4}" -c -d "$rpc_devices"
+exec "$rpc_binary" -H "$rpc_bind" -p "$rpc_port" -t "${RPC_THREADS:-4}" -c -d "$rpc_devices" \
+    >>/var/lib/compute-kombinat/rpc-start.log 2>&1
