@@ -631,7 +631,15 @@ def rpc_targets(*, scope: str = "all") -> str:
         live = list(_cache.get("live") or [])
         saved = _cache.get("endpoints") or ""
     if live:
-        return ",".join(row["endpoint"] for row in live if row.get("endpoint"))
+        # Mobile PrivateLM ports are discovery candidates, not llama.cpp RPC
+        # workers. Sending them through --list-devices makes every refresh
+        # wait for a long RPC timeout because TCP-open is not an RPC handshake.
+        # They enter this list only after a qualified worker registration.
+        return ",".join(
+            row["endpoint"]
+            for row in live
+            if row.get("endpoint") and not row.get("mobile")
+        )
     return saved
 
 
