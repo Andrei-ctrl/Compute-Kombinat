@@ -1982,6 +1982,7 @@ def current_state() -> dict:
         # completed its diagnostic bookkeeping. Probe health and /v1/models
         # directly here; llama_status() also reads coordinator state and can
         # contend with the load thread while it is finalizing diagnostics.
+        reconciled = False
         with _lock:
             if (
                 _job.get("running")
@@ -1994,7 +1995,18 @@ def current_state() -> dict:
                     ok=True,
                     message=f"{label} is ready at {llama_base_url()}.",
                 )
+                reconciled = True
             snapshot["job"] = dict(_job)
+        if reconciled:
+            live = dict(snapshot.get("llama") or {})
+            live.update(
+                running=True,
+                ready=True,
+                healthy=True,
+                model=job_snapshot.get("model"),
+                state_source="live_process",
+            )
+            snapshot["llama"] = live
         return _state_snapshot(snapshot)
 
     cached = _cache.get("state")
@@ -2202,6 +2214,20 @@ def run_job(action: str, model: str = "", ctx: int = 2048, schedule_mode: str | 
             raise ValueError(action)
         with _lock:
             _job.update(running=False, ok=True, message=message)
+            if action == "llama_load" and isinstance(_cache.get("state"), dict):
+                # Publish the accepted model immediately. Full placement and
+                # worker telemetry are refreshed asynchronously below.
+                state = _cache["state"]
+                live = dict(state.get("llama") or {})
+                live.update(
+                    running=True,
+                    ready=True,
+                    healthy=True,
+                    model=model,
+                    state_source="live_process",
+                    placement_verification="unavailable",
+                )
+                state["llama"] = live
         _invalidate_state_cache()
     except Exception as exc:  # noqa: BLE001 - surface the failure in the dashboard
         with _lock:
