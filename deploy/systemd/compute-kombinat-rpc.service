@@ -11,6 +11,8 @@ User=compute-kombinat
 Group=compute-kombinat
 WorkingDirectory=/opt/compute-kombinat
 EnvironmentFile=-/etc/compute-kombinat/compute-kombinat.env
+Environment=RPC_BINARY=/opt/compute-kombinat/application/cluster-dashboard/runtime/ggml-rpc-server
+Environment=LD_LIBRARY_PATH=/opt/compute-kombinat/application/cluster-dashboard/runtime:/opt/compute-kombinat/bin
 ExecStart=/opt/compute-kombinat/application/cluster-dashboard/rpc-start.sh
 Restart=on-failure
 RestartSec=5
