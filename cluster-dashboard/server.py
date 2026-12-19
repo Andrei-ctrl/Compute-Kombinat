@@ -256,10 +256,10 @@ MOBILE_OS = {"android", "ios"}
 LIVE_WORKER_TTL = 12.0
 try:
     LLAMA_LOAD_TIMEOUT = max(
-        30.0, float(env("COMPUTE_KOMBINAT_LOAD_TIMEOUT", "180") or "180")
+        30.0, float(env("COMPUTE_KOMBINAT_LOAD_TIMEOUT", "600") or "600")
     )
 except (TypeError, ValueError):
-    LLAMA_LOAD_TIMEOUT = 180.0
+    LLAMA_LOAD_TIMEOUT = 600.0
 STATE_CACHE_TTL = 2.0
 
 # Tailscale names we know how to describe. Anything else still appears.
@@ -4853,13 +4853,78 @@ def _update_job_stage(stage: str | None, message: str | None = None) -> None:
 
 
 def _failure_category_for_error(message: str) -> str:
-    lower = str(message or "").lower()
-    if any(token in lower for token in ("memory", "admission", "allocat", "capacity", "deficit", "does not fit")):
+    text = str(message or "")
+    # llama.cpp emits normal startup progress such as
+    # ``load_tensors: loading model tensors...`` and
+    # ``load_tensors: tensor_split = ...``. Those lines describe successful
+    # progress, not a placement-plan failure, so strip them before matching
+    # broad placement tokens.
+    cleaned = re.sub(
+        r"(?im)^\s*load_tensors\b[^\n]*$",
+        " ",
+        text,
+    )
+    cleaned = re.sub(r"(?i)\bload_tensors\b[^\n]*", " ", cleaned)
+    cleaned = re.sub(
+        r"(?i)\b(?:loading|loaded)\s+(?:\d+\s+)?model\s+tensors?\b[^\n]*",
+        " ",
+        cleaned,
+    )
+    lower = cleaned.lower()
+    if not lower.strip():
+        lower = text.lower()
+    # Explicit timeout / stall signals (including the bounded health poll
+    # exhausting its wait budget while the child process is still alive).
+    if (
+        any(
+            token in lower
+            for token in (
+                "timed out",
+                "timeout",
+                "time limit",
+                "deadline exceeded",
+                "no progress",
+                "no-progress",
+                "stalled",
+                "made no progress",
+            )
+        )
+        or re.search(
+            r"did not become ready\s*\(\s*exit\s+none\s*\)",
+            lower,
+        )
+    ):
+        return "timeout"
+    if "allocation plan" in lower:
+        return "allocation_plan"
+    if any(token in lower for token in ("memory", "admission", "allocat", "capacity", "deficit", "does not fit", "out of memory")):
         return "resources"
-    if any(token in lower for token in ("placement", "tensor", "split", "plan")):
+    if any(token in lower for token in ("placement", "split", "plan")) or re.search(
+        r"\btensors?\b", lower
+    ):
         return "allocation_plan"
     if any(token in lower for token in ("worker", "handshake", "rpc", "connect")):
         return "worker_connection"
+    # Early exit / termination / generic startup failures are not planning
+    # errors and should fall back to the dispatch-log diagnostic advice.
+    if any(
+        token in lower
+        for token in (
+            "did not become ready",
+            "failed to start",
+            "failed to launch",
+            "startup fail",
+            "startup error",
+            "early exit",
+            "exited early",
+            "terminated",
+            "killed",
+            "crashed",
+            "exited with",
+            "exit code",
+        )
+    ):
+        return "load_failed"
     if any(token in lower for token in ("context", "gguf", "model")):
         return "model_validation"
     return "load_failed"

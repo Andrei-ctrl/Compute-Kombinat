@@ -75,7 +75,8 @@ because the first refresh may perform bounded LAN discovery. Override this
 with `COMPUTE_KOMBINAT_HEALTH_TIMEOUT` only when the deployment environment
 has a justified, measured need.
 `COMPUTE_KOMBINAT_LOAD_TIMEOUT` bounds one dashboard-owned llama.cpp load
-(default 180 seconds); a timed-out coordinator is cleaned up and reported as a
+(default 600 seconds; large RPC models on this cluster have taken 205–283
+seconds to load); a timed-out coordinator is cleaned up and reported as a
 failed load instead of remaining an untracked long-running job.
 The privileged `--secure-access` maintenance path also refreshes the installed
 updater from this reviewed source copy, so later updates keep the bounded

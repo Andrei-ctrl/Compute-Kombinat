@@ -751,7 +751,9 @@ def _elapsed_from_sources(
     sources: Iterable[Mapping[str, Any]],
     *,
     now: float,
+    end_at: float | None = None,
 ) -> float | None:
+    clock = end_at if end_at is not None else now
     for source in sources:
         if not source:
             continue
@@ -768,7 +770,7 @@ def _elapsed_from_sources(
             source.get("started_at") or source.get("stage_started_at")
         )
         if started is not None:
-            return round(max(0.0, now - started), 3)
+            return round(max(0.0, clock - started), 3)
     return None
 
 
@@ -1073,7 +1075,13 @@ def infer_progress(
     sources = [job_map, lifecycle, llama_map, status_map, deployment]
     stage = infer_stage(job_map, llama_map, status_map)
     at = float(now if now is not None else (clock or time.time)())
-    elapsed = _elapsed_from_sources(sources, now=at)
+    finished_at = _first_timestamp_value(sources, ("finished_at",))
+    terminal = stage in TERMINAL_STAGES if stage else False
+    elapsed = _elapsed_from_sources(
+        sources,
+        now=at,
+        end_at=finished_at if terminal and finished_at is not None else None,
+    )
 
     failure: dict[str, Any] | None = None
     failure_source: Mapping[str, Any] | None = None
@@ -1184,9 +1192,6 @@ def infer_progress(
     updated_at = _first_timestamp_value(sources, ("updated_at",))
     if updated_at is None:
         updated_at = at
-    finished_at = _first_timestamp_value(sources, ("finished_at",))
-    terminal = stage in TERMINAL_STAGES if stage else False
-
     stage_elapsed_s = _first_numeric_value(
         sources,
         ("stage_elapsed_s", "stage_elapsed_seconds"),

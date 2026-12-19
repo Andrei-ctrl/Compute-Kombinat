@@ -671,8 +671,46 @@ function lifecycleStageFromText(text){
   for(const [stage,re] of rules){if(re.test(t)) return stage;}
   return '';
 }
-function lifecycleElapsedSeconds(data,job,llama,lifecycle){
+function lifecycleTimestampMs(value){
+  if(value==null||value==='') return NaN;
+  if(typeof value==='number'&&Number.isFinite(value)) return value>1e12?value:value*1000;
+  const text=String(value).trim();
+  if(!text) return NaN;
+  const numeric=Number(text);
+  if(Number.isFinite(numeric)) return numeric>1e12?numeric:numeric*1000;
+  const parsed=Date.parse(text);
+  return Number.isFinite(parsed)?parsed:NaN;
+}
+function lifecycleFirstTimestamp(sources,keys){
+  for(const src of sources){
+    if(!src||typeof src!=='object') continue;
+    for(const key of keys){
+      const ms=lifecycleTimestampMs(src[key]);
+      if(Number.isFinite(ms)) return ms;
+    }
+  }
+  return NaN;
+}
+function formatDuration(seconds){
+  if(seconds==null||seconds==='') return '—';
+  const value=Number(seconds);
+  if(!Number.isFinite(value)||value<0) return '—';
+  const total=Math.floor(value);
+  const hours=Math.floor(total/3600);
+  const minutes=Math.floor((total%3600)/60);
+  const secs=total%60;
+  const pad=n=>String(n).padStart(2,'0');
+  return hours>0?`${pad(hours)}:${pad(minutes)}:${pad(secs)}`:`${pad(minutes)}:${pad(secs)}`;
+}
+function lifecycleElapsedSeconds(data,job,llama,lifecycle,terminal){
   const sources=[job,lifecycle,data&&data.lifecycle,llama];
+  if(terminal===true){
+    const startedMs=lifecycleFirstTimestamp(sources,['started_at','stage_started_at']);
+    const finishedMs=lifecycleFirstTimestamp(sources,['finished_at']);
+    if(Number.isFinite(startedMs)&&Number.isFinite(finishedMs)){
+      return Math.max(0,(finishedMs-startedMs)/1000);
+    }
+  }
   for(const src of sources){
     if(!src||typeof src!=='object') continue;
     for(const key of ['elapsed_s','elapsed_seconds','load_elapsed_s','duration_s']){
@@ -681,15 +719,11 @@ function lifecycleElapsedSeconds(data,job,llama,lifecycle){
       if(Number.isFinite(v)&&v>=0) return v;
     }
   }
-  for(const src of [job,lifecycle,llama]){
-    if(!src||typeof src!=='object') continue;
-    const raw=src.started_at||src.stage_started_at;
-    if(raw==null||raw==='') continue;
-    let ms=NaN;
-    if(typeof raw==='number'&&Number.isFinite(raw)) ms=raw>1e12?raw:raw*1000;
-    else {const parsed=Date.parse(String(raw));if(Number.isFinite(parsed)) ms=parsed;}
-    if(Number.isFinite(ms)) return Math.max(0,(Date.now()-ms)/1000);
-  }
+  // Never calculate against the current clock after a terminal completion;
+  // use the recorded finished_at (or server-provided elapsed) so it freezes.
+  if(terminal===true) return null;
+  const startedMs=lifecycleFirstTimestamp(sources,['started_at','stage_started_at']);
+  if(Number.isFinite(startedMs)) return Math.max(0,(Date.now()-startedMs)/1000);
   return null;
 }
 function inferLifecycleState(data){
@@ -727,8 +761,9 @@ function inferLifecycleState(data){
   const failure=job.failure&&typeof job.failure==='object'?job.failure:{};
   let hint=failure.hint||failure.actionable||job.hint||job.actionable||lifecycle.hint||'';
   if(error&&!hint) hint='Inspect the diagnostics log, free worker memory, or retry with a smaller model.';
-  let elapsed=lifecycleElapsedSeconds(data,job,llama,lifecycle);
   const active=jobRunning||LIFECYCLE_LOADING_STAGES.includes(stage);
+  const terminal=!active&&(stage==='READY'||stage==='FAILED'||stage==='CANCELLED'||job.finished_at!=null||lifecycle.finished_at!=null);
+  let elapsed=lifecycleElapsedSeconds(data,job,llama,lifecycle,terminal);
   if(active){
     if(!lifecycleLocalStart) lifecycleLocalStart=Date.now();
     if(elapsed==null) elapsed=(Date.now()-lifecycleLocalStart)/1000;
@@ -757,7 +792,7 @@ function renderLifecycle(data){
   stageEl.textContent=state.stage;
   stageEl.className='status'+(state.stage==='READY'?'':(state.stage==='FAILED'||state.stage==='CANCELLED')?' off':' wait');
   const modelEl=$('lifecycleModel'); if(modelEl) modelEl.textContent=state.model||'—';
-  const elapsedEl=$('lifecycleElapsed'); if(elapsedEl) elapsedEl.textContent=state.elapsed==null?'—':`${Number(state.elapsed).toFixed(1)} s`;
+  const elapsedEl=$('lifecycleElapsed'); if(elapsedEl) elapsedEl.textContent=formatDuration(state.elapsed);
   const updatedEl=$('lifecycleUpdated'); if(updatedEl) updatedEl.textContent=state.updated?String(state.updated):'—';
   const barEl=$('lifecycleBar'); if(barEl) barEl.innerHTML=bars((state.pct==null?0:state.pct)/100,state.stage==='READY');
   const errEl=$('lifecycleError');

@@ -682,6 +682,28 @@ class InferProgressIntegrationTests(unittest.TestCase):
         self.assertEqual(from_placement["layers"], 6)
         self.assertEqual(from_placement["loaded_layers"], 6)
 
+    def test_infer_progress_freezes_elapsed_at_finished_at_for_terminal_stages(self):
+        for stage, ok in (("READY", True), ("FAILED", False), ("CANCELLED", False)):
+            with self.subTest(stage=stage):
+                progress = ll.infer_progress(
+                    job={
+                        "running": False,
+                        "action": "llama_load",
+                        "ok": ok,
+                        "stage": stage,
+                        "started_at": 1000.0,
+                        "stage_started_at": 1005.0,
+                        "finished_at": 1100.0,
+                        "updated_at": 1100.0,
+                        "message": "done",
+                    },
+                    now=9999.0,
+                )
+                self.assertTrue(progress["terminal"])
+                self.assertEqual(progress["finished_at"], 1100.0)
+                self.assertEqual(progress["elapsed_s"], 100.0)
+                self.assertEqual(progress["stage_elapsed_s"], 95.0)
+
     def test_load_lifecycle_projection_exposes_progress_percent_alias(self):
         lifecycle = ll.LoadLifecycle(model="m", started_at=0.0, clock=lambda: 4.0)
         lifecycle.transition(ll.STAGE_VALIDATING_MODEL, now=1.0)

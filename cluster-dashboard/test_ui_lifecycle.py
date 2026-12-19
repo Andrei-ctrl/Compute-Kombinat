@@ -98,6 +98,28 @@ class UiLifecycleContractTests(unittest.TestCase):
         self.assertIn("renderLifecycle(data);", refresh)
         self.assertIn("renderLifecycle({});", refresh)
 
+    def test_completed_job_elapsed_uses_finished_at_and_formats_duration(self):
+        infer = self._function_body("inferLifecycleState")
+        elapsed = self._function_body("lifecycleElapsedSeconds")
+        render = self._function_body("renderLifecycle")
+        formatter = self._function_body("formatDuration")
+
+        # Completed/terminal jobs freeze at finished_at instead of ticking
+        # against Date.now(), and the timer never renders tenths of a second.
+        self.assertIn("finished_at", elapsed)
+        self.assertIn("terminal===true", elapsed)
+        self.assertIn("if(terminal===true) return null;", elapsed)
+        self.assertNotIn("toFixed(1) s", render)
+        self.assertIn("formatDuration(state.elapsed)", render)
+        self.assertIn("lifecycleElapsedSeconds(data,job,llama,lifecycle,terminal)", infer)
+        self.assertIn("finished_at!=null", infer)
+
+        # Durations use MM:SS or HH:MM:SS as appropriate.
+        self.assertIn("3600", formatter)
+        self.assertIn("padStart(2,'0')", formatter)
+        self.assertIn("hours>0?", formatter)
+        self.assertIn(":${pad(minutes)}:${pad(secs)}", formatter)
+
     def test_cancel_load_posts_to_cancel_endpoint_and_handles_unsupported(self):
         handler = self._handler_body("cancelLoad")
         self.assertIn("fetch('/api/llama/cancel'", handler)
