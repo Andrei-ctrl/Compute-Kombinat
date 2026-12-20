@@ -237,11 +237,16 @@ class DistributedTests(unittest.TestCase):
         with mock.patch.object(
             distributed,
             "runtime_flags_snapshot",
-            return_value={"flash_attn": "off", "no_warmup": True},
+            return_value={
+                "flash_attn": "off",
+                "no_warmup": True,
+                "load_mode": "mmap",
+            },
         ):
             flags = distributed.runtime_flags_fingerprint(2048)
         self.assertEqual(flags["flash_attn"], "off")
         self.assertTrue(flags["no_warmup"])
+        self.assertEqual(flags["load_mode"], "mmap")
 
     def test_prepare_plan_can_apply_explicit_safe_tensor_split(self):
         # This exercises the measured four-device diagnostic path without

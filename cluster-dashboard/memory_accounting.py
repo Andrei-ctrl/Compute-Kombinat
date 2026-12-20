@@ -15,6 +15,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Literal, Mapping
 
+import membership_policy as _device_policy
 from layer_split import (
     COMPUTE_BUFFER_MIB,
     RPC_OVERHEAD_MIB,
@@ -377,19 +378,42 @@ def is_mobile_device(
     return False
 
 
+def _qualified_mobile_device(
+    row: Mapping[str, Any],
+    *,
+    phone_hosts: set[str] | None = None,
+) -> bool:
+    """True only for mobile rows with explicit qualification+protocol evidence."""
+    if not is_mobile_device(row, phone_hosts=phone_hosts):
+        return False
+    assessment = _device_policy.device_rpc_qualification(
+        row,
+        phone_hosts=phone_hosts,
+        strict_phone_qualification=True,
+    )
+    return bool(assessment.get("qualified") and assessment.get("rpc_compatible") is not False)
+
+
 def partition_mobile_devices(
     devices: list[dict],
     *,
     phone_hosts: set[str] | None = None,
     endpoint_hosts: Mapping[str, str] | None = None,
 ) -> tuple[list[dict], list[dict]]:
-    """Split rows into (RPC capacity rows, mobile candidate telemetry rows)."""
+    """Split rows into (RPC capacity rows, mobile candidate telemetry rows).
+
+    Candidate/unqualified phones always stay telemetry-only.  Only a phone
+    carrying explicit RPC-qualified + compatible evidence may enter capacity.
+    """
     rpc_rows: list[dict] = []
     mobile_rows: list[dict] = []
     for dev in devices:
         row = dict(dev)
         if is_mobile_device(row, phone_hosts=phone_hosts, endpoint_hosts=endpoint_hosts):
-            mobile_rows.append(row)
+            if _qualified_mobile_device(row, phone_hosts=phone_hosts):
+                rpc_rows.append(row)
+            else:
+                mobile_rows.append(row)
         else:
             rpc_rows.append(row)
     return rpc_rows, mobile_rows
@@ -1075,7 +1099,7 @@ def _account_endpoints_impl(
             phone_hosts=phone_hosts,
             endpoint_hosts=endpoint_hosts,
         )
-        if mobile:
+        if mobile and not _qualified_mobile_device(dev, phone_hosts=phone_hosts):
             kind = str(dev.get("kind") or "").strip().lower() or "phone"
             host = resolve_device_host(dev, endpoint_hosts) or _host_of(endpoint)
             shared_group = f"unified:{host}" if host else "unified:"

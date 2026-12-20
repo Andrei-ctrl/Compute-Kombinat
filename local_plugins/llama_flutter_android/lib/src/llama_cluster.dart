@@ -19,8 +19,16 @@ class ClusterWorker {
   final String? id;
 
   /// The worker's advertised llama.cpp RPC protocol version from mDNS TXT
-  /// (for example "7.0.0"), or null when the worker is older/unresolved.
+  /// (from compiled native constants, e.g. "12.0.0"), or null when the
+  /// worker is older/unresolved.
   final String? rpcProtocol;
+
+  /// Pinned llama.cpp engine build advertised by the worker, or null if the
+  /// worker did not report it.
+  final String? runtimeVersion;
+
+  /// Backend list compiled into the worker runtime, or null if unreported.
+  final String? supportedBackends;
 
   const ClusterWorker({
     required this.name,
@@ -31,6 +39,8 @@ class ClusterWorker {
     this.model,
     this.id,
     this.rpcProtocol,
+    this.runtimeVersion,
+    this.supportedBackends,
   });
 
   String get endpoint => '$host:$port';
@@ -46,6 +56,13 @@ class ClusterWorker {
         rpcProtocol: ((map['rpcProtocol'] as String?)?.trim().isEmpty ?? true)
             ? null
             : (map['rpcProtocol'] as String).trim(),
+        runtimeVersion: ((map['runtimeVersion'] as String?)?.trim().isEmpty ?? true)
+            ? null
+            : (map['runtimeVersion'] as String).trim(),
+        supportedBackends:
+            ((map['supportedBackends'] as String?)?.trim().isEmpty ?? true)
+                ? null
+                : (map['supportedBackends'] as String).trim(),
       );
 
   /// The same device at a new address.
@@ -57,7 +74,9 @@ class ClusterWorker {
       bandwidth: bandwidth,
       model: model,
       id: id,
-      rpcProtocol: rpcProtocol);
+      rpcProtocol: rpcProtocol,
+      runtimeVersion: runtimeVersion,
+      supportedBackends: supportedBackends);
 
   Map<String, dynamic> toMap() => {
         'name': name,
@@ -68,6 +87,8 @@ class ClusterWorker {
         'model': model,
         'id': id,
         'rpcProtocol': rpcProtocol,
+        'runtimeVersion': runtimeVersion,
+        'supportedBackends': supportedBackends,
       };
 }
 
@@ -113,6 +134,13 @@ class ClusterWorkerStatus {
   /// protocol exists.
   final String workerProtocolVersion;
 
+  /// Pinned native engine build reported by the compiled library
+  /// (for example "llama.cpp b13501-76559a2ae"), or "unknown".
+  final String runtimeVersion;
+
+  /// Backends compiled into this library (for example "cpu,vulkan,rpc").
+  final String supportedBackends;
+
   const ClusterWorkerStatus({
     required this.state,
     this.error,
@@ -127,6 +155,8 @@ class ClusterWorkerStatus {
     this.cpuCount = 0,
     this.rpcProtocol = '',
     this.workerProtocolVersion = '',
+    this.runtimeVersion = '',
+    this.supportedBackends = '',
   });
 
   bool get running => state == 'running';
@@ -143,6 +173,8 @@ class ClusterWorkerStatus {
     int? cpuCount,
     String? rpcProtocol,
     String? workerProtocolVersion,
+    String? runtimeVersion,
+    String? supportedBackends,
   }) =>
       ClusterWorkerStatus(
         state: state,
@@ -159,6 +191,8 @@ class ClusterWorkerStatus {
         rpcProtocol: rpcProtocol ?? this.rpcProtocol,
         workerProtocolVersion:
             workerProtocolVersion ?? this.workerProtocolVersion,
+        runtimeVersion: runtimeVersion ?? this.runtimeVersion,
+        supportedBackends: supportedBackends ?? this.supportedBackends,
       );
 }
 
@@ -196,6 +230,8 @@ class LlamaCluster {
       rpcProtocol: (m['rpcProtocol'] as String?)?.trim() ?? '',
       workerProtocolVersion:
           (m['workerProtocolVersion'] as String?)?.trim() ?? '',
+      runtimeVersion: (m['runtimeVersion'] as String?)?.trim() ?? '',
+      supportedBackends: (m['supportedBackends'] as String?)?.trim() ?? '',
     );
   }
 

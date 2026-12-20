@@ -71,7 +71,13 @@ android {
                     "-DANDROID_STL=c++_shared",
                     "-DANDROID_ARM_NEON=ON",
                     "-DGGML_CPU_AARCH64=ON",
-                    "-DGGML_OPENMP=OFF"
+                    "-DGGML_OPENMP=OFF",
+                    // Pinned llama.cpp runtime (tag b13501, commit 76559a2ae),
+                    // matching scripts/runtime_pin.json and the coordinator's
+                    // RPC protocol 12.0.0. Re-run
+                    // scripts/check_mobile_runtime_source.py after updates.
+                    "-DLLAMA_BUILD_NUMBER=13501",
+                    "-DLLAMA_BUILD_COMMIT=76559a2ae"
                 )
             }
         }

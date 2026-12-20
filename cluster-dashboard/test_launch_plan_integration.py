@@ -55,7 +55,7 @@ class LaunchPlanCommandIntegrationTests(unittest.TestCase):
             mock.patch.object(
                 distributed,
                 "llama_runtime_args",
-                return_value=["-fa", "auto", "--no-warmup"],
+                return_value=["-fa", "auto", "--no-warmup", "--load-mode", "dio"],
             ),
         ):
             command = distributed.build_server_command(
@@ -99,6 +99,8 @@ class LaunchPlanCommandIntegrationTests(unittest.TestCase):
                 "-fa",
                 "auto",
                 "--no-warmup",
+                "--load-mode",
+                "dio",
             ],
         )
 

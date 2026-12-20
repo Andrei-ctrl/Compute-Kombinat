@@ -110,6 +110,7 @@ def read_benchmark_runs(
                 "prefill_tok_s", "network_rtt_ms", "temperature", "engine_version",
                 "matrix_id", "ttft_ms", "e2e_s", "peak_ram_mib", "peak_vram_mib",
                 "actual_layer_alloc", "network_key", "errors_json", "series_id",
+                "benchmark_level", "evidence_level",
             )
             selected = [name for name in wanted if name in columns]
             has_series = "series_id" in columns
@@ -410,6 +411,9 @@ def build_api_profiles(
                 continue
             if benchmark_db.has_run_errors(run.get("errors_json")):
                 stale_reasons.add("run_failed")
+                continue
+            if not benchmark_db.is_certified_run(run):
+                stale_reasons.add("not_certified")
                 continue
             reasons = (
                 _run_fingerprint_mismatches(run, current)

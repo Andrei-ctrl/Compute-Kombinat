@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import sqlite3
 import tempfile
@@ -623,6 +624,318 @@ class BenchmarkRunnerTests(unittest.TestCase):
             [entry["run_id"] for entry in runner.history(limit=2)],
             [t4["id"], t3["id"]],
         )
+
+    def test_certified_memory_observed_rejected_without_starting_or_recording(self):
+        runner = self._runner(scripted_transport(self._chat_success_script()))
+        memory_status = make_status(
+            placement_verification="runtime_memory_observed",
+            placement_match=True,
+        )
+        for cfg in (make_config(), make_config(benchmark_level="certified")):
+            with self.assertRaises(br.PlacementVerificationError) as ctx:
+                runner.start("m1", cfg, placement_status=memory_status)
+            self.assertIn("runtime_verified", str(ctx.exception))
+            self.assertTrue(
+                any("placement_verification" in reason for reason in ctx.exception.reasons)
+            )
+            self.assertEqual(runner.status()["state"], "idle")
+            self.assertEqual(runner.history(), [])
+            self.assertFalse(self.db.exists())
+
+        # Exact runtime_verified evidence still requires placement_match=True
+        # for a certified benchmark.
+        with self.assertRaises(br.PlacementVerificationError) as ctx:
+            runner.start(
+                "m1",
+                make_config(),
+                placement_status=make_status(placement_match=None),
+            )
+        self.assertTrue(any("placement_match" in reason for reason in ctx.exception.reasons))
+        self.assertFalse(self.db.exists())
+
+    def test_diagnostic_memory_observed_succeeds_and_stays_out_of_rankings(self):
+        status_in = make_status(
+            placement_verification="runtime_memory_observed",
+            placement_match=None,
+        )
+        runner = self._runner(
+            scripted_transport(self._chat_success_script(), self.captured)
+        )
+        cfg = make_config(
+            benchmark_level="diagnostic",
+            matrix_id="B1",
+            matrix_label="diagnostic memory observed",
+        )
+        started = runner.start("m1", cfg, placement_status=status_in)
+        self.assertEqual(started["benchmark_level"], "diagnostic")
+        self.assertEqual(started["evidence_level"], "runtime_memory_observed")
+        self.assertFalse(started["certified"])
+        self.assertTrue(started["diagnostic"])
+        self.assertFalse(started["ranking_eligible"])
+        self.assertFalse(started["profile_eligible"])
+        status = runner.wait(30)
+        self.assertEqual(status["state"], "completed", status)
+        self.assertIsNone(status["error"])
+        self.assertIsNotNone(status["run_id"])
+        self.assertEqual(status["benchmark_level"], "diagnostic")
+        self.assertEqual(status["evidence_level"], "runtime_memory_observed")
+        self.assertTrue(status["diagnostic"])
+        self.assertFalse(status["certified"])
+        self.assertFalse(status["ranking_eligible"])
+        self.assertFalse(status["profile_eligible"])
+        self.assertEqual(status["placement"]["benchmark_level"], "diagnostic")
+        self.assertEqual(
+            status["placement"]["placement_verification"], "runtime_memory_observed"
+        )
+        self.assertIsNone(status["placement"]["placement_match"])
+
+        metrics = status["result"]["metrics"]
+        self.assertTrue(metrics["ok"])
+        self.assertAlmostEqual(metrics["ttft_ms"], 300.0)
+        self.assertAlmostEqual(metrics["prefill_tok_s"], 30.0)
+        self.assertAlmostEqual(metrics["decode_tok_s"], 2.5)
+        self.assertEqual(metrics["benchmark_level"], "diagnostic")
+        self.assertEqual(metrics["evidence_level"], "runtime_memory_observed")
+        self.assertTrue(metrics["diagnostic"])
+        self.assertFalse(metrics["certified"])
+        self.assertFalse(metrics["ranking_eligible"])
+        self.assertFalse(metrics["profile_eligible"])
+        result = status["result"]
+        self.assertEqual(result["benchmark_level"], "diagnostic")
+        self.assertTrue(result["diagnostic"])
+        self.assertFalse(result["ranking_eligible"])
+        self.assertFalse(result["profile_eligible"])
+
+        rows = self._db_rows()
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["benchmark_level"], "diagnostic")
+        self.assertEqual(row["evidence_level"], "runtime_memory_observed")
+        self.assertAlmostEqual(row["decode_tok_s"], 2.5)
+        self.assertEqual(row["matrix_id"], "B1")
+        notes = json.loads(row["notes"])
+        self.assertEqual(notes["benchmark_level"], "diagnostic")
+        self.assertEqual(notes["evidence_level"], "runtime_memory_observed")
+        self.assertEqual(notes["placement_verification"], "runtime_memory_observed")
+        self.assertFalse(notes["certified"])
+        self.assertTrue(notes["diagnostic"])
+        self.assertFalse(notes["ranking_eligible"])
+        self.assertFalse(notes["profile_eligible"])
+
+        history = runner.history()
+        self.assertEqual(len(history), 1)
+        entry = history[0]
+        self.assertEqual(entry["kind"], "measured")
+        self.assertTrue(entry["measured"])
+        self.assertEqual(entry["benchmark_level"], "diagnostic")
+        self.assertEqual(entry["evidence_level"], "runtime_memory_observed")
+        self.assertTrue(entry["diagnostic"])
+        self.assertFalse(entry["certified"])
+        self.assertFalse(entry["ranking_eligible"])
+        self.assertFalse(entry["profile_eligible"])
+
+        # Diagnostic measurements are real but never feed profile/ranking paths.
+        self.assertIsNone(
+            benchmark_db.best_cached_split(
+                MODEL_HASH, HARDWARE_KEY, db_path=self.db
+            )
+        )
+        self.assertEqual(
+            benchmark_db.rank_by_median_e2e(
+                MODEL_HASH, output_tokens=5, db_path=self.db
+            ),
+            [],
+        )
+        self.assertEqual(
+            benchmark_db.rank_by_median_ttft(
+                MODEL_HASH, output_tokens=5, db_path=self.db
+            ),
+            [],
+        )
+
+    def test_certified_verified_records_certified_evidence_and_flags(self):
+        runner = self._runner(
+            scripted_transport(self._chat_success_script(), self.captured)
+        )
+        runner.start(
+            "m1",
+            make_config(matrix_id="B1", matrix_label="certified"),
+            placement_status=make_status(),
+        )
+        status = runner.wait(30)
+        self.assertEqual(status["state"], "completed", status)
+        self.assertEqual(status["benchmark_level"], "certified")
+        self.assertEqual(status["evidence_level"], "runtime_verified")
+        self.assertTrue(status["certified"])
+        self.assertFalse(status["diagnostic"])
+        self.assertTrue(status["ranking_eligible"])
+        self.assertTrue(status["profile_eligible"])
+        metrics = status["result"]["metrics"]
+        self.assertEqual(metrics["benchmark_level"], "certified")
+        self.assertEqual(metrics["evidence_level"], "runtime_verified")
+        self.assertTrue(metrics["certified"])
+        self.assertTrue(metrics["ranking_eligible"])
+        self.assertTrue(metrics["profile_eligible"])
+        self.assertFalse(metrics["diagnostic"])
+        self.assertEqual(status["result"]["benchmark_level"], "certified")
+        self.assertTrue(status["result"]["certified"])
+
+        row = self._db_rows()[0]
+        self.assertEqual(row["benchmark_level"], "certified")
+        self.assertEqual(row["evidence_level"], "runtime_verified")
+        notes = json.loads(row["notes"])
+        self.assertEqual(notes["benchmark_level"], "certified")
+        self.assertEqual(notes["evidence_level"], "runtime_verified")
+        self.assertTrue(notes["certified"])
+        self.assertTrue(notes["ranking_eligible"])
+        self.assertTrue(notes["profile_eligible"])
+        history = runner.history()
+        entry = history[0]
+        self.assertEqual(entry["benchmark_level"], "certified")
+        self.assertEqual(entry["evidence_level"], "runtime_verified")
+        self.assertTrue(entry["certified"])
+        self.assertTrue(entry["ranking_eligible"])
+        self.assertTrue(entry["profile_eligible"])
+        best = benchmark_db.best_cached_split(
+            MODEL_HASH, HARDWARE_KEY, db_path=self.db
+        )
+        self.assertIsNotNone(best)
+        self.assertEqual(best["id"], status["run_id"])
+        ranked = benchmark_db.rank_by_median_e2e(
+            MODEL_HASH, output_tokens=5, db_path=self.db
+        )
+        self.assertEqual(len(ranked), 1)
+        self.assertEqual(ranked[0]["matrix_id"], "B1")
+        self.assertEqual(ranked[0]["n"], 1)
+
+    def test_diagnostic_accepts_device_observed_and_rejects_unobserved_evidence(self):
+        cfg = make_config(benchmark_level="diagnostic")
+        device_verified = br.verify_measurement_evidence(
+            make_status(
+                placement_verification="runtime_device_observed",
+                placement_match=None,
+            ),
+            cfg,
+            model="m1",
+            runtime_version="b5000",
+        )
+        self.assertEqual(device_verified.benchmark_level, "diagnostic")
+        self.assertEqual(device_verified.placement_verification, "runtime_device_observed")
+        self.assertEqual(device_verified.evidence_level, "runtime_device_observed")
+        self.assertIsNone(device_verified.placement_match)
+
+        verified = br.verify_measurement_evidence(
+            make_status(placement_verification="runtime_verified", placement_match=True),
+            cfg,
+            model="m1",
+            runtime_version="b5000",
+        )
+        self.assertEqual(verified.benchmark_level, "diagnostic")
+        self.assertEqual(verified.evidence_level, "runtime_verified")
+
+        for bad_status in (
+            make_status(placement_verification="health_verified", placement_match=True),
+            make_status(placement_verification="runtime_split_only", placement_match=True),
+            make_status(placement_verification="runtime_mismatch", placement_match=True),
+            make_status(placement_verification="runtime_memory_observed", placement_match=False),
+            make_status(placement_verification="runtime_device_observed", placement_match=False),
+            make_status(
+                placement_verification="runtime_memory_observed",
+                placement_match=True,
+                healthy=False,
+            ),
+            make_status(
+                placement_verification="runtime_memory_observed",
+                placement_match=True,
+                orphan=True,
+            ),
+        ):
+            with self.subTest(status=bad_status):
+                with self.assertRaises(br.PlacementVerificationError):
+                    br.verify_measurement_evidence(
+                        bad_status, cfg, model="m1", runtime_version="b5000"
+                    )
+
+        # Unsupported requested level fails closed as config/validation error.
+        runner = self._runner(scripted_transport(self._chat_success_script()))
+        with self.assertRaises(ValueError):
+            runner.start(
+                "m1",
+                make_config(benchmark_level="certification-ish"),
+                placement_status=make_status(),
+            )
+        self.assertEqual(runner.status()["state"], "idle")
+        self.assertFalse(self.db.exists())
+
+    def test_persist_measurement_run_fails_closed_on_mislabeled_evidence(self):
+        status = make_status(
+            placement_verification="runtime_memory_observed",
+            placement_match=True,
+        )
+        cfg = make_config(benchmark_level="diagnostic")
+        verified = br.verify_measurement_evidence(
+            status, cfg, model="m1", runtime_version="b5000"
+        )
+        measurement = br.MeasurementResult(ok=True, decode_tok_s=2.0)
+        # Relabeling a memory-observed verification as certified must refuse.
+        mislabeled = dataclasses.replace(verified, benchmark_level="certified")
+        with self.assertRaises(ValueError):
+            br.persist_measurement_run(
+                cfg,
+                mislabeled,
+                measurement,
+                success=True,
+                db_path=self.db,
+            )
+        self.assertFalse(self.db.exists())
+
+        inconsistent = dataclasses.replace(
+            verified,
+            benchmark_level="diagnostic",
+            placement_verification="health_verified",
+            evidence_level="health_verified",
+        )
+        with self.assertRaises(ValueError):
+            br.persist_measurement_run(
+                cfg,
+                inconsistent,
+                measurement,
+                success=True,
+                db_path=self.db,
+            )
+        self.assertFalse(self.db.exists())
+
+    def test_diagnostic_provider_reverification_rejects_weakened_evidence(self):
+        statuses = [
+            make_status(
+                placement_verification="runtime_memory_observed",
+                placement_match=True,
+            ),
+            make_status(
+                placement_verification="runtime_device_observed",
+                placement_match=True,
+            ),
+        ]
+        calls = {"n": 0}
+
+        def provider():
+            index = min(calls["n"], len(statuses) - 1)
+            calls["n"] += 1
+            return statuses[index]
+
+        runner = self._runner(
+            scripted_transport(self._chat_success_script())
+        )
+        runner._status_provider = provider
+        runner.start(
+            "m1",
+            make_config(benchmark_level="diagnostic"),
+        )
+        status = runner.wait(30)
+        self.assertEqual(status["state"], "failed", status)
+        self.assertIn("weakened", status["error"])
+        self.assertIsNone(status["run_id"])
+        self.assertFalse(self.db.exists())
 
     def test_history_missing_db_and_provider_reverification_refusal(self):
         runner = self._runner(scripted_transport([]))

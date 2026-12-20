@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Named launch profiles for Compute Kombinat distributed inference.
 
-The default **core** profile is PC + cluster-server only. Discovered phones stay
-outside the launch set unless an explicit non-core profile is selected later.
+New configurations default to **collective** (all qualified machines,
+including qualified phones).  Existing deployments remain compatible with the
+**core** (PC + cluster-server) and **server-only** profiles; set
+``COMPUTE_KOMBINAT_LAUNCH_PROFILE=collective`` to opt into collective
+membership, or ``core`` for the legacy desktop/Linux diagnostic fallback.
 Addresses resolve from configuration (PC_ENDPOINT / SERVER_ENDPOINT) with
 stable defaults when unset.
 """
@@ -18,6 +21,103 @@ from launch_plan import canonical_device_sort_key
 
 CORE_PROFILE_NAME = "core"
 SERVER_ONLY_PROFILE_NAME = "server-only"
+COLLECTIVE_PROFILE_NAME = "collective"
+EXPRESS_PROFILE_NAME = "express"
+BALANCED_PROFILE_NAME = "balanced"
+MAXIMUM_CAPACITY_PROFILE_NAME = "maximum_capacity"
+MANUAL_PROFILE_NAME = "manual"
+
+# Existing live deployments keep explicit core/server-only config.  New
+# configuration helpers default to Collective, while the legacy
+# get_core_profile()/get_server_only_profile() helpers remain unchanged.
+DEFAULT_LAUNCH_PROFILE_NAME = COLLECTIVE_PROFILE_NAME
+DEFAULT_PROFILE_NAME = DEFAULT_LAUNCH_PROFILE_NAME
+
+LAUNCH_PROFILE_ALIASES: dict[str, str] = {
+    "core": CORE_PROFILE_NAME,
+    "desktop": CORE_PROFILE_NAME,
+    "desktop-linux": CORE_PROFILE_NAME,
+    "desktop_linux": CORE_PROFILE_NAME,
+    "core-fallback": CORE_PROFILE_NAME,
+    "core_fallback": CORE_PROFILE_NAME,
+    "diagnostic": CORE_PROFILE_NAME,
+    "server-only": SERVER_ONLY_PROFILE_NAME,
+    "server_only": SERVER_ONLY_PROFILE_NAME,
+    "server": SERVER_ONLY_PROFILE_NAME,
+    "collective": COLLECTIVE_PROFILE_NAME,
+    "all": COLLECTIVE_PROFILE_NAME,
+    "all-qualified": COLLECTIVE_PROFILE_NAME,
+    "all_qualified": COLLECTIVE_PROFILE_NAME,
+    "collective-profile": COLLECTIVE_PROFILE_NAME,
+    "collective_profile": COLLECTIVE_PROFILE_NAME,
+}
+
+SCHEDULE_PROFILE_ALIASES: dict[str, str] = {
+    "collective": COLLECTIVE_PROFILE_NAME,
+    "all": COLLECTIVE_PROFILE_NAME,
+    "all_qualified": COLLECTIVE_PROFILE_NAME,
+    "express": EXPRESS_PROFILE_NAME,
+    "fast": EXPRESS_PROFILE_NAME,
+    "fastest": EXPRESS_PROFILE_NAME,
+    "speed": EXPRESS_PROFILE_NAME,
+    "balanced": BALANCED_PROFILE_NAME,
+    "balance": BALANCED_PROFILE_NAME,
+    "maximum": MAXIMUM_CAPACITY_PROFILE_NAME,
+    "maximum_capacity": MAXIMUM_CAPACITY_PROFILE_NAME,
+    "max_capacity": MAXIMUM_CAPACITY_PROFILE_NAME,
+    "max": MAXIMUM_CAPACITY_PROFILE_NAME,
+    "capacity": MAXIMUM_CAPACITY_PROFILE_NAME,
+    "core": CORE_PROFILE_NAME,
+    "desktop": CORE_PROFILE_NAME,
+    "diagnostic": CORE_PROFILE_NAME,
+    "manual": MANUAL_PROFILE_NAME,
+}
+
+SCHEDULE_PROFILE_SPECS: dict[str, dict[str, Any]] = {
+    COLLECTIVE_PROFILE_NAME: {
+        "id": COLLECTIVE_PROFILE_NAME,
+        "label": "Collective",
+        "schedule_mode": "collective",
+        "launch_profile": COLLECTIVE_PROFILE_NAME,
+        "goal": "All qualified machines participate, including qualified phones with mandatory layer floors",
+    },
+    EXPRESS_PROFILE_NAME: {
+        "id": EXPRESS_PROFILE_NAME,
+        "label": "Express",
+        "schedule_mode": "fastest",
+        "launch_profile": COLLECTIVE_PROFILE_NAME,
+        "goal": "Prefer measured fastest end-to-end latency",
+    },
+    BALANCED_PROFILE_NAME: {
+        "id": BALANCED_PROFILE_NAME,
+        "label": "Balanced",
+        "schedule_mode": "balanced",
+        "launch_profile": COLLECTIVE_PROFILE_NAME,
+        "goal": "Balance speed, capacity headroom and RPC hops",
+    },
+    MAXIMUM_CAPACITY_PROFILE_NAME: {
+        "id": MAXIMUM_CAPACITY_PROFILE_NAME,
+        "label": "Maximum capacity",
+        "schedule_mode": "max_capacity",
+        "launch_profile": COLLECTIVE_PROFILE_NAME,
+        "goal": "Prefer maximum weight capacity",
+    },
+    CORE_PROFILE_NAME: {
+        "id": CORE_PROFILE_NAME,
+        "label": "Core",
+        "schedule_mode": "core",
+        "launch_profile": CORE_PROFILE_NAME,
+        "goal": "Desktop/Linux diagnostic fallback; phones excluded",
+    },
+    MANUAL_PROFILE_NAME: {
+        "id": MANUAL_PROFILE_NAME,
+        "label": "Manual",
+        "schedule_mode": None,
+        "launch_profile": COLLECTIVE_PROFILE_NAME,
+        "manual": True,
+        "goal": "Operator-supplied split via schedule_profiles.ManualOverride",
+    },
+}
 
 # Stable defaults when .env omits endpoints (plan §1).
 if env("TRANSPORT_MODE", "").lower() == "lan" or __import__("os").name != "nt":
@@ -120,6 +220,102 @@ def server_only_endpoints(*, server_endpoint: str | None = None) -> list[str]:
     return [endpoint] if endpoint else []
 
 
+def normalize_launch_profile_name(
+    value: str | None,
+    *,
+    default: str | None = None,
+) -> str:
+    """Normalize legacy/collective launch profile names and aliases."""
+    raw = str(value or "").strip().lower()
+    if not raw:
+        if default is not None:
+            return default
+        raise ValueError("launch profile name is required")
+    key = raw.replace(" ", "-")
+    mapped = LAUNCH_PROFILE_ALIASES.get(key, LAUNCH_PROFILE_ALIASES.get(raw, raw))
+    if mapped not in {CORE_PROFILE_NAME, SERVER_ONLY_PROFILE_NAME, COLLECTIVE_PROFILE_NAME}:
+        raise ValueError(
+            "COMPUTE_KOMBINAT_LAUNCH_PROFILE must be 'collective', 'core' or 'server-only'."
+        )
+    return mapped
+
+
+def normalize_schedule_profile_name(value: str | None) -> str:
+    """Normalize Collective/Express/Balanced/Maximum/Core/Manual aliases."""
+    raw = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    mapped = SCHEDULE_PROFILE_ALIASES.get(raw)
+    if mapped is None:
+        raise ValueError(
+            f"unknown schedule profile {value!r}; expected one of "
+            "collective, express, balanced, maximum_capacity, core, manual"
+        )
+    return mapped
+
+
+def schedule_profile_spec(value: str | None) -> dict[str, Any]:
+    name = normalize_schedule_profile_name(value)
+    return dict(SCHEDULE_PROFILE_SPECS[name])
+
+
+def list_schedule_profiles() -> list[dict[str, Any]]:
+    return [dict(SCHEDULE_PROFILE_SPECS[name]) for name in (
+        COLLECTIVE_PROFILE_NAME,
+        EXPRESS_PROFILE_NAME,
+        BALANCED_PROFILE_NAME,
+        MAXIMUM_CAPACITY_PROFILE_NAME,
+        CORE_PROFILE_NAME,
+        MANUAL_PROFILE_NAME,
+    )]
+
+
+def profile_schedule_mode(value: str | None) -> str | None:
+    """Canonical scheduler mode for a profile (Manual returns None)."""
+    return SCHEDULE_PROFILE_SPECS[normalize_schedule_profile_name(value)]["schedule_mode"]
+
+
+def get_launch_profile(
+    name: str | None = None,
+    *,
+    pc_endpoint: str | None = None,
+    server_endpoint: str | None = None,
+    endpoints: Iterable[str] | None = None,
+) -> LaunchProfile:
+    """Resolve any launch profile; new callers default to Collective."""
+    selected = normalize_launch_profile_name(
+        name, default=DEFAULT_LAUNCH_PROFILE_NAME
+    )
+    if selected == COLLECTIVE_PROFILE_NAME:
+        return get_collective_profile(endpoints=endpoints)
+    if selected == CORE_PROFILE_NAME:
+        return get_core_profile(
+            pc_endpoint=pc_endpoint, server_endpoint=server_endpoint
+        )
+    return get_server_only_profile(server_endpoint=server_endpoint)
+
+
+def get_collective_profile(
+    *,
+    endpoints: Iterable[str] | None = None,
+) -> LaunchProfile:
+    """Dynamic all-qualified-machines profile (no fixed mandatory endpoints).
+
+    Explicit ``endpoints`` may be supplied for diagnostics/tests; otherwise
+    collective membership is resolved from qualified candidate observations.
+    """
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for raw in endpoints or ():
+        endpoint = normalize_endpoint(str(raw or ""))
+        if endpoint and endpoint not in seen:
+            seen.add(endpoint)
+            ordered.append(endpoint)
+    return LaunchProfile(
+        name=COLLECTIVE_PROFILE_NAME,
+        endpoints=tuple(ordered),
+        members=(),
+    )
+
+
 def get_server_only_profile(*, server_endpoint: str | None = None) -> LaunchProfile:
     """Build a serializable profile that can launch on the server alone.
 
@@ -171,6 +367,29 @@ def filter_to_core_devices(
         if row.get("mobile") or row.get("phone"):
             continue
         if not is_core_endpoint(endpoint, allowed):
+            continue
+        kept.append(row)
+    return kept
+
+
+def filter_to_collective_devices(
+    devices: Iterable[dict],
+    profile: LaunchProfile | None = None,
+) -> list[dict]:
+    """Keep every qualified machine; candidate phones remain excluded.
+
+    Explicit qualification/protocol evidence is required for mobile workers.
+    Non-mobile RPC workers are kept unless explicitly unqualified/incompatible.
+    """
+    del profile
+    kept: list[dict] = []
+    for raw in devices:
+        row = dict(raw)
+        assessment = _membership_policy.device_rpc_qualification(
+            row,
+            strict_phone_qualification=True,
+        )
+        if not assessment.get("qualified"):
             continue
         kept.append(row)
     return kept
@@ -306,8 +525,13 @@ def _migrate_launch_profile(
     """
     if profile is None:
         raise ValueError("profile is required")
-    name = _text(_profile_field(profile, "name", "core")).lower() or "core"
+    raw_name = _text(_profile_field(profile, "name", "core")).lower() or "core"
+    name = LAUNCH_PROFILE_ALIASES.get(
+        raw_name.replace(" ", "-"), LAUNCH_PROFILE_ALIASES.get(raw_name, raw_name)
+    )
     pins = tuple(_text(pin) for pin in operator_pins if _text(pin))
+    if name == "collective":
+        return _membership_policy.migrate_collective_profile(operator_pins=pins)
     if name == "core":
         policy = _membership_policy.migrate_core_profile(
             profile,
@@ -336,6 +560,30 @@ def _migrate_launch_profile(
             operator_pins=pins,
         )
     raise ValueError(f"unsupported legacy profile: {name!r}")
+
+
+def collective_membership_policy(
+    *,
+    operator_pins: Iterable[str] = (),
+    server_only_fallback: bool = False,
+    server_endpoint: str | None = None,
+) -> _membership_policy.MembershipPolicy:
+    """Build the dynamic all-qualified-machines membership policy."""
+    pins = tuple(_text(pin) for pin in operator_pins if _text(pin))
+    policy = _membership_policy.migrate_collective_profile(operator_pins=pins)
+    if server_only_fallback:
+        fallback_endpoint = (
+            server_endpoint
+            if server_endpoint is not None
+            else resolve_server_endpoint()
+        )
+        policy = _membership_policy.with_server_only_fallback(
+            policy,
+            _membership_policy.migrate_server_only_profile(
+                server_endpoint=fallback_endpoint
+            ),
+        )
+    return policy
 
 
 def core_membership_policy(
@@ -458,16 +706,38 @@ def migrate_profile_config(
         or cfg.get("profile_name")
         or (nested_profile if isinstance(nested_profile, str) else "")
         or cfg.get("name")
-        or "core"
+        or DEFAULT_LAUNCH_PROFILE_NAME
     )
-    name = _text(raw_name).lower() or "core"
-    if name not in {CORE_PROFILE_NAME, SERVER_ONLY_PROFILE_NAME}:
+    raw_name_text = _text(raw_name).lower() or DEFAULT_LAUNCH_PROFILE_NAME
+    name = LAUNCH_PROFILE_ALIASES.get(
+        raw_name_text.replace(" ", "-"),
+        LAUNCH_PROFILE_ALIASES.get(raw_name_text, raw_name_text),
+    )
+    if name not in {CORE_PROFILE_NAME, SERVER_ONLY_PROFILE_NAME, COLLECTIVE_PROFILE_NAME}:
         raise ValueError(f"unsupported legacy launch profile: {name!r}")
 
     pins = tuple(_text(pin) for pin in operator_pins if _text(pin))
     if not pins:
         raw_pins = cfg.get("operator_pins", cfg.get("pins", ()))
         pins = tuple(_text(pin) for pin in _as_iterable(raw_pins) if _text(pin))
+
+    fallback_flag = (
+        bool(server_only_fallback)
+        if server_only_fallback is not None
+        else bool(
+            cfg.get("server_only_fallback") is True or cfg.get("fallback") is True
+        )
+    )
+    if name == COLLECTIVE_PROFILE_NAME:
+        return collective_membership_policy(
+            operator_pins=pins,
+            server_only_fallback=fallback_flag,
+            server_endpoint=server_endpoint
+            if server_endpoint is not None
+            else (
+                _text(cfg.get("SERVER_ENDPOINT") or cfg.get("server_endpoint")) or None
+            ),
+        )
 
     pc_value = pc_endpoint if pc_endpoint is not None else (
         cfg.get("PC_ENDPOINT") if cfg.get("PC_ENDPOINT") is not None else cfg.get("pc_endpoint")
@@ -491,13 +761,6 @@ def migrate_profile_config(
         pc_endpoint=pc,
         server_endpoint=server,
         operator_pins=pins,
-    )
-    fallback_flag = (
-        bool(server_only_fallback)
-        if server_only_fallback is not None
-        else bool(
-            cfg.get("server_only_fallback") is True or cfg.get("fallback") is True
-        )
     )
     if fallback_flag:
         policy = _membership_policy.with_server_only_fallback(

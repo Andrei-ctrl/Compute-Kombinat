@@ -104,6 +104,24 @@ bool clusterRpcProtocolCompatible(
   return worker[0] == expected[0] && worker[1] <= expected[1];
 }
 
+/// Compact UI label for a worker's RPC protocol, e.g.
+/// `RPC 7.0.0 detected · RPC 12.0.0 required`. Returns null when the worker
+/// is compatible or did not report a protocol.
+String? clusterRpcProtocolMismatchShortLabel(
+  String? workerProtocol, {
+  String? expectedProtocol,
+}) {
+  final rawWorker = (workerProtocol ?? '').trim();
+  if (rawWorker.isEmpty) return null;
+  final rawExpected = (expectedProtocol ?? '').trim().isEmpty
+      ? AppConstants.clusterExpectedRpcProtocol
+      : expectedProtocol!.trim();
+  if (clusterRpcProtocolCompatible(rawWorker, rawExpected)) return null;
+  final worker = normalizeClusterRpcProtocol(rawWorker) ?? rawWorker;
+  final expected = normalizeClusterRpcProtocol(rawExpected) ?? rawExpected;
+  return 'RPC $worker detected · RPC $expected required';
+}
+
 /// Actionable mismatch text used by telemetry logs and qualification reports.
 String clusterRpcProtocolMismatchMessage({
   required String workerProtocol,
@@ -176,10 +194,12 @@ Map<String, dynamic> buildClusterRegisterPayload({
   String? token,
   String? workerProtocol,
   String? expectedProtocol,
+  String? runtimeVersion,
+  String? supportedBackends,
 }) {
   final trimmedName = name.trim();
   final rawWorkerProtocol = (workerProtocol ?? '').trim().isEmpty
-      ? AppConstants.clusterPackagedWorkerRpcProtocol
+      ? AppConstants.clusterUnknownWorkerRpcProtocol
       : workerProtocol!.trim();
   final actualProtocol =
       normalizeClusterRpcProtocol(rawWorkerProtocol) ?? rawWorkerProtocol;
@@ -210,6 +230,12 @@ Map<String, dynamic> buildClusterRegisterPayload({
       'worker_protocol_version': actualProtocol,
       'expected_rpc_protocol': requiredProtocol,
       'protocol_match': compatible,
+      'runtime_version': ((runtimeVersion ?? '').trim().isEmpty
+          ? 'unknown'
+          : runtimeVersion!.trim()),
+      'supported_backends': ((supportedBackends ?? '').trim().isEmpty
+          ? 'unknown'
+          : supportedBackends!.trim()),
       'target': false,
       'target_deployable': compatible,
       'qualified': false,
@@ -667,6 +693,8 @@ class ClusterService extends GetxService {
           endpoint: endpoint,
           token: _telemetryToken,
           workerProtocol: status.rpcProtocol,
+          runtimeVersion: status.runtimeVersion,
+          supportedBackends: status.supportedBackends,
         );
         final issued = await client.register(payload);
         if (generation != _telemetryGeneration) return;
@@ -689,9 +717,9 @@ class ClusterService extends GetxService {
         _lastTelemetryError = null;
         final reportedProtocol = normalizeClusterRpcProtocol(
                 status.rpcProtocol.isEmpty
-                    ? AppConstants.clusterPackagedWorkerRpcProtocol
+                    ? AppConstants.clusterUnknownWorkerRpcProtocol
                     : status.rpcProtocol) ??
-            AppConstants.clusterPackagedWorkerRpcProtocol;
+            AppConstants.clusterUnknownWorkerRpcProtocol;
         final protocolCompatible = clusterRpcProtocolCompatible(
           reportedProtocol,
           AppConstants.clusterExpectedRpcProtocol,

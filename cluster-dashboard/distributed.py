@@ -35,11 +35,14 @@ else:
 
 try:
     from core_profile import (
+        COLLECTIVE_PROFILE_NAME,
         CORE_PROFILE_NAME,
         SERVER_ONLY_PROFILE_NAME,
         LaunchProfile,
+        filter_to_collective_devices,
         filter_to_core_devices,
         filter_to_server_only_devices,
+        get_collective_profile,
         get_core_profile,
         get_server_only_profile,
         missing_required_endpoints,
@@ -47,11 +50,14 @@ try:
         order_devices_by_endpoints,
     )
 except ImportError:  # optional during partial checkouts
+    COLLECTIVE_PROFILE_NAME = "collective"
     CORE_PROFILE_NAME = "core"
     SERVER_ONLY_PROFILE_NAME = "server-only"
     LaunchProfile = None  # type: ignore[misc, assignment]
+    filter_to_collective_devices = None  # type: ignore[assignment]
     filter_to_core_devices = None  # type: ignore[assignment]
     filter_to_server_only_devices = None  # type: ignore[assignment]
+    get_collective_profile = None  # type: ignore[assignment]
     get_core_profile = None  # type: ignore[assignment]
     get_server_only_profile = None  # type: ignore[assignment]
     missing_required_endpoints = None  # type: ignore[assignment]
@@ -135,7 +141,7 @@ LAYER_RANGE_RE = re.compile(
     r"(?:layers?|assign(?:ing|ed)?)\s+(\d+)\s*[-–]\s*(\d+)\s+(?:to|on|→|->)\s+(RPC\d+|CUDA\d+|GPU\d+|CPU)",
     re.IGNORECASE,
 )
-VALID_SCHEDULE_MODES = frozenset({"fastest", "max_capacity", "balanced", "all_workers"})
+VALID_SCHEDULE_MODES = _launch_plan.VALID_SCHEDULE_MODES
 
 KNOWN_MODELS: list[dict] = [
     {
@@ -505,10 +511,9 @@ def estimate_kv_mib(ctx: int, approx_params: int | None) -> float:
 
 
 def resolve_schedule_mode(mode: str | None = None) -> str:
-    text = (mode or SCHEDULE_MODE or "fastest").strip().lower()
-    if text not in VALID_SCHEDULE_MODES:
-        return "fastest"
-    return text
+    raw = mode if (mode is not None and str(mode).strip()) else (SCHEDULE_MODE or "fastest")
+    normalized = _launch_plan.normalize_schedule_mode(raw)
+    return normalized if normalized is not None else "fastest"
 
 
 def heuristic_n_layers(weight_mib: float) -> int:
@@ -878,6 +883,7 @@ def estimate_placement(
         layer_ms_by_device=layer_ms_by_device,
         rtt_by_device=rtt_by_device,
         min_devices=effective_min,
+        require_phone_qualification=True,
     )
     payload = plan.as_dict()
     predicted = [dict(row) for row in payload.get("devices") or []]
@@ -944,6 +950,12 @@ def estimate_placement(
         "have_mib": payload.get("have_mib"),
         "min_devices": effective_min,
         "error": payload.get("error") or "",
+        "qualified_phones": payload.get("qualified_phones", 0),
+        "phone_min_layers": payload.get("phone_min_layers", 0),
+        "phone_quota_percent": payload.get("phone_quota_percent", 0),
+        "phone_quota_total_layers": payload.get("phone_quota_total_layers", 0),
+        "phone_quota": payload.get("phone_quota"),
+        "profile": payload.get("profile", schedule_mode),
         "predicted": True,
     }
     if model_sizes is not None:
@@ -1724,8 +1736,23 @@ def _profile_name_and_endpoints(
 ) -> tuple[str, list[str]]:
     if profile is None and get_core_profile is not None:
         profile = get_core_profile()
+    def _normalize_name(raw: Any) -> str:
+        text = str(raw or CORE_PROFILE_NAME).strip().lower()
+        aliases = {
+            "all": COLLECTIVE_PROFILE_NAME,
+            "all-qualified": COLLECTIVE_PROFILE_NAME,
+            "all_qualified": COLLECTIVE_PROFILE_NAME,
+            "collective-profile": COLLECTIVE_PROFILE_NAME,
+            "collective_profile": COLLECTIVE_PROFILE_NAME,
+            "server_only": SERVER_ONLY_PROFILE_NAME,
+            "desktop": CORE_PROFILE_NAME,
+            "desktop-linux": CORE_PROFILE_NAME,
+            "diagnostic": CORE_PROFILE_NAME,
+        }
+        return aliases.get(text.replace(" ", "-"), aliases.get(text, text))
+
     if isinstance(profile, dict):
-        name = str(
+        name = _normalize_name(
             profile.get("name")
             or profile.get("profile")
             or CORE_PROFILE_NAME
@@ -1733,7 +1760,7 @@ def _profile_name_and_endpoints(
         endpoints = [normalize_endpoint(str(e)) for e in (profile.get("endpoints") or []) if e]
         return name, endpoints
     if profile is not None and hasattr(profile, "endpoints"):
-        name = str(getattr(profile, "name", CORE_PROFILE_NAME))
+        name = _normalize_name(getattr(profile, "name", CORE_PROFILE_NAME))
         endpoints = [normalize_endpoint(str(e)) for e in profile.endpoints if e]
         return name, endpoints
     return CORE_PROFILE_NAME, []
@@ -1767,15 +1794,39 @@ def freeze_launch_membership(
             else None
         )
         scoped = filter_to_server_only_devices(devices, selected)
+    elif profile_name == COLLECTIVE_PROFILE_NAME and filter_to_collective_devices is not None:
+        scoped = filter_to_collective_devices(devices)
+        # Collective membership is dynamic: order canonically by persistent
+        # device identity (never probe RPCn order) and derive the endpoint list
+        # from the qualified devices actually present.
+        scoped = sorted(scoped, key=_launch_plan.canonical_device_sort_key)
+        derived: list[str] = []
+        for row in scoped:
+            ep = normalize_endpoint(str(row.get("endpoint") or ""))
+            if ep and ep not in derived:
+                derived.append(ep)
+        endpoints = derived
+        if not scoped:
+            raise RuntimeError(
+                "No qualified devices in collective launch membership "
+                "(candidate/unqualified phones are excluded)."
+            )
     else:
         scoped = [dict(d) for d in devices]
 
-    if order_devices_by_endpoints is not None and endpoints:
+    if profile_name == COLLECTIVE_PROFILE_NAME and scoped:
+        ordered = scoped
+    elif order_devices_by_endpoints is not None and endpoints:
         ordered = order_devices_by_endpoints(scoped, endpoints)
     else:
         ordered = scoped
 
-    if require_all and endpoints and missing_required_endpoints is not None:
+    if (
+        profile_name != COLLECTIVE_PROFILE_NAME
+        and require_all
+        and endpoints
+        and missing_required_endpoints is not None
+    ):
         missing = missing_required_endpoints(ordered, endpoints)
         if missing:
             raise RuntimeError(
@@ -1979,10 +2030,15 @@ def _capture_last_known_good() -> LastKnownGoodSnapshot | None:
         not path
         or not model_id
         or ctx < 64
-        or profile_name not in {CORE_PROFILE_NAME, SERVER_ONLY_PROFILE_NAME}
+        or profile_name not in {
+            CORE_PROFILE_NAME,
+            SERVER_ONLY_PROFILE_NAME,
+            COLLECTIVE_PROFILE_NAME,
+        }
         or str(profile.get("profile") or "") not in {
             CORE_PROFILE_NAME,
             SERVER_ONLY_PROFILE_NAME,
+            COLLECTIVE_PROFILE_NAME,
         }
         or not endpoints
         or len(endpoints) != len(set(endpoints))
@@ -3970,23 +4026,37 @@ def prepare_launch_plan(
     Uses a joint probe on the frozen endpoint list for inference membership.
     ``refresh_rpc`` / per-peer listings remain diagnostic only.
     """
-    del rpc_targets  # core profile owns the launch endpoint list
     profile_obj: LaunchProfileAnnotation | dict | None = profile
     if profile_obj is None and get_core_profile is not None:
         profile_obj = get_core_profile()
     profile_name, endpoints = _profile_name_and_endpoints(profile_obj)
 
-    rpc = ",".join(endpoints)
-    if not rpc:
-        raise RuntimeError("Core profile has no launch endpoints configured.")
-
     # Diagnostic refresh is allowed for side caches; it never certifies membership.
     try:
-        refresh_rpc(force=True)
+        refreshed_rows = refresh_rpc(force=True)
     except TypeError:
-        refresh_rpc()
+        refreshed_rows = refresh_rpc()
     except Exception:  # noqa: BLE001 — diagnostic only
-        pass
+        refreshed_rows = []
+    if profile_name == COLLECTIVE_PROFILE_NAME and not endpoints:
+        rpc = str(rpc_targets() or "")
+        if not rpc and isinstance(refreshed_rows, list):
+            live_eps: list[str] = []
+            for row in refreshed_rows:
+                if not isinstance(row, Mapping):
+                    continue
+                ep = normalize_endpoint(str(row.get("endpoint") or ""))
+                if ep and ep not in live_eps:
+                    live_eps.append(ep)
+            rpc = ",".join(live_eps)
+        if not rpc:
+            raise RuntimeError(
+                "Collective profile has no RPC targets configured or discoverable."
+            )
+    else:
+        rpc = ",".join(endpoints)
+        if not rpc:
+            raise RuntimeError("Core profile has no launch endpoints configured.")
 
     if joint_list_devices is None:
         raise RuntimeError(
@@ -4196,10 +4266,15 @@ def _identified_load_failure(
     )
     if (
         observation.source != LOAD_FAILURE_OBSERVATION_SOURCE
-        or profile_name not in {CORE_PROFILE_NAME, SERVER_ONLY_PROFILE_NAME}
+        or profile_name not in {
+            CORE_PROFILE_NAME,
+            SERVER_ONLY_PROFILE_NAME,
+            COLLECTIVE_PROFILE_NAME,
+        }
         or str(last_known_good.profile.get("profile") or "") not in {
             CORE_PROFILE_NAME,
             SERVER_ONLY_PROFILE_NAME,
+            COLLECTIVE_PROFILE_NAME,
         }
         or not expected
         or len(expected) != len(set(expected))

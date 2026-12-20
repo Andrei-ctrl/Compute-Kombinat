@@ -23,7 +23,15 @@ from typing import Any, Literal
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from envfile import env
-from launch_plan import canonical_device_sort_key
+import membership_policy as _membership_policy
+from launch_plan import (
+    SCHEDULE_MODE_COLLECTIVE,
+    SCHEDULE_MODE_CORE,
+    canonical_device_sort_key,
+    normalize_schedule_mode,
+    phone_minimum_layers,
+    phone_quota_percent,
+)
 
 SSH_HOST = env("SSH_HOST")
 LLAMA_CLI = env("LLAMA_CLI")
@@ -79,7 +87,9 @@ COMPUTE_BUFFER_MIB = float(env("COMPUTE_BUFFER_MIB", "192") or "192")
 DEFAULT_LAYER_MS = 1.0
 DEFAULT_RPC_HOP_MS = float(env("DEFAULT_RPC_HOP_MS", "8") or "8")
 
-ScheduleMode = Literal["fastest", "max_capacity", "balanced", "all_workers"]
+ScheduleMode = Literal[
+    "fastest", "max_capacity", "balanced", "all_workers", "collective", "core"
+]
 
 
 class InsufficientCapacity(Exception):
@@ -111,8 +121,15 @@ class BackendBudget:
     rpc_rtt_ms: float | None = None
     online: bool = True
     excluded_reason: str = ""
+    excluded_code: str = ""
     device_key_value: str = ""
     canonical_sort_key: tuple[Any, ...] = ()
+    mobile: bool = False
+    platform: str = ""
+    protocol: dict[str, Any] = field(default_factory=dict)
+    qualified: bool = True
+    qualification_state: str = ""
+    lifecycle_stage: str = ""
 
     @property
     def device_key(self) -> str:
@@ -138,11 +155,17 @@ class PlacementPlan:
     have_mib: float = 0.0
     error: str = ""
     min_devices: int = 2
+    qualified_phones: int = 0
+    phone_min_layers: int = 0
+    phone_quota_percent: int = 0
+    phone_quota_total_layers: int = 0
+    profile: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "ok": self.ok,
             "mode": self.mode,
+            "profile": self.profile or self.mode,
             "tensor_split": self.tensor_split,
             "devices": self.devices,
             "excluded": self.excluded,
@@ -155,6 +178,16 @@ class PlacementPlan:
             "have_mib": self.have_mib,
             "error": self.error,
             "min_devices": self.min_devices,
+            "qualified_phones": self.qualified_phones,
+            "phone_min_layers": self.phone_min_layers,
+            "phone_quota_percent": self.phone_quota_percent,
+            "phone_quota_total_layers": self.phone_quota_total_layers,
+            "phone_quota": {
+                "qualified_phones": self.qualified_phones,
+                "percent_per_phone": self.phone_quota_percent,
+                "min_layers_per_phone": self.phone_min_layers,
+                "total_min_layers": self.phone_quota_total_layers,
+            },
             "predicted": True,
         }
 
@@ -330,6 +363,8 @@ def build_budgets(
     rtt_by_endpoint: dict[str, float] | None = None,
     layer_ms_by_device: dict[str, float] | None = None,
     rtt_by_device: dict[str, float] | None = None,
+    require_phone_qualification: bool = False,
+    expected_protocol: str | None = None,
 ) -> tuple[list[BackendBudget], list[BackendBudget]]:
     """Return (eligible online budgets, excluded budgets)."""
     devices: list[BackendBudget] = []
@@ -362,6 +397,12 @@ def build_budgets(
             online = False
         dev_id = str(dev.get("id") or "")
         key = device_uid(dev)
+        qualification = _membership_policy.device_rpc_qualification(
+            dev,
+            expected_protocol=expected_protocol,
+            phone_hosts=phone_hosts,
+            strict_phone_qualification=require_phone_qualification,
+        )
         budget = BackendBudget(
             endpoint=endpoint,
             kind=kind,
@@ -382,6 +423,13 @@ def build_budgets(
             canonical_sort_key=canonical_device_sort_key(
                 dev, endpoint=endpoint, kind=kind
             ),
+            mobile=bool(qualification.get("mobile") or kind == "phone"),
+            platform=str(
+                dev.get("platform") or dev.get("os") or dev.get("os_name") or ""
+            ).strip(),
+            protocol=dict(qualification.get("protocol") or {}),
+            qualified=bool(qualification.get("qualified")),
+            qualification_state=str(qualification.get("qualification_state") or ""),
         )
         tentative.append(budget)
         if online:
@@ -395,6 +443,28 @@ def build_budgets(
     for budget in tentative:
         if not budget.online:
             budget.excluded_reason = "RPC worker offline"
+            budget.excluded_code = "offline"
+            budget.lifecycle_stage = "Reachable"
+            budget.usable_mib = 0.0
+            excluded.append(budget)
+            continue
+        if not budget.qualified:
+            reason = str(
+                (budget.protocol or {}).get("reason")
+                or (budget.protocol or {}).get("detail")
+                or ("Phone awaiting qualification" if budget.mobile else "RPC qualification required")
+            )
+            if budget.protocol.get("status") == "mismatch":
+                budget.excluded_code = "rpc_protocol_mismatch"
+                budget.lifecycle_stage = "Protocol compatible"
+            elif budget.mobile:
+                budget.excluded_code = "phone_awaiting_qualification"
+                budget.lifecycle_stage = "RPC qualified"
+                reason = "Phone awaiting qualification"
+            else:
+                budget.excluded_code = "rpc_unqualified"
+                budget.lifecycle_stage = "RPC qualified"
+            budget.excluded_reason = reason
             budget.usable_mib = 0.0
             excluded.append(budget)
             continue
@@ -412,8 +482,11 @@ def build_budgets(
         )
         if budget.usable_mib <= 0:
             budget.excluded_reason = "No usable memory after reserves"
+            budget.excluded_code = "no_usable_memory"
+            budget.lifecycle_stage = "Memory verified"
             excluded.append(budget)
             continue
+        budget.lifecycle_stage = "Available"
         devices.append(budget)
 
     _apply_shared_memory_caps(devices)
@@ -422,6 +495,8 @@ def build_budgets(
     for b in devices:
         if b.usable_mib <= 1e-6:
             b.excluded_reason = b.excluded_reason or "Shared-memory pool exhausted"
+            b.excluded_code = b.excluded_code or "shared_pool_exhausted"
+            b.lifecycle_stage = b.lifecycle_stage or "Memory verified"
             excluded.append(b)
         else:
             kept.append(b)
@@ -520,8 +595,12 @@ def _score_plan(
             compute,
             rpc,
         )
-    # all_workers: already forced to use every device; minimize time, then
-    # prefer an even weight distribution when timing is unavailable.
+    if mode == "collective":
+        # Every qualified machine participates; optimize speed above mandatory
+        # phone floors while preferring an even distribution without timings.
+        return (total + 20.0 * imbalance, compute, rpc)
+    # all_workers / core: minimize time, then prefer an even weight
+    # distribution when timing is unavailable.
     return (total + 1e-6 * imbalance, compute, rpc)
 
 
@@ -533,11 +612,15 @@ def _enumerate_contiguous(
     require_all: bool,
     min_devices: int,
     kv_mib_total: float = 0.0,
+    min_layers_by_key: dict[str, int] | None = None,
+    required_phone_keys: set[str] | None = None,
 ) -> tuple[list[BackendBudget], list[int], float, float, float] | None:
     """Bounded enumeration of contiguous layer partitions.
 
     Returns (selected_budgets, cuts, objective, compute_ms, rpc_ms) or None.
     cuts has length len(selected)+1 with cuts[0]=0, cuts[-1]=n_layers.
+    Mandatory qualified-phone floors are enforced per selected device and
+    qualified phones are never silently dropped.
     """
     n = len(sizes)
     if n <= 0 or not budgets:
@@ -545,6 +628,8 @@ def _enumerate_contiguous(
     prefix = _prefix_sums(sizes)
     m = len(budgets)
     best: tuple[list[BackendBudget], list[int], float, float, float] | None = None
+    min_map = min_layers_by_key or {}
+    required_phones = set(required_phone_keys or ())
 
     def consider(raw_selected: list[BackendBudget]) -> None:
         nonlocal best
@@ -555,6 +640,10 @@ def _enumerate_contiguous(
             return
         if require_all and k != m:
             return
+        if required_phones:
+            selected_keys_now = {budget.device_key for budget in raw_selected}
+            if not required_phones <= selected_keys_now:
+                return
         # Admission reserves the KV cache only on the selected placement
         # devices (kv_total / k), not across every online worker. Recompute
         # each candidate subset's usable budgets the same way so previews
@@ -573,7 +662,12 @@ def _enumerate_contiguous(
                 selected.append(replace(budget, usable_mib=adjusted))
             else:
                 selected.append(budget)
+        mins = [max(0, int(min_map.get(budget.device_key, 0))) for budget in selected]
+        if sum(mins) > n:
+            return
         if k == 1:
+            if n < mins[0]:
+                return
             need = prefix[n]
             if need > selected[0].usable_mib + 1e-6:
                 return
@@ -583,6 +677,10 @@ def _enumerate_contiguous(
                 best = (selected, cuts, obj, comp, rpc)
             return
 
+        suffix_min = [0] * (k + 1)
+        for index in range(k - 1, -1, -1):
+            suffix_min[index] = suffix_min[index + 1] + mins[index]
+
         def rec(idx: int, start: int, cuts_so_far: list[int]) -> None:
             nonlocal best
             remaining_devices = k - idx
@@ -591,6 +689,9 @@ def _enumerate_contiguous(
                 ok = True
                 for di in range(k):
                     a, c = cuts[di], cuts[di + 1]
+                    if c - a < mins[di]:
+                        ok = False
+                        break
                     if c <= a:
                         ok = False
                         break
@@ -603,8 +704,9 @@ def _enumerate_contiguous(
                 if math.isfinite(obj) and (best is None or obj < best[2]):
                     best = (selected, cuts, obj, comp, rpc)
                 return
-            max_end = n - (remaining_devices - 1)
-            for end in range(start + 1, max_end + 1):
+            max_end = n - suffix_min[idx + 1]
+            min_end = start + max(1, mins[idx])
+            for end in range(min_end, max_end + 1):
                 if _range_mib(prefix, start, end) > selected[idx].usable_mib + 1e-6:
                     continue
                 rec(idx + 1, end, cuts_so_far + [end])
@@ -642,8 +744,24 @@ def schedule_layers(
     layer_ms_by_device: dict[str, float] | None = None,
     rtt_by_device: dict[str, float] | None = None,
     min_devices: int = 2,
+    require_phone_qualification: bool = False,
+    expected_protocol: str | None = None,
 ) -> PlacementPlan:
     """Compute a contiguous layer placement for online RPC backends only."""
+    normalized_mode = normalize_schedule_mode(mode) or str(mode or "fastest").strip().lower()
+    if normalized_mode not in {
+        "fastest", "max_capacity", "balanced", "all_workers", "collective", "core"
+    }:
+        normalized_mode = str(mode or "fastest").strip().lower() or "fastest"
+    mode = normalized_mode  # type: ignore[assignment]
+    profile_name = {
+        "fastest": "express",
+        "max_capacity": "maximum_capacity",
+        "balanced": "balanced",
+        "all_workers": "all_workers",
+        "collective": "collective",
+        "core": "core",
+    }.get(mode, mode)
     if kv_mib is None:
         # Conservative placeholder when model profile is unavailable.
         kv_mib = max(32.0, (ctx / 2048.0) * 64.0)
@@ -655,6 +773,7 @@ def schedule_layers(
             return PlacementPlan(
                 ok=False,
                 mode=mode,
+                profile=profile_name,
                 n_layers=normalized_layers,
                 weight_mib=weight,
                 kv_mib=float(kv_mib),
@@ -680,12 +799,29 @@ def schedule_layers(
         rtt_by_endpoint=rtt_by_endpoint,
         layer_ms_by_device=layer_ms_by_device,
         rtt_by_device=rtt_by_device,
+        require_phone_qualification=require_phone_qualification,
+        expected_protocol=expected_protocol,
     )
+    # Core is the desktop/Linux diagnostic fallback: qualified phones are
+    # explicitly excluded instead of silently participating.
+    if mode == "core":
+        kept_core: list[BackendBudget] = []
+        for budget in eligible:
+            if budget.mobile:
+                budget.excluded_reason = "Core diagnostic profile excludes phone workers"
+                budget.excluded_code = "core_profile_excludes_mobile"
+                budget.lifecycle_stage = "RPC qualified"
+                budget.usable_mib = 0.0
+                excluded.append(budget)
+            else:
+                kept_core.append(budget)
+        eligible = kept_core
     have = sum(b.usable_mib for b in eligible)
     need = weight + float(kv_mib)  # informational
     plan = PlacementPlan(
         ok=False,
         mode=mode,
+        profile=profile_name,
         n_layers=n_layers,
         weight_mib=weight,
         kv_mib=float(kv_mib),
@@ -693,10 +829,44 @@ def schedule_layers(
         have_mib=have,
         min_devices=min_devices,
         excluded=[
-            {"endpoint": e.endpoint, "kind": e.kind, "reason": e.excluded_reason}
+            {
+                "id": e.id,
+                "device_key": e.device_key,
+                "endpoint": e.endpoint,
+                "kind": e.kind,
+                "reason": e.excluded_reason,
+                "code": e.excluded_code,
+                "excluded_reason": e.excluded_reason,
+                "lifecycle_stage": e.lifecycle_stage,
+                "mobile": bool(e.mobile),
+                "phone": bool(e.mobile),
+                "qualified": bool(e.qualified),
+                "protocol": dict(e.protocol),
+                "protocol_status": (e.protocol or {}).get("status", "unknown"),
+                "rpc_protocol": (e.protocol or {}).get("detected"),
+            }
             for e in excluded
         ],
     )
+
+    qualified_phones = [b for b in eligible if b.mobile]
+    qualified_phone_count = len(qualified_phones)
+    per_phone_min = (
+        phone_minimum_layers(qualified_phone_count, n_layers)
+        if qualified_phone_count
+        else 0
+    )
+    quota_percent = phone_quota_percent(qualified_phone_count)
+    total_phone_min = per_phone_min * qualified_phone_count
+    plan.qualified_phones = qualified_phone_count
+    plan.phone_min_layers = per_phone_min
+    plan.phone_quota_percent = quota_percent
+    plan.phone_quota_total_layers = total_phone_min
+    min_layers_by_key = {
+        b.device_key: per_phone_min for b in qualified_phones
+    }
+    required_phone_keys = {b.device_key for b in qualified_phones}
+    non_phone_eligible = [b for b in eligible if not b.mobile]
 
     if have + 1e-6 < weight:
         detail = ""
@@ -708,12 +878,46 @@ def schedule_layers(
         plan.error = str(InsufficientCapacity(weight, have, detail))
         return plan
 
-    require_all = mode == "all_workers"
+    if qualified_phone_count:
+        # Mandatory floors are validated before enumeration so deployment gets
+        # an actionable deficit rather than silently dropping a qualified phone.
+        if total_phone_min > n_layers:
+            plan.error = (
+                "Mandatory phone layer quota exceeds model layers: "
+                f"{qualified_phone_count} qualified phone(s) x {per_phone_min} layer(s) "
+                f"({quota_percent}% rounded up) = {total_phone_min} layers, but the model "
+                f"has {n_layers} deployable layers. Free/qualify fewer phones or use a "
+                "model with more layers."
+            )
+            return plan
+        if non_phone_eligible and total_phone_min + 1 > n_layers:
+            plan.error = (
+                "Mandatory phone layer quota leaves no layer for desktop/Linux workers: "
+                f"{qualified_phone_count} qualified phone(s) require {total_phone_min} of "
+                f"{n_layers} layers. Reduce the phone count/quota or use a deeper model."
+            )
+            return plan
+        smallest_layers = sorted(sizes)
+        for phone in qualified_phones:
+            minimum_weight = sum(smallest_layers[:per_phone_min])
+            if minimum_weight > phone.usable_mib + 1e-6:
+                deficit = minimum_weight - phone.usable_mib
+                plan.error = (
+                    "Phone layer quota memory deficit: qualified phone "
+                    f"{phone.endpoint} ({phone.kind}) requires at least {per_phone_min} "
+                    f"layer(s) (~{minimum_weight:.1f} MiB minimum weight) but only "
+                    f"{phone.usable_mib:.1f} MiB is usable after reserves (shortfall "
+                    f"{deficit:.1f} MiB). Free memory, reduce context/KV, or remove the "
+                    "phone before deployment."
+                )
+                return plan
+
+    require_all = mode in {"all_workers", "collective"}
     effective_min = 1 if len(eligible) < 2 and min_devices >= 2 else min_devices
     # Distributed is mandatory when >=2 eligible exist
     if len(eligible) >= 2:
         effective_min = max(2, min_devices) if mode != "max_capacity" else min_devices
-        if mode == "all_workers":
+        if mode in {"all_workers", "collective"}:
             effective_min = len(eligible)
 
     # A contiguous split cannot use more devices than there are layers.  This
@@ -722,7 +926,7 @@ def schedule_layers(
     # Keep the distributed minimum for real models, but make the one-layer
     # preview schedulable on a single eligible worker instead of reporting a
     # misleading capacity failure.
-    if mode != "all_workers":
+    if mode not in {"all_workers", "collective"}:
         effective_min = min(effective_min, max(1, n_layers))
 
     result = _enumerate_contiguous(
@@ -730,8 +934,10 @@ def schedule_layers(
         sizes,
         mode,
         require_all=require_all,
-        min_devices=effective_min if mode != "all_workers" else len(eligible),
+        min_devices=effective_min if mode not in {"all_workers", "collective"} else len(eligible),
         kv_mib_total=float(kv_mib),
+        min_layers_by_key=min_layers_by_key,
+        required_phone_keys=required_phone_keys,
     )
 
     if result is None and mode == "all_workers":
@@ -739,6 +945,23 @@ def schedule_layers(
             "ALL WORKERS mode is infeasible: cannot place all layers across every "
             "online worker under current memory budgets."
         )
+        return plan
+
+    if result is None and mode == "collective":
+        if qualified_phone_count:
+            plan.error = (
+                "Collective mode cannot satisfy mandatory phone layer quota and "
+                f"all-qualified participation: {qualified_phone_count} phone(s) require "
+                f"at least {per_phone_min} layer(s) each ({total_phone_min} layers of "
+                f"{n_layers}), but no contiguous memory-safe partition fits every "
+                "qualified machine. Free memory, reduce context/KV, or reduce the "
+                "qualified phone count."
+            )
+        else:
+            plan.error = (
+                "Collective mode is infeasible: cannot place all layers across every "
+                "qualified machine under current memory budgets."
+            )
         return plan
 
     if result is None:
@@ -750,10 +973,21 @@ def schedule_layers(
             require_all=False,
             min_devices=min(2, max(1, n_layers)) if len(eligible) >= 2 else 1,
             kv_mib_total=float(kv_mib),
+            min_layers_by_key=min_layers_by_key,
+            required_phone_keys=required_phone_keys,
         )
 
     if result is None:
-        plan.error = str(InsufficientCapacity(weight, have, "No valid contiguous partition."))
+        if qualified_phone_count:
+            plan.error = (
+                "Phone layer quota cannot be satisfied: no contiguous memory-safe "
+                f"partition assigns at least {per_phone_min} layer(s) to each of "
+                f"{qualified_phone_count} qualified phone(s) (deficit: mandatory "
+                "phone floors exceed contiguous usable-memory placement). Free memory, "
+                "reduce context/KV, or remove phones before deployment."
+            )
+        else:
+            plan.error = str(InsufficientCapacity(weight, have, "No valid contiguous partition."))
         return plan
 
     selected, cuts, obj, comp, rpc = result
@@ -768,6 +1002,7 @@ def schedule_layers(
         share = (layers / n_layers) if n_layers else 0.0
         part = max(0, layers)  # tensor-split uses relative weights; layer counts work
         split_parts.append(part)
+        protocol = dict(b.protocol or {})
         assigned.append(
             {
                 "id": b.id,
@@ -782,11 +1017,30 @@ def schedule_layers(
                 "share": share,
                 "split": part,
                 "layers": layers,
+                "planned_layers": layers,
+                "actual_layers": None,
                 "layer_range": [a, c],
                 "estimated_weight_mib": need_i,
+                "memory_used_mib": need_i,
+                "memory_available_mib": b.usable_mib,
+                "memory_total_mib": b.total_mib,
+                "memory_free_mib": b.free_mib,
+                "memory_headroom_mib": max(0.0, float(b.usable_mib) - need_i),
                 "layer_ms": b.layer_ms,
                 "rpc_rtt_ms": b.rpc_rtt_ms,
                 "shared_group": b.shared_group,
+                "mobile": bool(b.mobile),
+                "phone": bool(b.mobile),
+                "qualified": bool(b.qualified),
+                "protocol": protocol,
+                "protocol_status": protocol.get("status", "unknown"),
+                "rpc_protocol": protocol.get("detected"),
+                "qualified_phone": bool(b.mobile),
+                "phone_min_layers": per_phone_min if b.mobile else 0,
+                "status": "Available",
+                "lifecycle_stage": "Available",
+                "participation": "Scheduled",
+                "exclusion_reason": "",
                 "predicted": True,
             }
         )
@@ -795,11 +1049,23 @@ def schedule_layers(
     selected_keys = {device_uid(d) for d in assigned}
     for b in eligible:
         if b.device_key not in selected_keys:
+            protocol = dict(b.protocol or {})
             plan.excluded.append(
                 {
+                    "id": b.id,
+                    "device_key": b.device_key,
                     "endpoint": b.endpoint,
                     "kind": b.kind,
                     "reason": "Not selected by scheduler for this mode",
+                    "code": "not_selected",
+                    "excluded_reason": "Not selected by scheduler for this mode",
+                    "lifecycle_stage": "Available",
+                    "mobile": bool(b.mobile),
+                    "phone": bool(b.mobile),
+                    "qualified": bool(b.qualified),
+                    "protocol": protocol,
+                    "protocol_status": protocol.get("status", "unknown"),
+                    "rpc_protocol": protocol.get("detected"),
                 }
             )
 
@@ -827,6 +1093,8 @@ def with_shares(
     rtt_by_device: dict[str, float] | None = None,
     min_devices: int = 2,
     layer_sizes_mib: list[float] | None = None,
+    require_phone_qualification: bool = False,
+    expected_protocol: str | None = None,
 ) -> list[dict]:
     """Compatibility wrapper: place `size_mib` across online devices.
 
@@ -855,6 +1123,8 @@ def with_shares(
         layer_ms_by_device=layer_ms_by_device,
         rtt_by_device=rtt_by_device,
         min_devices=min_devices,
+        require_phone_qualification=require_phone_qualification,
+        expected_protocol=expected_protocol,
     )
     if not plan.ok:
         raise InsufficientCapacity(plan.need_mib or size_mib, plan.have_mib, plan.error)

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#201d13"><title>Compute Kombinat / Pixel Edition</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#201d13"><title>Compute Kombinat / Pixel Edition</title>
 <style>
 :root{--ink:#14170f;--panel:#202418;--panel2:#292e20;--gold:#d7ad5b;--cream:#f6e2aa;--muted:#a9a68a;--red:#a92c20;--red2:#651c17;--green:#a4c76c;--edge:#79603a;--black:#10120e;--amber:#e6b85e;--shadow:#0c0e09;--pixel:3px}*{box-sizing:border-box}html{background:#14130e;color:var(--cream);font-family:'Courier New',monospace;font-size:14px}body{margin:0;min-width:320px;background:repeating-linear-gradient(0deg,#181911 0 3px,#1b1c13 3px 4px);min-height:100vh}button,select,input{font:inherit}button,select{border-radius:0}button{cursor:pointer}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px dashed #fff0ad;outline-offset:3px}button:disabled{opacity:.45;cursor:not-allowed}button:hover:not(:disabled){filter:brightness(1.15)}button:active:not(:disabled){transform:translate(2px,2px);box-shadow:none}img{image-rendering:pixelated}svg{display:block} .poster{position:fixed;left:0;top:0;bottom:0;width:clamp(74px,9vw,145px);background:#85291e;overflow:hidden;border-right:4px solid #a45230;z-index:0}.poster img{width:100%;height:100%;object-fit:cover;object-position:center top;opacity:.95}.poster:after{content:'';position:absolute;inset:0;background:repeating-linear-gradient(0deg,transparent 0 5px,#1b120c22 5px 6px);pointer-events:none}.shell{position:relative;margin-left:clamp(74px,9vw,145px);padding:16px 22px 28px;max-width:1800px}.topline{display:flex;justify-content:space-between;gap:10px;font-size:11px;letter-spacing:1.1px;color:var(--gold);padding:0 0 9px;align-items:center}.topline b{color:var(--cream)}.mode{display:flex;gap:14px;align-items:center}.mode button{background:#27251a;color:var(--gold);border:1px solid var(--edge);padding:4px 8px;font-size:10px;letter-spacing:.5px}.hero{position:relative;overflow:hidden;min-height:123px;border:3px solid var(--gold);box-shadow:4px 4px 0 #070905;background:#7c251a;display:flex;align-items:center;gap:19px;padding:18px 22px}.hero-art{position:absolute;inset:0 0 0 auto;width:57%;height:100%;object-fit:cover;object-position:center;opacity:.9}.hero:after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,#541b13 0%,#702519 32%,#702519d9 47%,#70251900 78%),repeating-linear-gradient(0deg,transparent 0 4px,#20140e22 4px 5px);pointer-events:none}.hero>*:not(.hero-art){position:relative;z-index:1}.emblem{width:62px;height:64px;object-fit:contain;flex:none;mix-blend-mode:screen}.hero h1{margin:0 0 13px;font-size:clamp(20px,3.5vw,48px);line-height:1.05;letter-spacing:-2px}.hero h1 .pixel-svg{max-width:100%;width:100%;height:auto;max-height:48px;filter:drop-shadow(3px 3px 0 #38170c)}.hero-copy{min-width:0;width:min(100%,680px)}.tagline{color:#f1c980;font-size:12px;font-weight:bold;letter-spacing:.5px}.tagline span{color:#f5e7b4}.issue{position:absolute!important;right:15px;bottom:10px;font-size:10px;letter-spacing:2px;color:#e6b96c;display:none}.metrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:17px 0}.metric{border:2px solid var(--edge);border-top-color:var(--gold);background:linear-gradient(135deg,#303424 0 55%,#262b1d 55%);padding:12px 11px 11px;min-height:112px;box-shadow:3px 3px 0 var(--shadow);position:relative;overflow:hidden}.metric:before,.metric:after{content:'';width:4px;height:4px;background:var(--gold);position:absolute}.metric:before{top:4px;left:4px}.metric:after{bottom:4px;right:4px}.metric-top{display:flex;align-items:center;gap:7px;color:var(--gold);font-size:10px;line-height:1.15;letter-spacing:.5px;font-weight:bold;text-transform:uppercase}.metric-top svg{flex:none;width:20px;height:20px}.metric strong{font-size:clamp(19px,2vw,30px);display:block;margin:6px 0 4px;color:var(--cream);letter-spacing:-1.5px;white-space:nowrap}.metric small{font-size:10px;color:var(--muted)}.bar{height:7px;border:1px solid #55543a;background:#151a12;display:flex;gap:2px;padding:1px;margin-top:7px}.bar i{display:block;flex:1;background:#3c402c}.bar i.on{background:var(--gold)}.bar.green i.on{background:#9eb96a}.main{display:grid;grid-template-columns:minmax(0,1.72fr) minmax(300px,1fr);gap:13px;align-items:start}.panel{border:2px solid var(--edge);border-top-color:var(--gold);background:var(--panel);box-shadow:4px 4px 0 #0b0d08;min-width:0}.panel-title{min-height:45px;background:repeating-linear-gradient(0deg,#8e271e 0 4px,#922a20 4px 5px);border-bottom:2px solid var(--gold);display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 13px;color:var(--cream);position:relative;overflow:hidden}.panel-title h2{display:flex;align-items:center;gap:10px;margin:0;font-size:16px;line-height:1.2}.panel-title .pixel-svg{height:15px;width:auto;max-width:100%}.panel-title h2>[data-icon]{width:19px;height:19px;flex:none;color:#eac57e}.panel-title h2>[data-icon] svg{width:19px;height:19px}.panel-title h2>[data-pixel]{min-width:0}.panel-title h2{min-width:0}.stripes{height:16px;width:47px;flex:none;background:repeating-linear-gradient(135deg,transparent 0 8px,#d6975577 8px 13px,transparent 13px 17px)}.inner{padding:13px}.subline{display:flex;align-items:center;justify-content:space-between;color:var(--muted);font-size:10px;letter-spacing:.8px;margin-bottom:12px;gap:10px}.status{display:inline-flex;align-items:center;gap:6px;color:var(--green);font-size:10px;letter-spacing:.5px;white-space:nowrap}.status:before{content:'';height:7px;width:7px;background:currentColor;box-shadow:2px 2px 0 #0f1a0c}.status.off{color:#db8067}.status.wait{color:var(--amber)}.machine-table{width:100%;border-collapse:collapse;table-layout:fixed;text-align:left}.machine-table th{font-size:10px;color:var(--gold);background:#343824;border-bottom:2px solid #615338;padding:9px 8px;letter-spacing:.5px}.machine-table th:nth-child(1){width:36%}.machine-table th:nth-child(2){width:26%}.machine-table th:nth-child(3){width:21%}.machine-table th:nth-child(4){width:17%}.machine-table td{padding:12px 8px;border-bottom:1px solid #45432e;vertical-align:middle}.machine-table tr:last-child td{border-bottom:0}.machine-table tbody tr:nth-child(2n){background:#25291c}.machine-table tbody tr:hover{background:#303522}.unit{display:flex;gap:9px;align-items:center;min-width:0}.avatar{width:34px;height:38px;object-fit:contain;border:1px solid #8b6941;flex:none;background:#2c291b}.unitname{font-size:12px;font-weight:bold;overflow-wrap:anywhere;color:#f6e2aa;display:block}.role{display:block;font-size:10px;color:#d4ac65;margin:3px 0}.detail{color:var(--muted);font-size:10px;line-height:1.4;display:block}.memory{font-size:12px;font-weight:bold;color:#e9d9ac;white-space:nowrap}.memory span{font-weight:normal;color:var(--muted);font-size:10px}.gpu{font-size:11px;line-height:1.3;color:#f2e0b5}.layers{font-size:11px;color:var(--gold);margin-top:5px}.table-foot{border-top:1px dashed #625233;margin-top:9px;padding-top:10px;display:flex;justify-content:space-between;gap:10px;color:var(--muted);font-size:10px}.deploy-head{display:flex;gap:10px;align-items:center;margin-bottom:13px}.deploy-head svg{width:30px;height:30px;color:var(--gold);flex:none}.deploy-head b{display:block;font-size:15px;margin-bottom:4px}.deploy-head small{font-size:10px;color:var(--muted)}.field-label{font-size:10px;letter-spacing:1px;color:var(--gold);display:block;margin:0 0 6px;font-weight:bold}.select{width:100%;padding:11px 9px;background:#13180f;color:var(--cream);border:2px solid #806439;font-size:12px;outline:none}.mini-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin:9px 0 13px}.mini{border:1px solid #605137;padding:8px;background:#282c1e}.mini small{display:block;color:var(--gold);font-size:9px;line-height:1.2;min-height:22px}.mini b{font-size:16px;letter-spacing:-1px;white-space:nowrap}.scheduler{border:1px solid #73613b;padding:11px;background:#26291c}.schedule-row{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.schedule-row label{font-size:11px;display:flex;align-items:center;gap:5px;white-space:nowrap}input[type=checkbox]{accent-color:#a92c20;width:14px;height:14px;margin:0}.schedule-row select{background:#171b12;border:1px solid #8a6e3f;padding:7px;color:var(--cream);font-size:11px;flex:1;min-width:85px}.btn{background:#303424;color:var(--gold);border:2px solid #927340;box-shadow:2px 2px 0 #10120c;padding:10px 9px;font-weight:bold;font-size:11px;text-transform:uppercase;letter-spacing:.3px}.btn.small{padding:7px 8px;font-size:10px}.btn.red{background:#ad3124;border-color:#e7aa64;color:#ffe6a9}.btn.gold{background:#d4ab5b;color:#2c2516;border-color:#f4d18b}.workers{display:flex;flex-wrap:wrap;gap:5px;margin:12px 0}.chip{border:1px solid #5e7640;padding:4px 6px;background:#242e1a;font-size:9px;text-transform:uppercase;color:#c3d78e}.chip.off{border-color:#7f4935;background:#34241b;color:#d08b70}.actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:11px}.actions .btn{min-height:40px}.actions .red,.actions .gold{font-size:12px;min-height:48px}.notice{font-size:11px;line-height:1.5;color:#b6b698;margin-top:12px;padding:8px 9px;border-left:3px solid #b18c4e;background:#1a1e14}.notice.warn{border-left-color:#c97c4a;color:#e8b383}.notice.good{border-left-color:var(--green);color:#c4d894}.bottom{display:grid;grid-template-columns:minmax(0,1.72fr) minmax(300px,1fr);gap:13px;margin-top:15px}.terminal{height:129px;overflow:auto;background:#141910;border:1px solid #4c5234;padding:10px;font-size:11px;line-height:1.7;color:#b3c18c}.terminal .time{color:#827e60}.terminal .warn{color:#e0a774}.terminal .ok{color:#b1d27b}.loadrow{display:grid;grid-template-columns:116px 1fr 50px;align-items:center;gap:8px;margin:9px 0;font-size:10px;color:#cbc8a4}.loadrow .bar{margin:0;height:10px}.loadrow span:last-child{text-align:right;color:var(--gold)}footer{display:flex;justify-content:space-between;gap:10px;color:#837f64;font-size:10px;letter-spacing:.8px;margin-top:17px;padding-top:10px;border-top:1px dashed #605137}.pixel-svg{fill:currentColor;shape-rendering:crispEdges}.crisp .hero-art,.crisp .poster img,.crisp .avatar,.crisp .emblem{image-rendering:auto}.crisp .poster:after{display:none}.muted{color:var(--muted)}.mobile-only{display:none}@media(min-width:1600px){.issue{display:block}}@media(max-width:1120px){.shell{padding:13px 14px 23px}.main,.bottom{grid-template-columns:minmax(0,1.45fr) minmax(290px,1fr)}.metric{padding:11px 8px}.metric-top{font-size:9px}.machine-table th,.machine-table td{padding-left:5px;padding-right:5px}.avatar{width:27px;height:32px}.unit{gap:6px}.unitname{font-size:11px}.panel-title .pixel-svg{height:12px}.stripes{width:25px}.schedule-row .btn{flex:1}}@media(max-width:900px){.poster{width:58px}.shell{margin-left:58px}.main,.bottom{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(3,1fr)}.metric{min-height:96px}.hero{min-height:112px}.hero h1 .pixel-svg{max-height:37px}.panel-title .pixel-svg{height:15px}.machine-table th,.machine-table td{padding-left:8px;padding-right:8px}}@media(max-width:550px){.poster{width:100%;height:92px;bottom:auto;opacity:.5;border:0}.poster img{object-position:center 15%}.shell{margin-left:0;padding:9px 9px 20px}.topline{font-size:9px}.mode{gap:6px}.hero{gap:9px;padding:13px 10px;min-height:90px}.emblem{width:39px;height:44px}.hero h1{margin-bottom:7px}.tagline{font-size:9px}.hero-art{width:75%}.metrics{gap:6px;margin:10px 0;grid-template-columns:repeat(2,1fr)}.metric{min-height:86px}.metric:last-child{grid-column:span 2}.metric strong{font-size:24px}.main,.bottom{gap:10px}.inner{padding:9px}.panel-title{padding:10px 8px;gap:6px}.panel-title .pixel-svg{height:12px}.machine-table th:nth-child(1){width:39%}.machine-table th:nth-child(2){width:29%}.machine-table th:nth-child(3){width:15%}.machine-table th:nth-child(4){width:17%}.machine-table th,.machine-table td{padding:9px 3px;font-size:9px}.avatar{display:none}.memory{font-size:10px}.memory span,.gpu,.detail,.role,.status{font-size:9px}.status{gap:3px;letter-spacing:0}.status:before{width:5px;height:5px}.unitname{font-size:10px}.table-foot,footer{font-size:9px;letter-spacing:0}.loadrow{grid-template-columns:100px 1fr 45px}}.monitor-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 14px}
 .monitor-card{min-width:0}
@@ -142,6 +142,91 @@
 .preview-meta{font-size:9px;color:var(--muted);margin:6px 0 0;overflow-wrap:anywhere}
 .factory-stage-row{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:10px;color:var(--muted);margin:4px 0 8px}
 @media(max-width:900px){.factory-grid{grid-template-columns:1fr}.layer-indicators{grid-template-columns:1fr}}
+
+/* —— Radio Room: dedicated full-viewport chat application —— */
+body.radio-mode{overflow:hidden}
+body.radio-mode .poster{display:none}
+body.radio-mode .hero,body.radio-mode #liveInference,body.radio-mode .ops-strip,body.radio-mode footer{display:none!important}
+body.radio-mode .shell{margin-left:0;max-width:none;height:100vh;height:100dvh;padding:7px 14px 10px;display:flex;flex-direction:column;overflow:hidden}
+body.radio-mode .topline{padding:0 0 5px;flex:none}
+body.radio-mode .nav{margin:4px 0 8px;padding-bottom:6px;flex:none}
+body.radio-mode #backendRelease{margin:0 0 6px;flex:none}
+.view#view-radio.active{display:flex;flex-direction:column;flex:1;min-height:0}
+body.radio-mode .radio-room{flex:1;min-height:0;height:auto;display:flex;flex-direction:column;border:2px solid var(--edge);border-top-color:var(--gold);background:var(--panel);box-shadow:4px 4px 0 #0b0d08;overflow:hidden}
+.radio-topbar{display:flex;align-items:center;justify-content:space-between;gap:10px 16px;flex-wrap:wrap;padding:10px 13px;background:repeating-linear-gradient(0deg,#8e271e 0 4px,#922a20 4px 5px);border-bottom:2px solid var(--gold);min-height:50px;flex:none}
+.radio-heading{display:flex;align-items:center;gap:10px;min-width:0}
+.radio-heading>[data-icon]{width:20px;height:20px;flex:none;color:#eac57e}
+.radio-heading>[data-icon] svg{width:20px;height:20px}
+.radio-heading h2{margin:0;font-size:17px;letter-spacing:1px;line-height:1.1;min-width:0}
+.radio-heading h2 .pixel-svg{height:15px;width:auto;max-width:150px}
+.radio-heading .stripes{height:14px;width:36px}
+.radio-controls{display:flex;align-items:center;gap:9px 13px;flex-wrap:wrap;min-width:0}
+.radio-field{display:flex;align-items:center;gap:6px;font-size:9px;letter-spacing:.8px;color:#f1c980;font-weight:bold;min-width:0}
+.radio-select{background:#13180f;color:var(--cream);border:2px solid #927340;padding:6px 8px;font-size:11px;max-width:min(38vw,300px);min-width:120px;text-overflow:ellipsis}
+.radio-summary{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+.radio-devices{font-size:10px;color:#ecd9a8;letter-spacing:.3px;white-space:nowrap}
+.radio-actions{display:flex;gap:6px;flex-wrap:wrap}
+.radio-info-strip{display:flex;justify-content:space-between;align-items:center;gap:7px 16px;flex-wrap:wrap;padding:8px 13px;background:#1d2117;border-bottom:1px solid #45432e;font-size:11px;color:var(--muted);flex:none}
+.radio-info-strip #chatWith{min-width:0;overflow-wrap:anywhere}
+.radio-meters{display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap}
+.radio-meter{display:flex;align-items:center;gap:6px;min-width:0}
+.radio-meter small{font-size:9px;color:var(--gold);letter-spacing:.6px;font-weight:bold}
+.radio-meter b{font-size:11px;color:var(--cream);white-space:nowrap;font-weight:bold}
+.radio-meter .bar{width:78px;margin:0;height:8px}
+.radio-meter .bar.warn i.on{background:#df6d4c}
+.radio-notice{margin:8px 13px 0;flex:none}
+.radio-notice[hidden]{display:none}
+.radio-body{display:flex;flex:1;min-height:0;position:relative}
+.radio-sidebar{display:none;width:250px;flex:none;flex-direction:column;gap:8px;border-right:2px solid #4c5234;background:#171b12;padding:10px;overflow:auto}
+.radio-room.history-open .radio-sidebar{display:flex}
+.radio-history-list{display:flex;flex-direction:column;gap:6px}
+.radio-history-item{width:100%;text-align:left;background:#22261a;color:var(--cream);border:1px solid #51472f;padding:7px 8px;font-size:10px;line-height:1.4;overflow-wrap:anywhere}
+.radio-history-item.active{border-color:var(--gold);box-shadow:inset 0 0 0 1px #8e6e3c}
+.radio-history-item small{display:block;color:var(--muted);font-size:9px;margin-top:3px}
+.radio-conversation{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;position:relative}
+.radio-room .transcript{flex:1;min-height:0;max-height:none;overflow:auto;background:#141910;border:0;border-bottom:1px solid #4c5234;padding:18px clamp(12px,3vw,34px);margin:0;scroll-behavior:smooth;overscroll-behavior:contain}
+.radio-room .bubble{margin:0 auto 16px;padding:14px 16px;max-width:min(940px,100%);border:1px solid #4a5236;background:#1c2116;font-size:15px;line-height:1.62;white-space:normal;box-shadow:2px 2px 0 #0c0e09;overflow-wrap:anywhere}
+.radio-room .bubble.user{border-color:#7a5a34;background:#2a2418}
+.radio-room .bubble.error{border-color:#a35a40}
+.bubble-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;font-size:9px;letter-spacing:1px;color:#d4ac65;text-transform:uppercase}
+.bubble-sig{color:#e6b96c}
+.radio-room .bubble .msg-content{font-size:15px;line-height:1.62;white-space:pre-wrap}
+.radio-room .bubble .meta{margin-top:9px;font-size:10px;color:var(--muted);letter-spacing:.3px}
+.msg-content code.inline-code{background:#10140d;border:1px solid #4e5438;padding:1px 4px;font-size:13px;color:#f0dfae}
+.code-block{margin:10px 0;border:1px solid #4e5234;background:#0f130c;white-space:normal;overflow:hidden}
+.code-head{display:flex;justify-content:space-between;align-items:center;gap:8px;background:#272c1d;border-bottom:1px solid #454a31;padding:4px 8px;font-size:9px;color:var(--gold);letter-spacing:.6px;text-transform:uppercase}
+.code-copy{background:#303424;color:var(--gold);border:1px solid #6b5a38;padding:3px 7px;font-size:9px;letter-spacing:.4px;text-transform:uppercase;cursor:pointer}
+.code-block pre{margin:0;padding:11px 12px;overflow:auto;font-size:13px;line-height:1.55;color:#e9e2c5;font-family:'Courier New',monospace;tab-size:2}
+.code-block code{display:block;white-space:pre;font-family:inherit}
+.tok-keyword{color:#ffd27a;font-weight:bold}
+.tok-string{color:#b7d98a}
+.tok-comment{color:#8b9172;font-style:italic}
+.tok-number{color:#e6a875}
+.tok-fn{color:#9dd0e0}
+.msg-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;opacity:.9}
+.msg-btn,.attach-remove{background:#252a1b;color:var(--gold);border:1px solid #6b5a38;padding:4px 7px;font-size:9px;letter-spacing:.5px;text-transform:uppercase;cursor:pointer}
+.msg-attachments,.composer-attachments{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
+.composer-attachments{margin:0 0 7px}
+.attach-chip{display:inline-flex;align-items:center;gap:5px;border:1px solid #6e5b39;background:#242a1b;color:#e8d9ab;padding:4px 6px;font-size:10px;max-width:100%;overflow-wrap:anywhere}
+.attach-remove{padding:1px 5px;line-height:1.2}
+.radio-room .chat-form{display:block;padding:12px clamp(12px,3vw,28px) calc(12px + env(safe-area-inset-bottom));background:#1b1f15;border-top:1px solid #45432e;margin:0;flex:none}
+.composer-row{display:flex;align-items:flex-end;gap:9px;flex-wrap:wrap}
+.radio-room .chat-form textarea{flex:1;min-width:210px;min-height:48px;max-height:180px;resize:vertical;padding:11px 12px;background:#13180f;color:var(--cream);border:2px solid #806439;font:inherit;font-size:15px;line-height:1.5;outline:none}
+.radio-room .chat-form textarea:focus-visible{outline:2px dashed #fff0ad;outline-offset:2px}
+.composer-buttons{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.composer-buttons .btn{min-height:42px}
+.attach-btn{position:relative;overflow:hidden;display:inline-flex;align-items:center;justify-content:center;min-height:42px;cursor:pointer}
+.attach-btn input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.attach-btn.disabled{opacity:.45;pointer-events:none;cursor:not-allowed}
+.composer-hint{display:flex;justify-content:space-between;gap:5px 12px;flex-wrap:wrap;margin-top:6px;font-size:10px;color:var(--muted);letter-spacing:.2px}
+.radio-empty{padding:42px 14px;text-align:center;color:var(--muted)}
+.radio-empty-title{font-size:14px;letter-spacing:1.5px;color:var(--gold);margin-bottom:7px}
+.radio-jump{position:absolute;right:20px;bottom:170px;z-index:4;box-shadow:2px 2px 0 #070905}
+.radio-jump[hidden]{display:none}
+.typing{display:inline-block;color:var(--gold);animation:radio-blink 1s steps(2,start) infinite}
+@keyframes radio-blink{to{visibility:hidden}}
+@media(max-width:900px){.radio-sidebar{position:absolute;inset:0 auto 0 0;z-index:8;width:min(84vw,290px);box-shadow:4px 0 0 #070905}.radio-select{max-width:46vw}.radio-room .transcript{padding:13px 11px}.radio-heading h2 .pixel-svg{max-width:120px}}
+@media(max-width:550px){body.radio-mode .shell{padding:5px 6px 5px}body.radio-mode .topline{font-size:8px;gap:5px}body.radio-mode .topline .mode{gap:5px;flex-wrap:wrap;justify-content:flex-end}body.radio-mode .nav{gap:4px;margin:3px 0 5px;padding-bottom:4px}body.radio-mode .nav button{padding:5px 6px;font-size:8px}.radio-topbar{padding:8px;gap:7px;min-height:0}.radio-heading{width:100%;justify-content:space-between}.radio-heading h2{font-size:14px}.radio-heading h2 .pixel-svg{height:12px;max-width:110px}.radio-controls{width:100%;gap:7px}.radio-field{flex:1;min-width:0}.radio-select{flex:1;max-width:none;min-width:0;width:100%}.radio-summary{width:100%;justify-content:space-between;gap:5px}.radio-devices{white-space:normal;font-size:9px}.radio-actions{width:100%}.radio-actions .btn{flex:1;min-height:36px}.radio-info-strip{padding:6px 8px;gap:5px;font-size:10px}.radio-meters{gap:5px 9px}.radio-meter .bar{width:52px}.radio-meter b{font-size:10px}.radio-notice{margin:6px 8px 0}.radio-room .transcript{padding:9px 7px}.radio-room .bubble{font-size:14px;padding:10px 11px;margin-bottom:10px}.radio-room .bubble .msg-content{font-size:14px;line-height:1.55}.code-block pre{font-size:12px;padding:9px}.radio-room .chat-form{padding:8px 8px calc(8px + env(safe-area-inset-bottom))}.radio-room .chat-form textarea{min-width:0;width:100%;font-size:16px;min-height:46px}.composer-row{gap:6px}.composer-buttons{width:100%;gap:5px}.composer-buttons .btn,.attach-btn{flex:1;min-width:calc(50% - 5px);min-height:40px;padding:8px 6px}.composer-hint{font-size:9px}.radio-jump{right:10px;bottom:168px}.radio-sidebar{width:min(88vw,280px)}}
 </style></head><body>
 <aside class="poster" aria-hidden="true"><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAADwCAMAAABFTdYdAAABCGlDQ1BJQ0MgUHJvZmlsZQAAeJxjYGA8wQAELAYMDLl5JUVB7k4KEZFRCuwPGBiBEAwSk4sLGHADoKpv1yBqL+viUYcLcKakFicD6Q9ArFIEtBxopAiQLZIOYWuA2EkQtg2IXV5SUAJkB4DYRSFBzkB2CpCtkY7ETkJiJxcUgdT3ANk2uTmlyQh3M/Ck5oUGA2kOIJZhKGYIYnBncAL5H6IkfxEDg8VXBgbmCQixpJkMDNtbGRgkbiHEVBYwMPC3MDBsO48QQ4RJQWJRIliIBYiZ0tIYGD4tZ2DgjWRgEL7AwMAVDQsIHG5TALvNnSEfCNMZchhSgSKeDHkMyQx6QJYRgwGDIYMZAKbWPz9HbOBQAAAAVFBMVEXim1bKg022RSOTSyurNRymKxqdKxl8LRuWIhZ+HRNsHRNsGBBTGg89GA0wGxApGQ+BFBBlFQ5TFA1SEApGFAw/FQxDEAo3FQ0wFQw0EgsrEwwiEg2PksQaAAAN80lEQVR4nH2ai6KbrBKFVQxExLhBEDXv/55nzXCRJP0Pbfdud76uGYZhuGj3/mjXdeFL8Ftt3vsQYozdN4d2Gpcg51wCl0/wys0TkEG0RHafDAvyxwUj0Ffwi7OubQTGo7u+224sNeD5u3FQ/AXPxN3NEBivb/Dc7Q9ozHL8gm5G+yaX6wfc59xA5O/G+JPBA+2ibyeamb+bZcsA+XP+gq9+nqbph4Tg1SXkzKD9+/sBTfgBz33+BbU5GWy5005/2fTf3x99xS8LQ9+gZ0G0P2rp++wIXD/A3Sbio9mdnP9QDNv8y837mcFILaBB8Jf7cy0YuO37P7h5Z8sMJgjtH4LTlgRBdoQxuf2nYAbBMPhvwT0NGcA9t/8QLJI3+B+CP+C/BC1/EiLHp6uCz+fzH4YDlYkEes+Cz2dDctqwYYQkg57b/Mztb5o3Jnb6/7tWQghllvMAiPKSBZ9/RHkj+h6f7vjedV3f07+WjouMZWyyW/6wYwB/hNKYhAq6CWRBJIphCXyqwPfKUi3bueolRXj4ABcEYcq6zeF/DND33G9wx9Ghbtnn4/G0nuXEjJK4m76XJJd7nUBr/yC3+Y30xsnClur6ia2mgCcQFWGauKtD1w2jtN5r2N9I7Bu0u0+BGMdxBtf3PMq+BjyDG2F9PwCDY5vqBtiFHI9E4M6cBG7UieGBJqXe98T54iG+xgQS148PBvWuRT8Sh5BRFdIIUcggReyRmt4R59HuWGbsJB8j+fLUjsGrI+45zwjlZIUcJCoIiu409GUghfYAV7gnkVAY7HkelFBbOI2aVB7rjBoC+5ESz86bHaVScE+ND0S0NwgtPKZ49IJqOPvu3e6kRNi9E+Mw4lOzpaHmnOvFa+1yLOxD+hNJIvphGPp+np5PZCQFUyCbhHp1mRtHhzkUMSoAOymlQtWhqCM/hD9frzQVNjlOmJdH4AEaemSTM0J5CCpKd5PnzDaN6C4KmhBWjiMlP4UH35AqkqaNMARu8+O5xSUEo7yGYJ0LA6IMD5nsMLeslI5nsPdmoD63DYZ7hVWTFCc5M4emqSufoFKG8gygkZNPWDzV8ENq3lOg7G3T02a9GAh8yKG13lNXoBhmaYvhxcN0KgU3SwODDnXu+dz2PC9RWsZSW8amN8oo01mka9h5QP2m5fj4AunnS0Sxn+TG44l5IyZEe3zIRGYQBYXq1NI99e5db2nS0/TihlA/n33uCtco+EjJpXvbi30bCkmzTd4DJMyOXk/oiepVJzDvuwxS4koav9xplLSlQ20CojpFnt5gN8p+rOURTnbY1ASPZBFGa6TKLfmQD9k3ICeu6pGE9P/n58gdH1JNGBsw1XCRMrBTM4NAMJQoHZybNDKmw3B4432u185Nj9JkaggNdj5LVqSJqHm2bkrKhKlJz1TCdlqRzhvMxWvfNBPYtKYihaTi9boinuZxKWM+/5V2oyGeBUSAgrfKbZh4pbVgzGBKxWmk+uG+yQqGBIZd8UCIzX81rrjVNIzLNE/1L0ngqzNZsYD9v0EUUtpl47fDiHBasfGyqa/gG2OpuDMm5SFl4jRPIq2pCURpBYhsYNsWo5Fsj3Vq9xt3HXPheHf4nOe/TslCkkMt4Ig95gySYmHwMfvFK3CPlNO1TglP5ZGyxyTwMTkqYwUYsredxljlfLwSCOtuvG3LFAAknc35KF4F3DdRwX7jUeq1c6Jk+JLBZ0B9eowymVTGKnyMUPYFNBnEkmCG6mSPIxKyGmEvRaqCD3cG0YB5bEQBl2L6oWPUQxmcTqQjjy4VYDGqAX1fwZ4w40TlRAHlFrBqDTXUio4nRdAsNF1zeAhUfQlQJ3DmYA85adCX7KO0DslkWtvGYS3mXdeCvlx5CGc6VsXYN7bd1icQZTnSWSENdQK5nGXbKhkWS1yO9crhoXMggaartnO5NSG+XscRDXUGWwA6JtIWvx8aECvbrjWDhsEnHz4ZFHcu9uq4nJocgYvWBM4JxIl3we4ozwe1HKeWj6cBGDSDUz7NLuxkz4pqeR1eoeSS5ahRw32XDXu/HMdrwS4IoFjwKbJX6nNdV+xcCSTDhrZ4CmAUHU0sAycG4g5wUanJAkx6CNoC7gUnIfgCh62kieAOw+DSGQKxQRPoS+B9pDgibRiEeb1e67qrJ/ZyJiaQFkIUC67jIl6acpj6+1oPLXH+M/4i0KsBGSU4+4SC99hMKf/iZuQTu0MT3wDhodhyZi/XunoxDGJZV+KiAogoIntQhMygdjZK1taFOMNy68s8GAxvgDRRdaR920IfJu4gQfxRWOdh+WDQD4N5ZQ0OzGAOUiMPsSGAi/4CuNBex3Mk6CPa+Ohs94UqTH0hQSiyxKv4BMNqyeJaDgSy4NXhE/Qxg+SgikxhK4HRQRJOOoI7qXTdGoq5NS5apH0Dddrg0HzFTukiwg5CHKMryjZkAujpJiF2u6guwkFMYM37s8Rp7GB1ABhjB5UxDRc5qMmzCipkxFNjyTyW2InSl0ipdWP0xZwINzbh1+Ijlo8MmgxllBLy9Ng7B5yFPUD8UBLoRUuN9NtEzZYxrSuI/TxbzIbZRaQyXNwOzLMMqoBMvbtamjoAqh0zhK5dWJHDdoP5L2aFi/qgUcpgRoZWFKUzvnAmceR+A2Jzd3cEzqBQYAJq9PlFll2oim1clDkp62hiWfCwbG6wr3rKH+tBHPJb+td6eZTpwAG/BeFZIGZhcFEKJSAa1H2A8gax4qOsrAcAqiWrV6hRq9cEXl3tBTa8NFVW5KLwGUS2HI5ALOw5LIoLzSui2FGoiVuNprqlUVAwazrOFMHYipGk2Mvk4mrMhXwgELOGRyZhcF7ksePorAYl8zAEUgEYhF4YQ57lQUmTFz+gIGqqZSdAvaQfL6qMHk9rAqkQLZPm0vPu0jxdTZ1PMiQOI4OVyFCJWt4FRNrW7MLsvNupUy1LIKJS7Y7ibLjD09mZBLOivtNVt4KHIfBicKWF5OZkWD8to+i9s6K/7cLDowWDAhgSaFqsDF5uF1m2VwJFy2GetO1gyxn8nHjnh2Ag8Hx/gVi4P2O4Xk5jibla8EFbPTmq+GGZXNR7A5bDxpeHa4RlcxYQZw0JQZxHHreH9EkSDHxDnkAgI59cTMtdKdrnu4BPAlGqG0H+BNFGV7brXUwTiHMlHCiC17W+IXoZPesz6xHIjY5MRwPSFbmdZ1e5DJKH+CEg4ugv63XO87xX7t3RbSyRKl1KJxBCl59nm2JDy8eVQdS37xt0N8+eLR9xoTuADHIcPi7GLQTxszOgOoYKqvAtGKx15/v0hi/OYzI9oQJ/g6hh+7lg+lOhWLKPk/LfXMQmd8MUnLhQ0FUT3VFhpMo9e24H+qxZA6DnoxSByjCXLuTzHf9UmnZ8giRQ0+qUQPqCX3QvdXMF1NofDYgWtKLxZ27zN2izILPHCbl8V4EpuPkKzlUwNV8wvgtNR006kgKMDZbkJP9OnOcrXwJdY5m8kymbiNvyJSnQbrYkyPfskeTygT5xrhyOsVWY3VFBLAm1TeVpkzN0BRA7GwqGo88v53j1INDF2vw3Z+2sE4glzt+g/uI4DfhxCik2gnTxkPrBclNJiqQYq4dGPm49ugVkcNbWJbC0Xd127VTGcEqZ24JFUFeskGlhL1xQqHuoLcreY13BRhG7daqSPHwf3DeIJYnrmsyl6BdcFhbcSpdbwU8wLGD5CuBRBYsDDM43GIKT6SKoyjZg7jVA/NLc4+beqHWSFA8Gd5M4maovKNl4iXMUJjZA7/LtUvWxIYlbjni+u+B1xgr4EUtwJ7LhoEWTVoX7aiuJFlDp/bxOBpNfhXpkF0tf6KHUEUO8PsH7wixPa0/PcM7dH2VBki1UgoOqwzM9+P1k8CmL1Y/BsfvOlYEura6sWFXrHzm59DiBNus+NmD+PPdH2ZAqAgzTiTotSDwaxT36l9Q+5OSjs7rzZ15dk72aDZBb7qlJ4FGWYdmOifZ7qBw9/3XhejedeWZy8o1edPTclRe67lnKHKtOs73lIGipUFzXx+rK3vFOuhHUAMP1uQxjKHaUJd8Y9nrmJfZWJJQeCplPEDUPu8fjBklPbyFAcAuhEZxoKbhacMK0WLyD4N3n3XKN2g/eOiTTEz1VIME21htXMyxCBZxoKNA8B7dygQskFqErg0o7vzBI25IqGHyqo1iMeCPUKUN3hSgCCz3jvvu8p1WY+pxAk+7/MWstPapuQsNgsfzuMocuUygqGPKyTnuNpLgwtgQEF6NVwGBSqXdn2gV9gOhKBX0SnPa0I8gge0jDuscvQR2Oajq56C0JVrAI0pH5CwRHu4zABbgK+vM2nR6P0IsH1OfkcA4NLDN4KyYPqc8pUplDn78V+U0GV0NaQP8N0qDMNoM5G1Kfjw/Qs6BJT3OWsBVBcyaw+siC85Yf+yAb/u4+t4pIbLK85SdOpcvTfObt1TsnBRJ2xi8fPF2M155M7hs0/DKGyyALzn+c2x+g9wzS9KPHBvA3gbOtW8Dko0/vn9CLL/QbSUSvSYCtlotiBblhiNKLF7nPDcgvrJjM2ftNj/0LzIL5ucT9Bsd2foHpJRVyEK152WS/+/IBcnON5fwuw/UJuhukUNEEP+v4NaBpBS2Hdf//oC2v17hYu9KCyfLWvIHjbw8bMAlurgH3g5bV4wv8FeQC8aXorMtPfVtBLPv3CSODeWfcGnYEnv8A9y/Q8ws/P+DG42fS61FwBNOx7XM5adK+FCB4V9+1KtP5G2QXm7eytg+ugDd3v5N18otLJY4J/B+bpRggMRoTgAAAAABJRU5ErkJggg==" alt=""></aside>
 <main class="shell">
@@ -236,11 +321,48 @@
 </section>
 
 <section class="view" id="view-radio" data-view-panel="radio">
-<section class="panel radio-room"><div class="panel-title"><h2><span data-icon="terminal"></span><span data-pixel="RADIO ROOM">RADIO ROOM</span></h2><div class="stripes" aria-hidden="true"></div></div><div class="inner">
-<div class="subline"><span id="chatWith">Load a model, then send a message.</span><span class="status wait" id="chatStatus">STANDBY</span></div>
-<div class="transcript" id="transcript" role="log" aria-live="polite"></div>
-<form class="chat-form" id="chatForm"><input id="chatInput" type="text" placeholder="Message the loaded RPC model" autocomplete="off"><button class="btn red" id="chatSend" type="submit">Send</button><button class="btn" id="chatClear" type="button">Clear</button></form>
-</div></section>
+<section class="panel radio-room" id="radioRoom" aria-label="Radio Room chat">
+<header class="radio-topbar">
+  <div class="radio-heading"><span data-icon="terminal"></span><h2><span data-pixel="RADIO ROOM">RADIO ROOM</span></h2><div class="stripes" aria-hidden="true"></div></div>
+  <div class="radio-controls">
+    <label class="radio-field" for="radioModel"><span>MODEL</span><select id="radioModel" class="radio-select" aria-label="Chat model"><option value="">No model loaded</option></select></label>
+    <div class="radio-summary" aria-live="polite"><span class="status wait" id="chatStatus" role="status">STANDBY</span><span class="radio-devices" id="radioDevices">Waiting for device telemetry</span></div>
+    <div class="radio-actions"><button type="button" class="btn small" id="chatHistoryToggle" aria-expanded="false" aria-controls="radioHistoryPane">History</button><button type="button" class="btn small gold" id="chatNew" title="Start a new conversation">New conversation</button></div>
+  </div>
+</header>
+<div class="radio-info-strip">
+  <span id="chatWith">Load a model, then send a message.</span>
+  <div class="radio-meters" aria-label="Generation telemetry">
+    <div class="radio-meter"><small>CONTEXT</small><b id="radioContext">~0 / — tok</b><div class="bar radio-meter-bar" id="radioContextBar" aria-hidden="true"></div></div>
+    <div class="radio-meter"><small>SPEED</small><b id="radioSpeed">— tok/s</b></div>
+    <div class="radio-meter"><small>CHANNEL</small><b id="radioChannel">—</b></div>
+  </div>
+</div>
+<div class="notice warn radio-notice" id="radioNotice" role="status" aria-live="polite" hidden></div>
+<div class="radio-body">
+  <aside class="radio-sidebar" id="radioHistoryPane" aria-label="Conversation history">
+    <div class="field-label" style="margin:0">CONVERSATION HISTORY</div>
+    <div id="chatHistoryList" class="radio-history-list"></div>
+  </aside>
+  <div class="radio-conversation">
+    <div class="transcript" id="transcript" role="log" aria-live="polite" aria-label="Conversation transcript" tabindex="0"></div>
+    <button type="button" class="btn small radio-jump" id="chatJump" title="Jump to latest message" hidden>↓ Latest</button>
+    <form class="chat-form" id="chatForm">
+      <div class="composer-attachments" id="chatAttachments" hidden></div>
+      <div class="composer-row">
+        <textarea id="chatInput" rows="1" placeholder="Message the loaded RPC model · Enter to send" autocomplete="off" aria-label="Message"></textarea>
+        <div class="composer-buttons">
+          <label class="btn small attach-btn" id="chatAttachLabel" title="Attach a text, PDF, or DOCX file for text extraction">Attach<input id="chatFile" type="file" multiple accept=".txt,.md,.markdown,.json,.csv,.tsv,.log,.py,.js,.ts,.html,.css,.xml,.yaml,.yml,.ini,.toml,.sh,.c,.h,.cpp,.go,.rs,.java,.sql,.pdf,.docx"></label>
+          <button class="btn gold" id="chatSend" type="submit">Send</button>
+          <button class="btn red" id="chatStop" type="button" title="Stop generation" disabled>■ Stop</button>
+          <button class="btn" id="chatRegenerate" type="button" title="Regenerate last response" disabled>↻ Regenerate</button>
+        </div>
+      </div>
+      <div class="composer-hint"><span>Enter to send · Shift+Enter for a new line</span><span id="chatAttachNote">Attachments are extracted to text via /api/extract</span></div>
+    </form>
+  </div>
+</div>
+</section>
 </section>
 
 <section class="view" id="view-diag" data-view-panel="diag">
@@ -289,6 +411,24 @@ let jobBusy=false;
 let loadedName='';
 let chatBusy=false;
 const chat=[];
+let chatController=null;
+let chatStopped=false;
+let chatPinned=true;
+let chatSpeedTimer=null;
+let chatAttachments=[];
+let attachmentBusy=false;
+let radioModelSignature='';
+let radioHistory=[];
+let currentConversationId='';
+let radioNoticeTimer=null;
+let radioLiveReply=null;
+const CHAT_SCROLL_THRESHOLD=80;
+const CHAT_HISTORY_KEY='kombinat.radio.history';
+const CHAT_HISTORY_LIMIT=16;
+const CHAT_MAX_CHARS=100000;
+const CHAT_TOKEN_RE_HASH=/(\/\/[^\n]*|\/\*[\s\S]*?\*\/|#[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|[A-Za-z_$][\w$]*)/g;
+const CHAT_TOKEN_RE_PLAIN=/(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|[A-Za-z_$][\w$]*)/g;
+const CHAT_CODE_KEYWORDS=new Set('if else elif for while do switch case break continue return function def class new this self try catch except finally throw import export from as async await yield typeof instanceof in of extends super static const let var true false null undefined none pass lambda with assert del global nonlocal raise struct enum impl trait pub mut fn match loop use mod ref crate int float str bool string void public private protected interface type package go defer chan select map range'.split(' '));
 const LIFECYCLE_STAGES=['QUEUED','VALIDATING_MODEL','CHECKING_RESOURCES','PLANNING_ALLOCATION','CONNECTING_WORKERS','ALLOCATING_BUFFERS','TRANSFERRING_WEIGHTS','INITIALIZING_CONTEXT','VERIFYING_PLACEMENT','RUNNING_CANARY','READY','FAILED','CANCELLED'];
 const LIFECYCLE_LOADING_STAGES=LIFECYCLE_STAGES.slice(0,10);
 let lifecycleLocalStart=0;
@@ -634,6 +774,7 @@ function roleForMachine(m, data){
 }
 
 function setView(name){
+  document.body.classList.toggle('radio-mode', name==='radio');
   document.querySelectorAll('[data-view-panel]').forEach(el=>{
     el.classList.toggle('active', el.getAttribute('data-view-panel')===name);
   });
@@ -641,6 +782,10 @@ function setView(name){
     btn.setAttribute('aria-selected', String(btn.dataset.view===name));
   });
   if(name==='diag'){const box=$('log'); if(box) box.scrollTop=box.scrollHeight;}
+  if(name==='radio'){
+    renderRadio(lastState||{});
+    updateChatJump();
+  }
 }
 
 document.querySelectorAll('.nav [data-view]').forEach(btn=>{
@@ -1962,15 +2107,224 @@ function renderDeploy(data){
   renderChat();
 }
 
-function renderChat(){
+function radioNoticeShow(msg,kind=''){
+  const box=$('radioNotice');
+  if(!box) return;
+  if(radioNoticeTimer){clearTimeout(radioNoticeTimer);radioNoticeTimer=null;}
+  if(!msg){box.hidden=true;box.textContent='';return;}
+  box.textContent=String(msg);
+  box.className='notice radio-notice'+(kind?' '+kind:'');
+  box.hidden=false;
+  if(kind==='good'){
+    radioNoticeTimer=setTimeout(()=>{
+      const again=$('radioNotice');
+      if(again){again.hidden=true;again.textContent='';}
+      radioNoticeTimer=null;
+    },4000);
+  }
+}
+
+function renderProse(text){
+  return esc(text).replace(/`([^`\n]+)`/g,'<code class="inline-code">$1</code>');
+}
+
+function highlightCode(code,lang){
+  const src=String(code==null?'':code);
+  const l=String(lang||'').toLowerCase();
+  const hashComment=!['js','javascript','ts','typescript','css','scss','json','c','cpp','c++','h','java','go','rust','rs'].includes(l);
+  const re=hashComment?CHAT_TOKEN_RE_HASH:CHAT_TOKEN_RE_PLAIN;
+  re.lastIndex=0;
+  let out='',last=0,match;
+  while((match=re.exec(src))!==null){
+    const tok=match[0];
+    if(!tok) break;
+    if(match.index>last) out+=esc(src.slice(last,match.index));
+    let cls='';
+    if(tok.startsWith('//')||tok.startsWith('/*')||(hashComment&&tok.startsWith('#'))) cls='tok-comment';
+    else if(tok[0]==='"'||tok[0]==="'"||tok[0]==='`') cls='tok-string';
+    else if(/^\d/.test(tok)) cls='tok-number';
+    else if(CHAT_CODE_KEYWORDS.has(tok)) cls='tok-keyword';
+    else if(src[match.index+tok.length]==='(') cls='tok-fn';
+    out+=cls?`<span class="${cls}">${esc(tok)}</span>`:esc(tok);
+    last=match.index+tok.length;
+  }
+  out+=esc(src.slice(last));
+  return out;
+}
+
+function renderMessageContent(content){
+  const text=String(content==null?'':content);
+  const fenceRe=/```([^\n`]*)\r?\n([\s\S]*?)```/g;
+  let out='',last=0,match;
+  while((match=fenceRe.exec(text))!==null){
+    if(match.index>last) out+=renderProse(text.slice(last,match.index));
+    const lang=String(match[1]||'').trim();
+    const code=match[2].replace(/\n$/,'');
+    const safeLang=lang.replace(/[^A-Za-z0-9_+#.-]/g,'')||'text';
+    out+=`<div class="code-block"><div class="code-head"><span class="code-lang">${esc(lang||'text')}</span><button type="button" class="code-copy" data-copy-code title="Copy code block">COPY</button></div><pre><code class="language-${esc(safeLang)}">${highlightCode(code,lang)}</code></pre></div>`;
+    last=fenceRe.lastIndex;
+  }
+  if(last<text.length) out+=renderProse(text.slice(last));
+  return out;
+}
+
+function chatNearBottom(box){
+  return box.scrollHeight-box.scrollTop-box.clientHeight<=CHAT_SCROLL_THRESHOLD;
+}
+
+function updateChatJump(){
+  const btn=$('chatJump');
+  if(!btn) return;
+  const box=$('transcript');
+  btn.hidden=!(box&&chat.length>0&&!chatNearBottom(box));
+}
+
+function estimateChatTokens(messages){
+  let total=8;
+  for(const msg of messages||[]){
+    const content=String(msg&&msg.content||'');
+    total+=4+Math.ceil(content.length/4);
+  }
+  return total;
+}
+
+function radioContextLimit(data){
+  const llama=data&&data.llama&&typeof data.llama==='object'?data.llama:{};
+  const info=llama.model_info&&typeof llama.model_info==='object'?llama.model_info:{};
+  const inference=data&&data.inference&&typeof data.inference==='object'?data.inference:{};
+  const candidates=[info.ctx,info.context_length,info.n_ctx,llama.ctx,llama.context_length,inference.ctx];
+  const sel=$('radioModel');
+  const pickId=sel?String(sel.value||''):'';
+  const gguf=Array.isArray(data&&data.gguf_models)?data.gguf_models:[];
+  const chosen=gguf.find(m=>m&&(m.id===pickId||m.name===pickId));
+  if(chosen) candidates.push(chosen.context_length);
+  for(const value of candidates){
+    const n=Number(value);
+    if(Number.isFinite(n)&&n>0) return n;
+  }
+  return null;
+}
+
+function updateRadioMeters(){
+  const estimate=estimateChatTokens(chat);
+  const limit=radioContextLimit(lastState||{});
+  const ctxEl=$('radioContext');
+  if(ctxEl) ctxEl.textContent=limit?`~${estimate.toLocaleString()} / ${Number(limit).toLocaleString()} tok`:`~${estimate.toLocaleString()} tok`;
+  const bar=$('radioContextBar');
+  if(bar){
+    const ratio=limit?Math.max(0,Math.min(1,estimate/limit)):0;
+    bar.className='bar radio-meter-bar'+(ratio>0.85?' warn':'');
+    bar.innerHTML=Array.from({length:14},(_,i)=>`<i class="${i<Math.round(ratio*14)?'on':''}"></i>`).join('');
+  }
+  const speedEl=$('radioSpeed');
+  if(speedEl){
+    const reply=radioLiveReply;
+    if(chatBusy&&reply){
+      let rate=reply.decodeTokS;
+      if(rate==null||!Number.isFinite(Number(rate))){
+        const elapsed=Math.max(0.05,(Date.now()-(reply.startedAt||Date.now()))/1000);
+        const tokens=reply.evalCount!=null?Number(reply.evalCount):Math.max(0,Math.ceil(String(reply.content||'').length/4));
+        rate=tokens/elapsed;
+        speedEl.textContent=rate>0?`~${rate.toFixed(1)} tok/s`:'…';
+      }else{
+        speedEl.textContent=`${Number(rate).toFixed(1)} tok/s`;
+      }
+    }else if(reply&&reply.decodeTokS!=null&&Number.isFinite(Number(reply.decodeTokS))){
+      speedEl.textContent=`${Number(reply.decodeTokS).toFixed(1)} tok/s`;
+    }else{
+      speedEl.textContent='— tok/s';
+    }
+  }
+}
+
+function radioActiveModel(){
+  const sel=$('radioModel');
+  const value=sel?String(sel.value||'').trim():'';
+  return value||loadedName||'';
+}
+
+function radioModelForSend(){
+  return radioActiveModel();
+}
+
+function updateRadioModelSelect(data){
+  const sel=$('radioModel');
+  if(!sel) return;
+  const llama=data&&data.llama&&typeof data.llama==='object'?data.llama:{};
+  const loaded=loadedName||(llama.running&&llama.model?String(llama.model):'');
+  const models=Array.isArray(data&&data.gguf_models)?data.gguf_models:[];
+  const options=[];
+  models.forEach(m=>{
+    if(!m||typeof m!=='object') return;
+    const value=String(m.id||m.name||'').trim();
+    if(!value) return;
+    const label=[m.name||value,m.params||m.approx_params,m.quant,m.ready===true?'ready':(m.ready===false?'missing':'')].filter(Boolean).join(' · ');
+    options.push({value:value,label:label});
+  });
+  if(loaded&&!options.some(o=>o.value===loaded)) options.unshift({value:loaded,label:loaded+' · loaded'});
+  if(!options.length) options.push({value:'',label:'No model loaded'});
+  const signature=loaded+'|'+options.map(o=>o.value+':'+o.label).join('|');
+  if(signature!==radioModelSignature){
+    const previous=sel.value;
+    sel.innerHTML=options.map(o=>`<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
+    if(previous&&options.some(o=>o.value===previous)) sel.value=previous;
+    else if(loaded&&options.some(o=>o.value===loaded)) sel.value=loaded;
+    else sel.value=options[0].value;
+    radioModelSignature=signature;
+  }
+  sel.disabled=chatBusy;
+}
+
+function renderRadio(data){
+  data=data&&typeof data==='object'?data:lastState||{};
+  updateRadioModelSelect(data);
+  const machines=Array.isArray(data.machines)?data.machines:[];
+  const total=machines.length;
+  const online=machines.filter(m=>!machineIsOffline(m)).length;
+  const rpcReady=machines.filter(m=>!m.mobile&&m.worker==='up').length;
+  let serving=0;
+  try{
+    serving=machines.filter(m=>roleForMachine(m,data).label==='SERVING').length;
+  }catch(_){serving=0;}
+  const devices=$('radioDevices');
+  if(devices) devices.textContent=total?`${online}/${total} devices online · ${rpcReady} RPC ready${serving?` · ${serving} serving`:''}`:'Waiting for device telemetry';
+  const channel=$('radioChannel');
+  if(channel) channel.textContent=loadedName||radioActiveModel()||'—';
+  updateRadioMeters();
+}
+
+function renderChat(forceScroll){
   const box=$('transcript');
   if(!box) return;
-  box.innerHTML=chat.map(msg=>{
-    const body=msg.content||'';
-    const meta=msg.meta?`<div class="meta">${esc(msg.meta)}</div>`:'';
-    return `<div class="bubble ${msg.role==='user'?'user':'assistant'}">${esc(body)}${meta}</div>`;
-  }).join('')||'<div class="detail">Silence on the airwaves…</div>';
-  box.scrollTop=box.scrollHeight;
+  const previousTop=box.scrollTop;
+  const shouldStick=chatPinned||forceScroll===true;
+  if(!chat.length){
+    box.innerHTML='<div class="radio-empty"><div class="radio-empty-title">SILENCE ON THE AIRWAVES…</div><div class="detail">Start a new transmission. The loaded model will answer here.</div></div>';
+  }else{
+    box.innerHTML=chat.map((msg,i)=>{
+      const isUser=msg.role==='user';
+      const roleLabel=isUser?'OPERATOR':'RADIO';
+      let attachments='';
+      if(Array.isArray(msg.attachments)&&msg.attachments.length){
+        attachments=`<div class="msg-attachments">${msg.attachments.map(a=>`<span class="attach-chip" title="${esc(a&&a.name||'attachment')}">▣ ${esc(a&&a.name||'attachment')}</span>`).join('')}</div>`;
+      }
+      const display=msg.display!=null?msg.display:(msg.content||'');
+      const body=renderMessageContent(display);
+      const metaBits=[];
+      if(msg.meta) metaBits.push(String(msg.meta));
+      if(msg.model) metaBits.push(String(msg.model));
+      if(msg.stopped) metaBits.push('stopped');
+      const meta=metaBits.length?`<div class="meta">${esc(metaBits.join(' · '))}</div>`:'';
+      const isLastAssistant=!isUser&&i===chat.length-1;
+      const actions=`<div class="msg-actions"><button type="button" class="msg-btn" data-copy-msg="${i}" title="Copy message">COPY</button>${isLastAssistant?`<button type="button" class="msg-btn" data-regenerate="${i}" title="Regenerate response">REGENERATE</button>`:''}</div>`;
+      const typing=chatBusy&&isLastAssistant&&!body?'<span class="typing">▮</span>':'';
+      return `<article class="bubble ${isUser?'user':'assistant'}${msg.error?' error':''}" data-role="${isUser?'user':'assistant'}" data-index="${i}"><div class="bubble-head"><span class="bubble-role">${roleLabel}</span><span class="bubble-sig">${isUser?'▸':'◉'}</span></div>${attachments}<div class="msg-content">${body||typing}</div>${meta}${actions}</article>`;
+    }).join('');
+  }
+  if(shouldStick) box.scrollTop=box.scrollHeight;
+  else box.scrollTop=previousTop;
+  chatPinned=chatNearBottom(box);
+  updateChatJump();
   $('chatWith').textContent=loadedName?`Channel open · ${loadedName}`:'Channel open · type a message now; load a model in Model Factory to transmit.';
   const st=$('chatStatus');
   if(st){
@@ -1981,6 +2335,394 @@ function renderChat(){
   // model; the submit handler explains that instead of locking the field.
   $('chatSend').disabled=chatBusy;
   $('chatInput').disabled=chatBusy;
+  if($('chatStop')) $('chatStop').disabled=!chatBusy;
+  if($('chatRegenerate')) $('chatRegenerate').disabled=chatBusy||!chat.some(m=>m.role==='assistant');
+  if($('chatNew')) $('chatNew').disabled=chatBusy;
+  if($('chatHistoryToggle')) $('chatHistoryToggle').disabled=chatBusy;
+  if($('chatFile')) $('chatFile').disabled=chatBusy||attachmentBusy;
+  const attachLabel=$('chatAttachLabel');
+  if(attachLabel) attachLabel.classList.toggle('disabled',chatBusy||attachmentBusy);
+  renderRadio(lastState||{});
+}
+
+function renderAttachments(){
+  const box=$('chatAttachments');
+  if(!box) return;
+  if(!chatAttachments.length){
+    box.hidden=true;
+    box.innerHTML='';
+    return;
+  }
+  box.hidden=false;
+  box.innerHTML=chatAttachments.map((item,i)=>`<span class="attach-chip" title="${esc(item.name)}">▣ ${esc(item.name)} <button type="button" class="attach-remove" data-remove-attachment="${i}" aria-label="Remove ${esc(item.name)}">×</button></span>`).join('');
+}
+
+function composeWireMessage(typed,attachments){
+  let content=String(typed||'');
+  for(const item of attachments||[]){
+    content+=`${content?'\n\n':''}[Attachment: ${String(item.name||'attachment')}]\n${String(item.text||'')}\n[/Attachment]`;
+  }
+  return content;
+}
+
+function readFileBase64(file){
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onerror=()=>reject(new Error('Unable to read '+String(file&&file.name||'file')));
+    reader.onload=()=>{
+      const raw=String(reader.result||'');
+      const comma=raw.indexOf(',');
+      resolve(comma>=0?raw.slice(comma+1):raw);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function handleAttachmentFiles(files){
+  const list=Array.from(files||[]);
+  if(!list.length) return;
+  if(attachmentBusy){
+    radioNoticeShow('Wait for the current attachment extraction to finish.','warn');
+    return;
+  }
+  attachmentBusy=true;
+  const label=$('chatAttachLabel');
+  if(label) label.classList.add('disabled');
+  const note=$('chatAttachNote');
+  if(note) note.textContent='Extracting attachments…';
+  if($('chatFile')) $('chatFile').disabled=true;
+  try{
+    for(const file of list){
+      if(!file) continue;
+      if(file.size>6*1024*1024){
+        radioNoticeShow(`Attachment ${file.name} is larger than 6 MiB.`,'warn');
+        continue;
+      }
+      try{
+        const base64=await readFileBase64(file);
+        const res=await fetch('/api/extract',{
+          method:'POST',
+          headers:{'Content-Type':'application/json'},
+          credentials:'same-origin',
+          body:JSON.stringify({name:file.name,data:base64}),
+        });
+        const data=await res.json().catch(()=>({}));
+        if(res.status===401||res.status===403){
+          radioNoticeShow('Attachments require administrator sign-in (POST /api/extract). Sign in from the top bar, then attach again.','warn');
+          break;
+        }
+        if(res.status===404||res.status===405||res.status===501){
+          radioNoticeShow('Attachments are not supported by this backend (POST /api/extract unavailable).','warn');
+          break;
+        }
+        if(!res.ok){
+          radioNoticeShow('Attachment failed: '+String(data.error||('HTTP '+res.status)),'warn');
+          continue;
+        }
+        const text=String(data.text||'');
+        if(!text.trim()){
+          radioNoticeShow(`No readable text in ${file.name}.`,'warn');
+          continue;
+        }
+        const total=chatAttachments.reduce((n,item)=>n+item.text.length,0)+text.length;
+        if(total>CHAT_MAX_CHARS-2000){
+          radioNoticeShow('Attachments exceed the maximum message size; remove one or send a shorter file.','warn');
+          continue;
+        }
+        chatAttachments.push({name:String(file.name||'attachment'),text:text,size:file.size||0});
+        renderAttachments();
+        radioNoticeShow(`Attached ${file.name} (${text.length.toLocaleString()} chars extracted).`,'good');
+      }catch(err){
+        radioNoticeShow('Attachment failed: '+String(err&&err.message||err),'warn');
+      }
+    }
+  }finally{
+    attachmentBusy=false;
+    if(label) label.classList.remove('disabled');
+    if(note) note.textContent='Attachments are extracted to text via /api/extract';
+    if($('chatFile')) $('chatFile').disabled=chatBusy;
+  }
+}
+
+function renderConversationHistory(){
+  const list=$('chatHistoryList');
+  if(!list) return;
+  if(!radioHistory.length){
+    list.innerHTML='<div class="detail">No saved conversations yet.</div>';
+    return;
+  }
+  list.innerHTML=radioHistory.map(entry=>{
+    const id=String(entry&&entry.id||'');
+    const title=String(entry&&entry.title||'Conversation');
+    const count=Array.isArray(entry&&entry.messages)?entry.messages.length:0;
+    const stamp=entry&&entry.updated?new Date(Number(entry.updated)).toLocaleString():'';
+    return `<button type="button" class="radio-history-item${id&&id===currentConversationId?' active':''}" data-history-id="${esc(id)}">${esc(title)}<small>${esc(String(count))} messages${stamp?' · '+esc(stamp):''}</small></button>`;
+  }).join('');
+}
+
+function saveRadioHistory(){
+  if(!chat.length){
+    renderConversationHistory();
+    return;
+  }
+  const first=chat.find(m=>m.role==='user');
+  const title=String((first&&(first.display||first.content))||'Conversation').replace(/\s+/g,' ').trim().slice(0,60)||'Conversation';
+  ensureConversationId();
+  let entry=radioHistory.find(c=>c&&c.id===currentConversationId);
+  if(!entry){
+    entry={id:currentConversationId,title:title,updated:Date.now(),messages:[]};
+    radioHistory.unshift(entry);
+  }
+  entry.title=title;
+  entry.updated=Date.now();
+  entry.messages=chat.map(m=>({role:m.role,content:m.content,display:m.display,meta:m.meta,model:m.model,stopped:m.stopped,error:m.error,attachments:m.attachments}));
+  radioHistory=radioHistory.filter(c=>c&&c.id!==currentConversationId);
+  radioHistory.unshift(entry);
+  if(radioHistory.length>CHAT_HISTORY_LIMIT) radioHistory=radioHistory.slice(0,CHAT_HISTORY_LIMIT);
+  try{
+    localStorage.setItem(CHAT_HISTORY_KEY,JSON.stringify(radioHistory));
+  }catch(_){}
+  renderConversationHistory();
+}
+
+function loadRadioHistory(){
+  try{
+    const raw=localStorage.getItem(CHAT_HISTORY_KEY);
+    if(!raw) return;
+    const parsed=JSON.parse(raw);
+    if(Array.isArray(parsed)){
+      radioHistory=parsed.filter(c=>c&&typeof c==='object'&&Array.isArray(c.messages)).slice(0,CHAT_HISTORY_LIMIT);
+    }
+  }catch(_){
+    radioHistory=[];
+  }
+  renderConversationHistory();
+}
+
+function ensureConversationId(){
+  if(!currentConversationId) currentConversationId='c'+Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+  return currentConversationId;
+}
+
+function loadConversation(id){
+  if(chatBusy) return;
+  const entry=radioHistory.find(c=>c&&String(c.id)===String(id));
+  if(!entry) return;
+  if(chat.length&&currentConversationId&&currentConversationId!==entry.id) saveRadioHistory();
+  currentConversationId=String(entry.id||'');
+  chat.length=0;
+  (entry.messages||[]).forEach(m=>{
+    if(!m||typeof m!=='object') return;
+    const role=m.role==='user'?'user':'assistant';
+    chat.push({
+      role:role,
+      content:String(m.content||''),
+      display:m.display!=null?String(m.display):String(m.content||''),
+      meta:m.meta!=null?String(m.meta):'',
+      model:m.model!=null?String(m.model):'',
+      stopped:m.stopped===true,
+      error:m.error===true,
+      attachments:Array.isArray(m.attachments)?m.attachments.filter(a=>a&&typeof a==='object').map(a=>({name:String(a.name||'attachment')})):[],
+    });
+  });
+  chatAttachments=[];
+  renderAttachments();
+  const lastAssistant=[...chat].reverse().find(m=>m.role==='assistant');
+  radioLiveReply=lastAssistant||null;
+  chatPinned=true;
+  radioNoticeShow('');
+  renderChat(true);
+  renderConversationHistory();
+}
+
+function startNewConversation(){
+  if(chatBusy) return;
+  if(chat.length) saveRadioHistory();
+  chat.length=0;
+  chatAttachments=[];
+  currentConversationId='';
+  radioLiveReply=null;
+  chatPinned=true;
+  renderAttachments();
+  radioNoticeShow('');
+  renderChat(true);
+  renderConversationHistory();
+}
+
+function applyChatEvent(event,reply){
+  if(!event||typeof event!=='object') return;
+  if(event.error) throw new Error(String(event.error));
+  const message=event.message&&typeof event.message==='object'?event.message:{};
+  const piece=typeof message.content==='string'?message.content:(typeof event.response==='string'?event.response:'');
+  if(piece) reply.content+=piece;
+  if(event.eval_count){
+    const count=Number(event.eval_count);
+    const duration=Number(event.eval_duration);
+    const gen=count&&duration?count/(duration/1e9):null;
+    const promptCount=Number(event.prompt_eval_count);
+    const promptDuration=Number(event.prompt_eval_duration);
+    const prompt=promptCount&&promptDuration?promptCount/(promptDuration/1e9):null;
+    const bits=[];
+    if(prompt!=null&&Number.isFinite(prompt)) bits.push(`prefill ${prompt.toFixed(1)} tok/s`);
+    if(gen!=null&&Number.isFinite(gen)) bits.push(`decode ${gen.toFixed(1)} tok/s`);
+    bits.push(`${count.toLocaleString()} tokens`);
+    if(event.total_duration) bits.push(`${(Number(event.total_duration)/1e9).toFixed(2)} s`);
+    reply.meta=bits.join(' · ');
+    reply.evalCount=count;
+    reply.decodeTokS=gen;
+  }
+  if(event.prompt_eval_count&&reply.promptEvalCount==null) reply.promptEvalCount=event.prompt_eval_count;
+}
+
+function chatErrorFromResponse(status,data){
+  const detail=String((data&&data.error)||('Chat failed ('+status+')'));
+  if(status===401||status===403) return 'Administrator sign-in required to chat: '+detail;
+  if(status===503) return 'Model deployment unavailable: '+detail;
+  return detail;
+}
+
+async function streamChatReply(reply,requestMessages){
+  chatBusy=true;
+  chatStopped=false;
+  chatController=typeof AbortController!=='undefined'?new AbortController():null;
+  chatPinned=true;
+  radioLiveReply=reply;
+  reply.content='';
+  reply.meta='';
+  reply.stopped=false;
+  reply.error=false;
+  reply.decodeTokS=null;
+  reply.evalCount=null;
+  reply.startedAt=Date.now();
+  if(chatSpeedTimer) clearInterval(chatSpeedTimer);
+  chatSpeedTimer=setInterval(updateRadioMeters,250);
+  renderChat(true);
+  try{
+    const res=await fetch('/api/chat',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      credentials:'same-origin',
+      signal:chatController?chatController.signal:undefined,
+      body:JSON.stringify({model:radioModelForSend(),messages:requestMessages.map(m=>({role:m.role,content:m.content}))}),
+    });
+    if(!res.ok||!res.body){
+      const data=await res.json().catch(()=>({}));
+      reply.error=true;
+      reply.content=chatErrorFromResponse(res.status,data);
+      reply.meta='HTTP '+res.status;
+      return;
+    }
+    const reader=res.body.getReader();
+    const decoder=new TextDecoder();
+    let buffer='';
+    const consumeLine=(line)=>{
+      const trimmed=String(line||'').trim();
+      if(!trimmed) return;
+      let event;
+      try{
+        event=JSON.parse(trimmed);
+      }catch(_){
+        return;
+      }
+      applyChatEvent(event,reply);
+      renderChat(false);
+    };
+    while(true){
+      const step=await reader.read();
+      if(step.done) break;
+      buffer+=decoder.decode(step.value,{stream:true});
+      const lines=buffer.split('\n');
+      buffer=lines.pop()||'';
+      for(const line of lines) consumeLine(line);
+    }
+    buffer+=decoder.decode();
+    if(buffer.trim()) consumeLine(buffer);
+  }catch(err){
+    if((err&&err.name==='AbortError')||chatStopped){
+      reply.stopped=true;
+      if(!reply.content) reply.content='(generation stopped)';
+    }else{
+      reply.error=true;
+      const detail=String(err&&err.message||err);
+      if(!reply.content) reply.content=detail;
+      else reply.meta=[reply.meta,detail].filter(Boolean).join(' · ');
+    }
+  }finally{
+    if(chatSpeedTimer){clearInterval(chatSpeedTimer);chatSpeedTimer=null;}
+    chatBusy=false;
+    chatStopped=false;
+    chatController=null;
+    if(reply.stopped) reply.meta=[reply.meta,'stopped'].filter(Boolean).join(' · ');
+    renderChat(false);
+    saveRadioHistory();
+  }
+}
+
+function stopChatGeneration(){
+  if(!chatController) return;
+  chatStopped=true;
+  try{chatController.abort();}catch(_){}
+}
+
+async function copyToClipboard(text){
+  const value=String(text==null?'':text);
+  if(!value) return false;
+  try{
+    if(navigator.clipboard&&typeof navigator.clipboard.writeText==='function'){
+      await navigator.clipboard.writeText(value);
+      return true;
+    }
+  }catch(_){}
+  const area=document.createElement('textarea');
+  area.value=value;
+  area.setAttribute('readonly','');
+  area.style.position='fixed';
+  area.style.left='-9999px';
+  area.style.opacity='0';
+  document.body.appendChild(area);
+  area.select();
+  let ok=false;
+  try{ok=document.execCommand('copy');}catch(_){ok=false;}
+  area.remove();
+  return ok;
+}
+
+function flashButtonLabel(btn,text){
+  if(!btn) return;
+  const original=btn.textContent;
+  btn.textContent=text;
+  setTimeout(()=>{if(btn&&btn.textContent===text) btn.textContent=original;},1400);
+}
+
+async function regenerateChat(targetIndex){
+  if(chatBusy) return;
+  if(!loadedName){
+    notice('Load a model in Model Factory before transmitting.','warn');
+    radioNoticeShow('Load a model in Model Factory before transmitting.','warn');
+    return;
+  }
+  let index=Number.isInteger(targetIndex)?targetIndex:-1;
+  if(index<0||index>=chat.length||chat[index].role!=='assistant'){
+    index=-1;
+    for(let i=chat.length-1;i>=0;i--){
+      if(chat[i].role==='assistant'){index=i;break;}
+    }
+  }
+  if(index<0||index>=chat.length){
+    radioNoticeShow('Nothing to regenerate yet.','warn');
+    return;
+  }
+  const history=chat.slice(0,index).filter(m=>m.role==='user'||m.role==='assistant').map(m=>({role:m.role,content:m.content}));
+  if(!history.length||history[history.length-1].role!=='user'){
+    radioNoticeShow('Nothing to regenerate yet.','warn');
+    return;
+  }
+  const model=radioModelForSend();
+  const reply={role:'assistant',content:'',model:model,startedAt:Date.now()};
+  chat.length=index;
+  chat.push(reply);
+  radioNoticeShow('');
+  await streamChatReply(reply,history);
 }
 
 function renderTelemetry(data){
@@ -2027,6 +2769,7 @@ async function refresh(){
     renderMetrics(data);
     renderMachines(data);
     renderDeploy(data);
+    renderRadio(data);
     renderLifecycle(data);
     renderBenchmarkRun();
     renderLive(data);
@@ -2056,6 +2799,7 @@ async function refresh(){
     renderRecoveryStatus({});
     renderTelemetry({});
     renderLifecycle({});
+    renderRadio({});
     renderBenchmarkRun();
     notice(String(err.message||err),'warn');
   }
@@ -2509,64 +3253,127 @@ $('btnLogs').onclick=()=>{
 
 $('chatForm').onsubmit=async(ev)=>{
   ev.preventDefault();
-  const typed=$('chatInput').value.trim();
-  if(!typed||chatBusy) return;
+  const input=$('chatInput');
+  const typed=input?input.value.trim():'';
+  const attachments=chatAttachments.slice();
+  if((!typed&&!attachments.length)||chatBusy) return;
   if(!loadedName){
     notice('Load a model in Model Factory before transmitting.','warn');
+    radioNoticeShow('Load a model in Model Factory before transmitting.','warn');
     renderChat();
     return;
   }
-  $('chatInput').value='';
-  chat.push({role:'user',content:typed});
-  const reply={role:'assistant',content:''};
+  if(attachmentBusy){
+    radioNoticeShow('Wait for attachment extraction to finish.','warn');
+    return;
+  }
+  const wire=composeWireMessage(typed,attachments);
+  if(wire.length>CHAT_MAX_CHARS){
+    radioNoticeShow(`Message is too long (${wire.length.toLocaleString()} / ${CHAT_MAX_CHARS.toLocaleString()} chars). Remove an attachment or shorten it.`,'warn');
+    return;
+  }
+  const model=radioModelForSend();
+  const requestMessages=chat.filter(m=>m.role==='user'||m.role==='assistant').map(m=>({role:m.role,content:m.content}));
+  const userMsg={role:'user',content:wire,display:typed,attachments:attachments.map(a=>({name:a.name})),model:model};
+  if(input){input.value='';input.style.height='auto';}
+  chatAttachments=[];
+  renderAttachments();
+  chat.push(userMsg);
+  ensureConversationId();
+  const reply={role:'assistant',content:'',model:model,startedAt:Date.now()};
   chat.push(reply);
-  chatBusy=true;
-  renderChat();
-  try{
-    const res=await fetch('/api/chat',{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({
-        model:loadedName,
-        messages:chat.filter(m=>m!==reply).map(m=>({role:m.role,content:m.content})),
-      }),
-    });
-    if(!res.ok||!res.body){
-      const err=await res.json().catch(()=>({}));
-      reply.content=err.error||(`Chat failed (${res.status})`);
+  radioNoticeShow('');
+  requestMessages.push({role:'user',content:wire});
+  await streamChatReply(reply,requestMessages);
+};
+
+$('chatInput').addEventListener('keydown',ev=>{
+  if(ev.key==='Enter'&&!ev.shiftKey&&!ev.isComposing){
+    ev.preventDefault();
+    const form=$('chatForm');
+    if(form&&typeof form.requestSubmit==='function') form.requestSubmit();
+    else if(form) form.dispatchEvent(new Event('submit',{cancelable:true,bubbles:true}));
+  }
+});
+
+$('chatInput').addEventListener('input',()=>{
+  const input=$('chatInput');
+  if(!input) return;
+  input.style.height='auto';
+  input.style.height=Math.min(180,Math.max(48,input.scrollHeight))+'px';
+});
+
+$('chatStop').onclick=()=>{ stopChatGeneration(); };
+$('chatRegenerate').onclick=()=>{ regenerateChat(); };
+$('chatNew').onclick=()=>{
+  startNewConversation();
+  const input=$('chatInput');
+  if(input) input.focus();
+};
+$('chatHistoryToggle').onclick=()=>{
+  const room=$('radioRoom');
+  if(!room) return;
+  const open=room.classList.toggle('history-open');
+  $('chatHistoryToggle').setAttribute('aria-expanded',String(open));
+  renderConversationHistory();
+};
+$('chatHistoryList').addEventListener('click',ev=>{
+  const target=ev.target&&ev.target.closest?ev.target.closest('[data-history-id]'):null;
+  if(!target) return;
+  loadConversation(target.getAttribute('data-history-id'));
+});
+$('chatFile').addEventListener('change',async ev=>{
+  const files=ev.target.files;
+  await handleAttachmentFiles(files);
+  ev.target.value='';
+});
+$('chatAttachments').addEventListener('click',ev=>{
+  const target=ev.target&&ev.target.closest?ev.target.closest('[data-remove-attachment]'):null;
+  if(!target) return;
+  const idx=Number(target.getAttribute('data-remove-attachment'));
+  if(Number.isInteger(idx)&&idx>=0&&idx<chatAttachments.length){
+    chatAttachments.splice(idx,1);
+    renderAttachments();
+  }
+});
+$('chatJump').onclick=()=>{
+  const box=$('transcript');
+  chatPinned=true;
+  if(box) box.scrollTop=box.scrollHeight;
+  updateChatJump();
+};
+
+const chatTranscriptEl=$('transcript');
+if(chatTranscriptEl){
+  chatTranscriptEl.addEventListener('scroll',()=>{
+    chatPinned=chatNearBottom(chatTranscriptEl);
+    updateChatJump();
+  });
+  chatTranscriptEl.addEventListener('click',async ev=>{
+    const target=ev.target&&ev.target.closest?ev.target.closest('button'):null;
+    if(!target) return;
+    if(target.hasAttribute('data-copy-msg')){
+      const idx=Number(target.getAttribute('data-copy-msg'));
+      const msg=chat[idx];
+      const copyValue=msg?(msg.role==='user'&&msg.display!=null?msg.display:msg.content):'';
+      if(await copyToClipboard(copyValue)) flashButtonLabel(target,'COPIED');
+      else radioNoticeShow('Copy failed. Select the text manually.','warn');
       return;
     }
-    const reader=res.body.getReader();
-    const decoder=new TextDecoder();
-    let buffer='';
-    while(true){
-      const step=await reader.read();
-      if(step.done) break;
-      buffer+=decoder.decode(step.value,{stream:true});
-      const lines=buffer.split('\n');
-      buffer=lines.pop()||'';
-      for(const line of lines){
-        if(!line.trim()) continue;
-        const event=JSON.parse(line);
-        if(event.error) throw new Error(event.error);
-        const message=event.message||{};
-        if(message.content) reply.content+=message.content;
-        if(event.eval_count){
-          const gen=event.eval_count&&event.eval_duration?(event.eval_count/(event.eval_duration/1e9)).toFixed(1):'';
-          const prompt=event.prompt_eval_count&&event.prompt_eval_duration?(event.prompt_eval_count/(event.prompt_eval_duration/1e9)).toFixed(1):'';
-          reply.meta=[prompt?`prefill ${prompt} tok/s`:'',gen?`decode ${gen} tok/s`:''].filter(Boolean).join(' · ');
-        }
-        renderChat();
-      }
+    if(target.hasAttribute('data-copy-code')){
+      const block=target.closest('.code-block');
+      const code=block?block.querySelector('code'):null;
+      if(code&&await copyToClipboard(code.textContent||'')) flashButtonLabel(target,'COPIED');
+      else radioNoticeShow('Copy failed. Select the code manually.','warn');
+      return;
     }
-  }catch(err){
-    reply.content=reply.content||String(err.message||err);
-  }finally{
-    chatBusy=false;
-    renderChat();
-  }
-};
-$('chatClear').onclick=()=>{chat.length=0;renderChat();};
+    if(target.hasAttribute('data-regenerate')){
+      const idx=Number(target.getAttribute('data-regenerate'));
+      if(Number.isInteger(idx)) regenerateChat(idx);
+    }
+  });
+}
+loadRadioHistory();
 
 function clock(){$('clock').textContent=new Date().toLocaleTimeString('en-GB');}
 clock();setInterval(clock,1000);

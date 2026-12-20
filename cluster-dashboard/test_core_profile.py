@@ -82,6 +82,20 @@ class CoreProfileTests(unittest.TestCase):
             membership["device_keys"], ["192.168.250.14:50053|RPC1"]
         )
 
+    def test_collective_profile_and_new_config_default(self):
+        profile = core_profile.get_collective_profile()
+        self.assertEqual(profile.name, "collective")
+        self.assertEqual(core_profile.normalize_launch_profile_name("all-qualified"), "collective")
+        self.assertEqual(core_profile.normalize_launch_profile_name("Core"), "core")
+        self.assertEqual(core_profile.migrate_profile_config({}).name, "collective")
+        self.assertEqual(
+            core_profile.migrate_profile_config({"LAUNCH_PROFILE": "core"}).name,
+            "core",
+        )
+        self.assertEqual(core_profile.profile_schedule_mode("Express"), "fastest")
+        self.assertEqual(core_profile.profile_schedule_mode("collective"), "collective")
+        self.assertIsNone(core_profile.profile_schedule_mode("manual"))
+
     def test_existing_core_profile_is_unchanged(self):
         profile = core_profile.get_core_profile(
             pc_endpoint="192.168.250.3:50052",

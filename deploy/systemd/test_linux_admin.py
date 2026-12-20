@@ -71,6 +71,8 @@ class LinuxAdminWrapperTests(unittest.TestCase):
     def test_config_allowlist_and_value_validation(self):
         self.admin.validate_env_key("COMPUTE_KOMBINAT_SAFE_TENSOR_SPLIT")
         self.admin.validate_env_key("LAN_RPC_ENDPOINTS")
+        self.admin.validate_env_key("LLAMA_LOAD_MODE")
+        self.assertIn("LLAMA_LOAD_MODE", self.admin.ALLOWED_ENV_KEYS)
         for bad in ("PATH", "LD_PRELOAD", "PYTHONPATH", "not_a_key", "COMPUTE_KOMBINAT_UNKNOWN"):
             with self.assertRaises(self.admin.AdminError):
                 self.admin.validate_env_key(bad)

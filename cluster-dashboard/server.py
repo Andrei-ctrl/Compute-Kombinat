@@ -130,11 +130,16 @@ def music_file() -> Path | None:
 
 sys.path.insert(0, str(ROOT))
 from core_profile import (  # noqa: E402
+    COLLECTIVE_PROFILE_NAME,
     CORE_PROFILE_NAME,
     SERVER_ONLY_PROFILE_NAME,
+    get_collective_profile,
     get_core_profile,
     get_server_only_profile,
+    normalize_launch_profile_name as _normalize_launch_profile_name,
 )
+import membership_policy as _device_policy  # noqa: E402
+from launch_plan import normalize_schedule_mode as _normalize_schedule_mode_value  # noqa: E402
 from distributed import (  # noqa: E402
     LOAD_FAILURE_OBSERVATION_SOURCE,
     LoadCancelled,
@@ -280,27 +285,46 @@ _lock = threading.Lock()
 _state_lock = threading.Lock()
 _state_refresh_lock = threading.Lock()
 _state_refreshing = False
-SCHEDULE_MODES = ("fastest", "max_capacity", "balanced", "all_workers")
+SCHEDULE_MODES = (
+    "fastest",
+    "max_capacity",
+    "balanced",
+    "all_workers",
+    "collective",
+    "core",
+)
 
 
 def configured_launch_profile(name: str | None = None):
     """Resolve the explicit inference membership profile from configuration."""
-    selected = (name or LAUNCH_PROFILE_NAME or CORE_PROFILE_NAME).strip().lower()
+    try:
+        selected = _normalize_launch_profile_name(
+            name if name is not None else (LAUNCH_PROFILE_NAME or CORE_PROFILE_NAME),
+            default=CORE_PROFILE_NAME,
+        )
+    except ValueError as exc:
+        raise ValueError(
+            "COMPUTE_KOMBINAT_LAUNCH_PROFILE must be 'collective', 'core' or "
+            "'server-only'."
+        ) from exc
+    if selected == COLLECTIVE_PROFILE_NAME:
+        return get_collective_profile()
     if selected == CORE_PROFILE_NAME:
         return get_core_profile()
     if selected == SERVER_ONLY_PROFILE_NAME:
         return get_server_only_profile()
     raise ValueError(
-        "COMPUTE_KOMBINAT_LAUNCH_PROFILE must be 'core' or 'server-only'."
+        "COMPUTE_KOMBINAT_LAUNCH_PROFILE must be 'collective', 'core' or 'server-only'."
     )
 
 
 def profile_refresh_scope(profile) -> str:
-    return (
-        SERVER_ONLY_PROFILE_NAME
-        if getattr(profile, "name", "") == SERVER_ONLY_PROFILE_NAME
-        else "core"
-    )
+    name = str(getattr(profile, "name", "") or "").strip().lower()
+    if name == SERVER_ONLY_PROFILE_NAME:
+        return SERVER_ONLY_PROFILE_NAME
+    if name == COLLECTIVE_PROFILE_NAME:
+        return "all"
+    return "core"
 
 STATE_REFRESH_TIMEOUT = 45.0
 MDNS_CACHE_TTL = 15.0
@@ -316,6 +340,7 @@ _cache = {
     "rpc_at": 0.0,
     "rpc_observed_at": 0.0,
     "rpc": [],
+    "rpc_probe_failures": {},
     "server": None,
     "state": None,
     "state_at": 0.0,
@@ -1101,6 +1126,29 @@ def _expected_worker_ports(peer: dict) -> list[int]:
     return ports
 
 
+def _qualified_mobile_endpoints() -> set[str]:
+    """Endpoints of mobile workers with explicit qualified membership evidence."""
+    qualified: set[str] = set()
+    failures = _cache.get("rpc_probe_failures")
+    failures = failures if isinstance(failures, dict) else {}
+    for row in worker_states.snapshot():
+        endpoint = str(row.get("endpoint") or "").strip()
+        if not endpoint:
+            continue
+        state = str(row.get("state") or "")
+        if not (
+            worker_states.is_inference_member(state)
+            or worker_states.is_serving(state)
+        ):
+            continue
+        if _normalized_endpoint(endpoint) in {
+            _normalized_endpoint(str(ep)) for ep in failures
+        }:
+            continue
+        qualified.add(endpoint)
+    return qualified
+
+
 def rpc_targets(*, scope: str = "all") -> str:
     """Endpoints for llama-cli --rpc: currently live workers only."""
     if scope == "core":
@@ -1111,15 +1159,28 @@ def rpc_targets(*, scope: str = "all") -> str:
         live = list(_cache.get("live") or [])
         saved = _cache.get("endpoints") or ""
     if live:
-        # Mobile PrivateLM ports are discovery candidates, not llama.cpp RPC
-        # workers. Sending them through --list-devices makes every refresh
-        # wait for a long RPC timeout because TCP-open is not an RPC handshake.
-        # They enter this list only after a qualified worker registration.
-        return ",".join(
-            row["endpoint"]
-            for row in live
-            if row.get("endpoint") and not row.get("mobile")
+        qualified_mobile = (
+            {
+                _normalized_endpoint(ep)
+                for ep in _qualified_mobile_endpoints()
+            }
+            if scope == COLLECTIVE_PROFILE_NAME
+            else set()
         )
+        selected: list[str] = []
+        for row in live:
+            endpoint = str(row.get("endpoint") or "")
+            if not endpoint:
+                continue
+            if not row.get("mobile"):
+                selected.append(endpoint)
+                continue
+            # Candidate PrivateLM ports are never sent to --list-devices.  In
+            # the Collective profile only explicitly qualified phone workers
+            # enter the RPC target list.
+            if _normalized_endpoint(endpoint) in qualified_mobile:
+                selected.append(endpoint)
+        return ",".join(selected)
     return saved
 
 
@@ -1521,8 +1582,297 @@ def _placement_observation_rows(context: dict) -> list[dict]:
     return rows
 
 
+def parse_rpc_probe_failure(
+    text: str,
+    expected_protocol: str | None = None,
+) -> dict | None:
+    """Parse protocol/handshake failure evidence from RPC probe output."""
+    return _device_policy.parse_rpc_protocol_mismatch(text, expected_protocol)
+
+
+def _record_rpc_probe_failure(targets: str, text: str) -> None:
+    """Remember structured probe failure details without inventing versions."""
+    endpoints = [part.strip() for part in str(targets or "").split(",") if part.strip()]
+    if not endpoints:
+        return
+    parsed = parse_rpc_probe_failure(text)
+    if parsed is None:
+        compact = " ".join(str(text or "").split())
+        if not compact:
+            return
+        parsed = {
+            "code": "rpc_handshake_failed",
+            "reason": f"RPC handshake failed: {compact[:240]}",
+            "detail": compact[:240],
+            "worker_protocol": None,
+            "expected_protocol": _device_policy.DEFAULT_EXPECTED_RPC_PROTOCOL,
+            "compatible": False,
+            "mismatch": False,
+            "status": "failed",
+        }
+    with _lock:
+        failures = _cache.setdefault("rpc_probe_failures", {})
+        if not isinstance(failures, dict):
+            failures = {}
+            _cache["rpc_probe_failures"] = failures
+        for endpoint in endpoints:
+            failures[_normalized_endpoint(endpoint)] = dict(parsed)
+
+
+def _clear_rpc_probe_failures(endpoints: list[str]) -> None:
+    with _lock:
+        failures = _cache.get("rpc_probe_failures")
+        if not isinstance(failures, dict):
+            return
+        for endpoint in endpoints:
+            failures.pop(_normalized_endpoint(endpoint), None)
+
+
+def _rpc_probe_failures_snapshot() -> dict[str, dict]:
+    with _lock:
+        raw = _cache.get("rpc_probe_failures")
+        if not isinstance(raw, dict):
+            return {}
+        return {
+            _normalized_endpoint(str(key)): dict(value)
+            for key, value in raw.items()
+            if isinstance(value, dict)
+        }
+
+
+def _attach_probe_failure_observation(
+    obs: dict,
+    failure: dict | None,
+) -> None:
+    if not isinstance(failure, dict):
+        return
+    probe_detail = str(failure.get("detail") or failure.get("reason") or "").strip()
+    if probe_detail:
+        obs.setdefault("probe_error", probe_detail)
+    if failure.get("worker_protocol"):
+        obs.setdefault("rpc_protocol", failure.get("worker_protocol"))
+    if failure.get("expected_protocol"):
+        obs.setdefault("expected_protocol", failure.get("expected_protocol"))
+    if failure.get("mismatch"):
+        obs["protocol_mismatch"] = True
+        obs["rpc_compatible"] = False
+        obs["protocol_status"] = "mismatch"
+    elif failure.get("code") == "rpc_handshake_failed":
+        obs["rpc_compatible"] = False
+        obs["protocol_status"] = "failed"
+
+
+def _annotate_rpc_device_qualification(
+    rows: list[dict],
+    *,
+    phone_hosts: set[str] | None = None,
+    mdns_by_ip: Mapping[str, dict] | None = None,
+    registry_rows: list[dict] | None = None,
+    failures: dict[str, dict] | None = None,
+) -> list[dict]:
+    """Attach explicit qualification/protocol evidence to RPC device rows.
+
+    Candidate phones discovered via reachability/mDNS are annotated unqualified
+    unless the worker qualification ladder already holds inference membership.
+    """
+    phones = {str(item).strip() for item in (phone_hosts or set()) if str(item).strip()}
+    mdns_lookup = mdns_by_ip or {}
+    failures_map = failures or {}
+    ladder_by_norm: dict[str, dict] = {}
+    for state_row in worker_states.snapshot():
+        endpoint = str(state_row.get("endpoint") or "")
+        if endpoint:
+            ladder_by_norm[_normalized_endpoint(endpoint)] = state_row
+    annotated: list[dict] = []
+    for raw in rows:
+        item = dict(raw)
+        endpoint = str(item.get("endpoint") or "")
+        key = _normalized_endpoint(endpoint)
+        host = endpoint_host_port(endpoint)
+        host_name = (host[0] if host else "").strip("[]").lower()
+        kind = str(item.get("kind") or "").strip().lower()
+        mobile = bool(
+            item.get("mobile")
+            or item.get("phone")
+            or kind in {"phone", "unified"}
+            or host_name in phones
+            or is_mobile_os(item.get("os") or item.get("platform"))
+        )
+        failure = failures_map.get(key)
+        _attach_probe_failure_observation(item, failure)
+        if mobile:
+            item["mobile"] = True
+            item.setdefault("phone", True)
+            if kind in {"phone", "unified"} or not kind:
+                item.setdefault("kind", "phone")
+            mdns_row = mdns_lookup.get(host_name) or mdns_lookup.get(
+                str(item.get("ip") or "")
+            )
+            if isinstance(mdns_row, dict):
+                protocol = _device_policy.extract_worker_rpc_protocol(mdns_row)
+                if protocol and not item.get("rpc_protocol"):
+                    item["rpc_protocol"] = protocol
+                item.setdefault("mdns", {
+                    "version": mdns_row.get("version"),
+                    "txt": dict(mdns_row.get("txt") or {}),
+                    "worker_id": mdns_row.get("worker_id"),
+                })
+            for registry_row in registry_rows or []:
+                if not isinstance(registry_row, dict):
+                    continue
+                endpoints = (
+                    registry_row.get("endpoints")
+                    if isinstance(registry_row.get("endpoints"), Mapping)
+                    else {}
+                )
+                registry_values = {
+                    str(value or "").strip()
+                    for value in (
+                        endpoints.get("rpc"),
+                        endpoints.get("lan"),
+                        endpoints.get("tailscale"),
+                        registry_row.get("device_id"),
+                        registry_row.get("name"),
+                    )
+                    if str(value or "").strip()
+                }
+                parsed_values = {
+                    _normalized_endpoint(value)
+                    for value in registry_values
+                    if ":" in value
+                }
+                hosts = {
+                    (endpoint_host_port(value)[0] if endpoint_host_port(value) else value).strip("[]").lower()
+                    for value in registry_values
+                }
+                registry_host = str(
+                    registry_row.get("device_id") or registry_row.get("name") or ""
+                ).strip().lower()
+                if (
+                    key in parsed_values
+                    or (host_name and host_name in hosts)
+                    or (registry_host and registry_host == host_name)
+                ):
+                    protocol = _device_policy.extract_worker_rpc_protocol(registry_row)
+                    if protocol and not item.get("rpc_protocol"):
+                        item["rpc_protocol"] = protocol
+                    break
+            ladder = ladder_by_norm.get(key)
+            if ladder is not None:
+                state = str(ladder.get("state") or "")
+                item["state"] = state
+                item["membership"] = state
+                item["qualification_state"] = state
+                if isinstance(ladder.get("qualification"), dict):
+                    item["qualification"] = dict(ladder["qualification"])
+                explicit_qualified = (
+                    "qualified" in item and item.get("qualified") is not None
+                )
+                if not explicit_qualified:
+                    item["qualified"] = bool(
+                        worker_states.is_inference_member(state)
+                        or worker_states.is_serving(state)
+                    )
+                if not item.get("qualified"):
+                    item["device_state"] = "candidate"
+                    item["candidate"] = True
+            elif "qualified" not in item:
+                item["qualified"] = False
+                item["device_state"] = "candidate"
+                item["candidate"] = True
+        annotated.append(item)
+    return annotated
+
+
+def describe_machine_lifecycle(
+    machine: Mapping[str, Any] | None,
+    *,
+    ladder_state: str | None = None,
+    failure: Mapping[str, Any] | None = None,
+    required_memory_mib: float | None = None,
+) -> dict:
+    """Unified lifecycle/exclusion explanation for one machine row."""
+    item = dict(machine) if isinstance(machine, Mapping) else {}
+    obs = dict(item)
+    if ladder_state:
+        obs["state"] = ladder_state
+        obs["membership"] = ladder_state
+    reachable = bool(item.get("online")) or item.get("worker") == "up"
+    obs["reachable"] = reachable
+    obs["worker"] = item.get("worker")
+    if isinstance(failure, Mapping):
+        _attach_probe_failure_observation(obs, dict(failure))
+    # Mobile protocol metadata stored under mdns/registry already works with
+    # the pure lifecycle parser; normalize top-level memory units.
+    lifecycle = _device_policy.device_lifecycle(
+        obs,
+        phone_hosts=_state_phone_hosts({"phone_hosts": item.get("phone_hosts") or []}),
+        required_memory_mib=required_memory_mib,
+    )
+    return lifecycle
+
+
+def describe_worker_lifecycle(
+    row: Mapping[str, Any] | None,
+    *,
+    failure: Mapping[str, Any] | None = None,
+) -> dict:
+    """Unified lifecycle/exclusion explanation for one watchdog worker row."""
+    item = dict(row) if isinstance(row, Mapping) else {}
+    state = str(item.get("state") or "").upper()
+    obs: dict[str, Any] = {
+        "endpoint": item.get("endpoint"),
+        "name": item.get("name"),
+        "platform": item.get("platform"),
+        "mobile": item.get("mobile"),
+        "capabilities": item.get("capabilities") if isinstance(item.get("capabilities"), dict) else {},
+        "qualification": item.get("qualification") if isinstance(item.get("qualification"), dict) else {},
+    }
+    if state == "OFFLINE":
+        obs["reachable"] = False
+    elif state in {"READY", "COMPUTING", "LOADING", "RECOVERING", "CONNECTING", "PROBE_BLOCKED"}:
+        obs["reachable"] = True
+        obs["worker"] = "up"
+    elif state in {"HANDSHAKE_FAILED", "DEGRADED", "FAILED"}:
+        obs["reachable"] = True
+    else:
+        obs["reachable"] = bool(item.get("active_placement"))
+    if isinstance(failure, Mapping):
+        _attach_probe_failure_observation(obs, dict(failure))
+    else:
+        detail = str(item.get("detail") or "")
+        if detail:
+            obs["probe_error"] = detail
+    if item.get("membership"):
+        obs["membership"] = item.get("membership")
+    if item.get("inference_member"):
+        obs["inference_member"] = True
+    if item.get("serving"):
+        obs["serving"] = True
+    if item.get("active_placement"):
+        obs["active_member"] = True
+        obs["active_placement"] = True
+    resources = item.get("resources") if isinstance(item.get("resources"), dict) else {}
+    available = resources.get("memory_available_mib")
+    if isinstance(available, (int, float)) and not isinstance(available, bool) and float(available) > 0:
+        obs["memory_available_mib"] = float(available)
+        obs["memory_total_mib"] = resources.get("memory_total_mib")
+        obs["memory_source"] = "worker_reported"
+    elif item.get("serving") or item.get("active_placement"):
+        # Verified active placement proves the device was admitted under its
+        # measured budget even when advisory telemetry is not repeated here.
+        obs["memory_verified"] = True
+        obs["memory_source"] = "verified_placement"
+    if state in {"HANDSHAKE_FAILED", "DEGRADED", "FAILED"} and failure is None:
+        obs.setdefault("protocol_status", "failed")
+        if state == "HANDSHAKE_FAILED":
+            obs["rpc_compatible"] = False
+    return _device_policy.device_lifecycle(obs)
+
+
 def _probe_rpc_devices_cli(targets: str, *, timeout: float = 25) -> list[dict]:
     devices: list[dict] = []
+    failure_text: list[str] = []
     local = local_llama_cli()
     if local is not None:
         try:
@@ -1533,10 +1883,14 @@ def _probe_rpc_devices_cli(targets: str, *, timeout: float = 25) -> list[dict]:
                 [str(local), "--rpc", targets, "--list-devices", "--verbose"],
                 timeout=timeout,
             )
+            combined = (proc.stderr or "") + "\n" + (proc.stdout or "")
             devices = parse_rpc_devices(proc.stdout or "")
             if not devices:
-                devices = parse_rpc_devices((proc.stderr or "") + "\n" + (proc.stdout or ""))
-        except (subprocess.TimeoutExpired, OSError):
+                devices = parse_rpc_devices(combined)
+            if not devices and combined.strip():
+                failure_text.append(combined)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            failure_text.append(str(exc))
             devices = []
     if devices:
         return devices
@@ -1554,9 +1908,17 @@ def _probe_rpc_devices_cli(targets: str, *, timeout: float = 25) -> list[dict]:
                 ],
             timeout=timeout,
             )
+            combined = (proc.stderr or "") + "\n" + (proc.stdout or "")
             devices = parse_rpc_devices(proc.stdout or "")
-        except (subprocess.TimeoutExpired, OSError):
+            if not devices:
+                devices = parse_rpc_devices(combined)
+            if not devices and combined.strip():
+                failure_text.append(combined)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            failure_text.append(str(exc))
             devices = []
+    if not devices and failure_text:
+        _record_rpc_probe_failure(targets, "\n".join(failure_text))
     return devices
 
 
@@ -1855,7 +2217,7 @@ def refresh_rpc(
         if not force and now - _cache["rpc_at"] < 20 and _cache["rpc"]:
             return list(_cache["rpc"])
     # Ensure the live worker list is current before building --rpc targets.
-    if scope in {"core", SERVER_ONLY_PROFILE_NAME}:
+    if scope in {"core", SERVER_ONLY_PROFILE_NAME, COLLECTIVE_PROFILE_NAME}:
         targets = rpc_targets(scope=scope)
     else:
         discover_live_workers(force=force)
@@ -1879,7 +2241,7 @@ def refresh_rpc(
             covered[endpoint] = rows
         else:
             remaining.append(endpoint)
-    timeout = 8 if scope in {"core", SERVER_ONLY_PROFILE_NAME} else 25
+    timeout = 8 if scope in {"core", SERVER_ONLY_PROFILE_NAME, COLLECTIVE_PROFILE_NAME} else 25
     probed: list[dict] = []
     did_probe = False
     if remaining and verified_ctx.get("active"):
@@ -1926,6 +2288,16 @@ def refresh_rpc(
         rows_with_provenance.append(item)
     if rows_with_provenance:
         devices = rows_with_provenance
+    if devices:
+        _clear_rpc_probe_failures(
+            sorted(
+                {
+                    str(row.get("endpoint") or "")
+                    for row in devices
+                    if row.get("endpoint")
+                }
+            )
+        )
     with _lock:
         live_rows = list(_cache.get("live") or [])
         phone_hosts = set(_cache.get("phone_hosts") or set())
@@ -2051,18 +2423,8 @@ def listen_addresses(port: int) -> list[str]:
 
 
 def normalize_schedule_mode(mode: str | None) -> str:
-    text = (mode or "").strip().lower().replace("-", "_").replace(" ", "_")
-    aliases = {
-        "fast": "fastest",
-        "speed": "fastest",
-        "capacity": "max_capacity",
-        "max": "max_capacity",
-        "balance": "balanced",
-        "all": "all_workers",
-        "everyone": "all_workers",
-    }
-    text = aliases.get(text, text)
-    return text if text in SCHEDULE_MODES else "fastest"
+    normalized = _normalize_schedule_mode_value(mode)
+    return normalized if normalized in SCHEDULE_MODES else "fastest"
 
 
 _RUNTIME_VERSION_CACHE: dict[
@@ -2424,7 +2786,14 @@ def _preview_for_state(
                         "id": row.get("id") or "",
                         "mobile": True,
                         "candidate": True,
+                        "qualified": False,
+                        "participation": "Excluded",
+                        "lifecycle_stage": "RPC qualified",
+                        "code": "phone_awaiting_qualification",
                         "reason": "RPC qualification required",
+                        "excluded_reason": "RPC qualification required",
+                        "protocol": row.get("protocol") or {},
+                        "protocol_status": row.get("protocol_status") or "unknown",
                     }
                 )
                 seen_mobile.add(key)
@@ -2738,6 +3107,16 @@ def attach_layer_allocation(
                 "name": LAYER_NAMES.get(part["kind"], part["kind"]),
                 "share": part["share"],
                 "layers": part.get("layers"),
+                "planned_layers": part.get("planned_layers", part.get("layers")),
+                "actual_layers": part.get("actual_layers"),
+                "layer_range": part.get("layer_range"),
+                "memory_used_mib": part.get("memory_used_mib", part.get("estimated_weight_mib")),
+                "memory_available_mib": part.get("memory_available_mib", part.get("usable_mib")),
+                "protocol": dict(part.get("protocol") or {}),
+                "protocol_status": part.get("protocol_status"),
+                "qualified": part.get("qualified"),
+                "participation": part.get("participation"),
+                "exclusion_reason": part.get("exclusion_reason", ""),
                 "predicted": True,
             }
             for part in parts
@@ -2755,6 +3134,14 @@ def attach_layer_allocation(
                 "name": actual.get("name") or LAYER_NAMES.get(part.get("kind") or "", part.get("kind") or ""),
                 "share": share,
                 "layers": actual.get("layers"),
+                "actual_layers": actual.get("layers"),
+                "planned_layers": part.get("layers"),
+                "memory_used_mib": part.get("estimated_weight_mib"),
+                "memory_available_mib": part.get("usable_mib"),
+                "protocol": dict(part.get("protocol") or {}),
+                "protocol_status": part.get("protocol_status"),
+                "qualified": part.get("qualified"),
+                "participation": actual.get("participation") or part.get("participation"),
                 "predicted": False,
             }
         )
@@ -3012,6 +3399,8 @@ def _apply_mobile_telemetry(
             "service_name": mdns.get("service_name"),
             "worker_id": mdns.get("worker_id"),
             "model": mdns.get("model"),
+            "version": mdns.get("version"),
+            "txt": dict(mdns.get("txt") or {}),
             "bandwidth_gbps": mdns.get("bandwidth_gbps"),
             "ram_available_mib": ram_mb,
             "ram_total_mib": total_mb,
@@ -3045,6 +3434,8 @@ def _apply_mobile_telemetry(
             "agent_state": row.get("agent_state"),
             "stale": bool(row.get("stale")),
             "metrics": dict(metrics),
+            "capabilities": dict(row.get("capabilities") or {}),
+            "rpc_protocol": row.get("rpc_protocol"),
         }
     if item_mdns:
         item["mdns"] = item_mdns
@@ -3641,6 +4032,14 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         host_memory_samples,
         phone_hosts=phone_hosts,
     )
+    rpc_probe_failures = _rpc_probe_failures_snapshot()
+    rpc = _annotate_rpc_device_qualification(
+        rpc,
+        phone_hosts=phone_hosts,
+        mdns_by_ip=mdns_by_ip,
+        registry_rows=registry_rows,
+        failures=rpc_probe_failures,
+    )
 
     fresh_probe_rows = [
         row for row in rpc if row.get("observation_source") == "rpc_probe"
@@ -4126,6 +4525,41 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         llama=llama,
         inference_active=inference_active_count(),
     )
+    for row in workers_status:
+        endpoint_norm = _normalized_endpoint(str(row.get("endpoint") or ""))
+        failure = rpc_probe_failures.get(endpoint_norm)
+        if isinstance(failure, Mapping):
+            row["probe_failure"] = dict(failure)
+            if row.get("state") in {WATCHDOG_HANDSHAKE_FAILED, "DEGRADED", "FAILED"}:
+                if row.get("state") == WATCHDOG_HANDSHAKE_FAILED or not row.get("detail"):
+                    row["detail"] = str(
+                        failure.get("reason") or failure.get("detail") or row.get("detail")
+                    )
+            if failure.get("worker_protocol"):
+                row["rpc_protocol"] = failure.get("worker_protocol")
+            if failure.get("mismatch"):
+                row["protocol_mismatch"] = True
+            row["protocol"] = {
+                "detected": failure.get("worker_protocol"),
+                "required": failure.get("expected_protocol"),
+                "compatible": failure.get("compatible"),
+                "status": (
+                    "mismatch"
+                    if failure.get("mismatch")
+                    else "failed"
+                ),
+                "reason": failure.get("reason") or failure.get("detail") or "",
+                "detail": failure.get("detail") or failure.get("reason") or "",
+            }
+        lifecycle = describe_worker_lifecycle(row, failure=failure)
+        row["lifecycle"] = lifecycle
+        row["lifecycle_stage"] = lifecycle.get("lifecycle_stage")
+        row["protocol"] = lifecycle.get("protocol")
+        row["protocol_status"] = lifecycle.get("protocol_status")
+        row["qualified"] = lifecycle.get("qualified")
+        row["participation"] = lifecycle.get("participation")
+        row["exclusion_reason"] = lifecycle.get("exclusion_reason")
+        row["excluded"] = lifecycle.get("excluded")
     worker_rows_by_norm: dict[str, list[dict]] = {}
     for row in workers_status:
         endpoint = row.get("endpoint")
@@ -4241,6 +4675,47 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         item["candidate"] = device_state_name == "candidate"
         item["offline"] = device_state_name == "offline"
         item["freshness"] = freshness
+
+        primary_failure = next(
+            (
+                rpc_probe_failures[norm]
+                for norm in sorted(machine_eps)
+                if norm in rpc_probe_failures
+            ),
+            None,
+        )
+        primary_ladder = matching_ladder[0] if matching_ladder else None
+        ladder_state = str((primary_ladder or {}).get("state") or "") or None
+        lifecycle_machine = dict(item)
+        lifecycle_machine["serving"] = bool(item.get("serving")) or active_verified
+        lifecycle_machine["standby"] = device_state_name == "standby"
+        lifecycle_machine["device_state"] = device_state_name
+        lifecycle_machine["active_member"] = active_verified
+        mobile_machine = bool(item.get("mobile") or is_mobile_os(item.get("os")))
+        effective_ladder = ladder_state if mobile_machine else (
+            worker_states.QUARANTINED if ladder_state == worker_states.QUARANTINED else None
+        )
+        if (
+            not mobile_machine
+            and item.get("online")
+            and item.get("worker") == "up"
+            and ladder_state != worker_states.QUARANTINED
+        ):
+            lifecycle_machine["qualified"] = True
+        lifecycle = describe_machine_lifecycle(
+            lifecycle_machine,
+            ladder_state=effective_ladder,
+            failure=primary_failure,
+        )
+        item["lifecycle"] = lifecycle
+        item["lifecycle_stage"] = lifecycle.get("lifecycle_stage")
+        item["lifecycle_stages"] = list(lifecycle.get("stages") or [])
+        item["protocol"] = lifecycle.get("protocol")
+        item["protocol_status"] = lifecycle.get("protocol_status")
+        item["qualified"] = lifecycle.get("qualified")
+        item["participation"] = lifecycle.get("participation")
+        item["exclusion_reason"] = lifecycle.get("exclusion_reason")
+        item["excluded"] = lifecycle.get("excluded")
         item["device_state"] = {
             "state": device_state_name,
             "online": bool(item.get("online")),
@@ -4254,6 +4729,17 @@ def build_state(*, refresh_scope: str = "all") -> dict:
             "offline": device_state_name == "offline",
             "memory_source": item.get("memory_source"),
             "resource_provenance": item.get("resource_provenance"),
+            "lifecycle_stage": lifecycle.get("lifecycle_stage"),
+            "qualified": lifecycle.get("qualified"),
+            "participation": lifecycle.get("participation"),
+            "exclusion_code": lifecycle.get("exclusion_code"),
+            "exclusion_reason": lifecycle.get("exclusion_reason"),
+            "protocol": {
+                "detected": (lifecycle.get("protocol") or {}).get("detected"),
+                "required": (lifecycle.get("protocol") or {}).get("required"),
+                "status": (lifecycle.get("protocol") or {}).get("status"),
+                "reason": (lifecycle.get("protocol") or {}).get("reason"),
+            },
             **freshness,
             "freshness": dict(freshness),
         }
@@ -4263,6 +4749,41 @@ def build_state(*, refresh_scope: str = "all") -> dict:
     for item in machines:
         parts = parts_for_peer(item, split_by_endpoint)
         attach_layer_allocation(item, parts, actual_by_endpoint=actual_by_endpoint)
+        planned_layers = sum(
+            int((part or {}).get("layers") or 0)
+            for part in (item.get("layer_parts") or [])
+            if isinstance(part, Mapping)
+        )
+        actual_layers = sum(
+            int((part or {}).get("layers") or 0)
+            for part in (item.get("layer_actual_parts") or [])
+            if isinstance(part, Mapping)
+        )
+        memory_used_mib = sum(
+            float((part or {}).get("memory_used_mib") or 0.0)
+            for part in (item.get("layer_parts") or [])
+            if isinstance(part, Mapping)
+        )
+        memory_available_mib = sum(
+            float((part or {}).get("memory_available_mib") or 0.0)
+            for part in (item.get("layer_parts") or [])
+            if isinstance(part, Mapping)
+        )
+        item["planned_layers"] = planned_layers
+        item["actual_layers"] = actual_layers if (item.get("layer_actual_parts") or []) else None
+        item["memory_used_mib"] = memory_used_mib if (item.get("layer_parts") or []) else None
+        item["memory_available_mib"] = (
+            memory_available_mib if (item.get("layer_parts") or []) else None
+        )
+        if isinstance(item.get("device_state"), dict):
+            item["device_state"].update(
+                {
+                    "planned_layers": item["planned_layers"],
+                    "actual_layers": item["actual_layers"],
+                    "memory_used_mib": item["memory_used_mib"],
+                    "memory_available_mib": item["memory_available_mib"],
+                }
+            )
 
     # Online units first, then active workers, then name.
     machines.sort(

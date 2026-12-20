@@ -47,16 +47,17 @@ class ClusterWorkerService : Service() {
         const val PROCESS_SUFFIX = ":cluster"
 
         /**
-         * llama.cpp/ggml RPC wire protocol compiled into this worker binary
-         * (android/src/main/cpp/llama.cpp/ggml/include/ggml-rpc.h). Currently
-         * 7.0.0 while the Linux coordinator uses llama.cpp b13501 (12.0.0).
-         * Update only after rebuilding/packaging b13501 and requalifying on
-         * hardware; until then this phone is candidate-only.
+         * Runtime metadata comes from the compiled native library
+         * (ggml/include/ggml-rpc.h RPC_PROTO_* plus pinned build constants),
+         * never a Kotlin literal. An unbuilt/deployed binary that lacks the
+         * native getter reports "unknown" rather than inventing a version.
          */
-        const val RPC_PROTOCOL = "7.0.0"
-        /** Legacy major-only TXT `v`; update with RPC_PROTOCOL. */
-        const val RPC_PROTOCOL_TAG = "rpc7"
-        const val WORKER_PROTOCOL_VERSION = RPC_PROTOCOL
+        fun rpcProtocol(): String = ClusterNative.runtimeProtocol()
+        fun workerProtocolVersion(): String = rpcProtocol()
+        /** Legacy major-only TXT `v`, derived from the compiled protocol. */
+        fun rpcProtocolTag(): String = "rpc" + rpcProtocol().substringBefore('.')
+        fun runtimeVersion(): String = ClusterNative.runtimeVersion()
+        fun supportedBackends(): String = ClusterNative.supportedBackends()
         private const val CHANNEL_ID = "ClusterWorkerChannel"
         private const val NOTIFICATION_ID = 2
 
@@ -183,8 +184,10 @@ class ClusterWorkerService : Service() {
             .put("bandwidth", bandwidth)
             .put("heldMb", heldMb)
             .put("throttled", isThrottled())
-            .put("rpcProtocol", RPC_PROTOCOL)
-            .put("workerProtocolVersion", WORKER_PROTOCOL_VERSION)
+            .put("rpcProtocol", rpcProtocol())
+            .put("workerProtocolVersion", workerProtocolVersion())
+            .put("runtimeVersion", runtimeVersion())
+            .put("supportedBackends", supportedBackends())
         if (error != null) json.put("error", error)
         if (peer != null) json.put("peer", peer)
         statusFile(this).writeText(json.toString())
@@ -205,10 +208,14 @@ class ClusterWorkerService : Service() {
             if (totalRamMb > 0) setAttribute("total", totalRamMb.toString())
             setAttribute("bw", "%.1f".format(java.util.Locale.US, bandwidth))
             setAttribute("model", Build.MODEL)
-            setAttribute("v", RPC_PROTOCOL_TAG)
+            val protocol = rpcProtocol()
+            setAttribute("v", rpcProtocolTag())
             // DNS-SD TXT keys are limited to 9 chars; `proto` carries the
-            // full RPC x.y.z version (e.g. 7.0.0) while `v` stays legacy rpc7.
-            setAttribute("proto", RPC_PROTOCOL)
+            // full compiled RPC x.y.z version, `engine` the pinned runtime
+            // build and `backends` the compiled backend list.
+            setAttribute("proto", protocol)
+            setAttribute("engine", runtimeVersion())
+            setAttribute("backends", supportedBackends())
             setAttribute("id", workerId(this@ClusterWorkerService))
         }
         val listener = object : NsdManager.RegistrationListener {

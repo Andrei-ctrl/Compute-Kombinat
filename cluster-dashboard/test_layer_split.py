@@ -287,6 +287,44 @@ class LayerSplitTests(unittest.TestCase):
         self.assertFalse(plan.ok)
         self.assertIn("ALL WORKERS", plan.error)
 
+    def test_collective_phone_quota_and_unqualified_exclusion(self):
+        plan = schedule_layers(
+            [
+                _device("10.0.0.1:1", 32000, 24000, "PC", kind="server-cpu"),
+                _device(
+                    "10.0.1.1:50052",
+                    8000,
+                    7000,
+                    "PHONE",
+                    kind="phone",
+                    qualified=True,
+                    rpc_compatible=True,
+                ),
+                _device(
+                    "10.0.2.1:50052",
+                    8000,
+                    7000,
+                    "CAND",
+                    kind="phone",
+                    qualified=False,
+                ),
+            ],
+            model_mib=8566.0,
+            n_layers=48,
+            mode="collective",
+            kv_mib=512,
+            min_devices=1,
+        )
+        self.assertTrue(plan.ok, plan.error)
+        self.assertEqual(plan.qualified_phones, 1)
+        self.assertEqual(plan.phone_min_layers, 8)
+        phone = next(row for row in plan.devices if row["mobile"])
+        self.assertGreaterEqual(phone["layers"], 8)
+        self.assertTrue(any(
+            row.get("code") == "phone_awaiting_qualification"
+            for row in plan.excluded
+        ))
+
     def test_shared_phone_memory_not_double_counted(self):
         # Two backends on same phone host should not sum to 2× free RAM.
         plan = schedule_layers(

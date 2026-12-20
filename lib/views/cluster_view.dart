@@ -100,6 +100,12 @@ class _ClusterViewState extends State<ClusterView> {
     final t = AppTokens.of(context);
     final s = cluster.worker.value;
     final qr = cluster.workerQrData;
+    final mismatch = clusterRpcProtocolMismatchShortLabel(s.rpcProtocol);
+    final runtimeInfo = [
+      if (s.runtimeVersion.isNotEmpty) s.runtimeVersion,
+      if (s.rpcProtocol.isNotEmpty) 'RPC ${s.rpcProtocol}',
+      if (s.supportedBackends.isNotEmpty) s.supportedBackends,
+    ].join(' · ');
 
     final Widget body;
     if (s.state == 'error') {
@@ -159,6 +165,15 @@ class _ClusterViewState extends State<ClusterView> {
     }
 
     return [
+      if (mismatch != null) ...[
+        AppNotice(
+          '$mismatch — this phone cannot join the worker cluster until its '
+          'runtime is rebuilt and requalified on hardware.',
+          icon: Icons.sync_problem_rounded,
+          color: t.red,
+        ),
+        const SizedBox(height: 16),
+      ],
       if (s.throttled) ...[
         AppNotice(
           'Android is slowing this worker down (slow cores only), which slows '
@@ -179,6 +194,7 @@ class _ClusterViewState extends State<ClusterView> {
         const SizedBox(height: 16),
       ],
       AppCard(padding: const EdgeInsets.fromLTRB(16, 24, 16, 20), child: body),
+      if (runtimeInfo.isNotEmpty) SectionFootnote(runtimeInfo),
       SectionFootnote(ClusterService.workerStopsWithApp
           ? 'Keep this device plugged in, on the same Wi-Fi, with PrivateLM open: '
               'iOS pauses apps in the background. Close PrivateLM to stop sharing.'
@@ -225,6 +241,7 @@ class _ClusterViewState extends State<ClusterView> {
                 w.endpoint,
                 if (w.ramMb != null) '${_gb(w.ramMb!)} free',
                 if (w.bandwidth != null) '${w.bandwidth!.toStringAsFixed(1)} GB/s',
+                if (_rpcSubtitle(w).isNotEmpty) _rpcSubtitle(w),
               ].join(' · '),
               trailing: IconButton(
                 icon: Icon(Icons.close_rounded, color: t.muted),
@@ -260,7 +277,10 @@ class _ClusterViewState extends State<ClusterView> {
             AppRow(
               icon: Icons.smartphone_rounded,
               title: w.model ?? w.name,
-              subtitle: w.endpoint,
+              subtitle: [
+                w.endpoint,
+                if (_rpcSubtitle(w).isNotEmpty) _rpcSubtitle(w),
+              ].join(' · '),
               trailing: PillButton(
                 label: 'Add',
                 primary: true,
@@ -315,6 +335,13 @@ class _ClusterViewState extends State<ClusterView> {
 }
 
 String _gb(num mb) => '${(mb / 1024).toStringAsFixed(1)} GB';
+
+String _rpcSubtitle(ClusterWorker w) {
+  final mismatch = clusterRpcProtocolMismatchShortLabel(w.rpcProtocol);
+  if (mismatch != null) return mismatch;
+  final protocol = (w.rpcProtocol ?? '').trim();
+  return protocol.isEmpty ? '' : 'RPC $protocol';
+}
 
 /// How the loaded model is spread across phones: a stacked bar and legend.
 class _SplitCard extends StatelessWidget {

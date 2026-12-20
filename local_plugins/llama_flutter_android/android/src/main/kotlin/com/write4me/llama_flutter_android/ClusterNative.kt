@@ -32,6 +32,24 @@ object ClusterNative {
     /** Memory read speed in GB/s; ranks phones by how fast they generate. */
     external fun nativeMemBandwidth(threads: Int): Double
 
+    /** Compiled llama.cpp RPC protocol from ggml-rpc.h, e.g. "12.0.0". */
+    private external fun nativeRuntimeProtocol(): String
+
+    /** Pinned engine identity compiled into this library, never a Dart guess. */
+    private external fun nativeRuntimeVersion(): String
+
+    /** Backends compiled into this library ("cpu", optionally ",vulkan,rpc"). */
+    private external fun nativeSupportedBackends(): String
+
+    fun runtimeProtocol(): String =
+        runCatching { nativeRuntimeProtocol().trim() }.getOrNull()?.takeIf { it.isNotEmpty() } ?: "unknown"
+
+    fun runtimeVersion(): String =
+        runCatching { nativeRuntimeVersion().trim() }.getOrNull()?.takeIf { it.isNotEmpty() } ?: "unknown"
+
+    fun supportedBackends(): String =
+        runCatching { nativeSupportedBackends().trim() }.getOrNull()?.takeIf { it.isNotEmpty() } ?: "unknown"
+
     /**
      * Fast cores this process may run on. A foreground service only gets
      * some of the cores (e.g. 4 little + 2 big on a Snapdragon 845), and

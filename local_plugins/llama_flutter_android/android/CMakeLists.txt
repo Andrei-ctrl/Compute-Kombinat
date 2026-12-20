@@ -165,6 +165,17 @@ set(LLAMA_BUILD_SERVER OFF CACHE BOOL "Disable server")
 set(LLAMA_BUILD_MTMD ON CACHE BOOL "Build the mtmd library" FORCE)
 set(MTMD_VIDEO OFF CACHE BOOL "No ffmpeg on Android" FORCE)
 
+# Pinned mobile llama.cpp runtime: ggml-org/llama.cpp tag b13501,
+# commit 76559a2ae2a098a09386e04b0a36d6bce6d0f2d7 (RPC protocol 12.0.0).
+# Keep in sync with scripts/runtime_pin.json; scripts/check_mobile_runtime_source.py
+# validates these values, the vendored headers and the advertised metadata.
+if(NOT DEFINED LLAMA_BUILD_NUMBER)
+    set(LLAMA_BUILD_NUMBER 13501)
+endif()
+if(NOT DEFINED LLAMA_BUILD_COMMIT)
+    set(LLAMA_BUILD_COMMIT "76559a2ae")
+endif()
+
 # Add llama.cpp
 add_subdirectory(src/main/cpp/llama.cpp)
 
@@ -201,6 +212,18 @@ target_link_libraries(llama_jni
 if(GGML_BACKEND_DL)
     target_compile_definitions(llama_jni PRIVATE LLAMA_JNI_BACKEND_DL=1)
 endif()
+if(GGML_VULKAN)
+    target_compile_definitions(llama_jni PRIVATE LLAMA_JNI_VULKAN_ENABLED=1)
+endif()
+if(GGML_RPC)
+    target_compile_definitions(llama_jni PRIVATE LLAMA_JNI_RPC_ENABLED=1)
+endif()
+# Compiled runtime metadata reported to the worker service and mDNS TXT
+# records. RPC protocol numbers come from ggml/include/ggml-rpc.h at compile
+# time; these values only identify the pinned engine source.
+target_compile_definitions(llama_jni PRIVATE
+    "LLAMA_JNI_RUNTIME_ENGINE=\"llama.cpp b${LLAMA_BUILD_NUMBER}-${LLAMA_BUILD_COMMIT}\""
+)
 
 target_include_directories(llama_jni PRIVATE
     src/main/cpp/llama.cpp/include

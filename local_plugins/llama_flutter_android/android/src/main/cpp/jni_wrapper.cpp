@@ -22,9 +22,15 @@
 #include <signal.h>
 #include "llama.cpp/include/llama.h"
 #include "llama.cpp/ggml/include/ggml-backend.h"
+#include "llama.cpp/ggml/include/ggml-rpc.h"
 #include "llama.cpp/ggml/include/gguf.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
+#ifndef LLAMA_JNI_RUNTIME_ENGINE
+#define LLAMA_JNI_RUNTIME_ENGINE "unknown"
+#endif
+static_assert(RPC_PROTO_MAJOR_VERSION == 12,
+              "Mobile coordinator requires llama.cpp b13501 RPC protocol 12; sync the vendored source");
 #define LOG_TAG "LlamaJNI"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
@@ -446,6 +452,37 @@ static std::atomic<bool> g_worker_running{false};
 static std::string currentWorkerPeer() {
     std::lock_guard<std::mutex> lock(g_load_log_mutex);
     return g_worker_peer;
+}
+
+/// Compiled llama.cpp RPC wire protocol (from ggml-rpc.h), e.g. "12.0.0".
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_write4me_llama_1flutter_1android_ClusterNative_nativeRuntimeProtocol(
+        JNIEnv* env, jobject /* this */) {
+    const std::string protocol = std::to_string(RPC_PROTO_MAJOR_VERSION) + "." +
+        std::to_string(RPC_PROTO_MINOR_VERSION) + "." +
+        std::to_string(RPC_PROTO_PATCH_VERSION);
+    return env->NewStringUTF(protocol.c_str());
+}
+
+/// Pinned engine identity compiled into this library (llama.cpp b<build>-<commit>).
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_write4me_llama_1flutter_1android_ClusterNative_nativeRuntimeVersion(
+        JNIEnv* env, jobject /* this */) {
+    return env->NewStringUTF(LLAMA_JNI_RUNTIME_ENGINE);
+}
+
+/// Backends compiled into this library (not what the worker chooses to serve).
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_write4me_llama_1flutter_1android_ClusterNative_nativeSupportedBackends(
+        JNIEnv* env, jobject /* this */) {
+    std::string backends = "cpu";
+#ifdef LLAMA_JNI_VULKAN_ENABLED
+    backends += ",vulkan";
+#endif
+#ifdef LLAMA_JNI_RPC_ENABLED
+    backends += ",rpc";
+#endif
+    return env->NewStringUTF(backends.c_str());
 }
 
 /// Runs this phone as a cluster worker. Blocks for as long as the server

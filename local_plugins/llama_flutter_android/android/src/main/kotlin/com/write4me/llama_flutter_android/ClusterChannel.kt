@@ -103,9 +103,13 @@ class ClusterChannel(
                     "id" to ClusterWorkerService.workerId(context),
                     "batteryUnrestricted" to isBatteryUnrestricted(),
                     "rpcProtocol" to status.optString("rpcProtocol")
-                        .takeIf { it.isNotEmpty() } ?: ClusterWorkerService.RPC_PROTOCOL,
+                        .takeIf { it.isNotEmpty() } ?: ClusterWorkerService.rpcProtocol(),
                     "workerProtocolVersion" to status.optString("workerProtocolVersion")
-                        .takeIf { it.isNotEmpty() } ?: ClusterWorkerService.WORKER_PROTOCOL_VERSION,
+                        .takeIf { it.isNotEmpty() } ?: ClusterWorkerService.workerProtocolVersion(),
+                    "runtimeVersion" to status.optString("runtimeVersion")
+                        .takeIf { it.isNotEmpty() } ?: ClusterWorkerService.runtimeVersion(),
+                    "supportedBackends" to status.optString("supportedBackends")
+                        .takeIf { it.isNotEmpty() } ?: ClusterWorkerService.supportedBackends(),
                 ))
             }
             "localFreeRamMb" -> result.success(ClusterWorkerService.availableRamMb(context))
@@ -277,6 +281,8 @@ class ClusterChannel(
                 "version" to attrs["v"],
                 "rpcProtocol" to (attrs["proto"] ?: attrs["rpc_protocol"]),
                 "workerProtocolVersion" to attrs["worker_protocol_version"],
+                "runtimeVersion" to attrs["engine"],
+                "supportedBackends" to attrs["backends"],
             )
         }.filter { it["host"] != null }
     }

@@ -37,7 +37,106 @@ TRANSPORT_TAILSCALE = "tailscale"
 TRANSPORTS = frozenset({TRANSPORT_LAN, TRANSPORT_TAILSCALE})
 
 DEFAULT_RPC_DATA_TRANSPORTS = (TRANSPORT_LAN,)
-VALID_SCHEDULE_MODES = frozenset({"fastest", "max_capacity", "balanced", "all_workers"})
+SCHEDULE_MODE_FASTEST = "fastest"
+SCHEDULE_MODE_BALANCED = "balanced"
+SCHEDULE_MODE_MAX_CAPACITY = "max_capacity"
+SCHEDULE_MODE_ALL_WORKERS = "all_workers"
+SCHEDULE_MODE_COLLECTIVE = "collective"
+SCHEDULE_MODE_CORE = "core"
+VALID_SCHEDULE_MODES = frozenset(
+    {
+        SCHEDULE_MODE_FASTEST,
+        SCHEDULE_MODE_MAX_CAPACITY,
+        SCHEDULE_MODE_BALANCED,
+        SCHEDULE_MODE_ALL_WORKERS,
+        SCHEDULE_MODE_COLLECTIVE,
+        SCHEDULE_MODE_CORE,
+    }
+)
+
+# Profile/alias normalization shared by planner, distributed launcher and
+# dashboard.  "Express" is the measured-speed profile and keeps the historical
+# fastest scheduler objective; "Collective" is the all-qualified-machines
+# profile with mandatory qualified-phone floors; "Core" is the desktop/Linux
+# diagnostic fallback that deliberately excludes phones.  "Manual" is
+# represented by schedule_profiles.ManualOverride (no hidden scheduler mode).
+SCHEDULE_MODE_ALIASES: dict[str, str] = {
+    "fastest": SCHEDULE_MODE_FASTEST,
+    "express": SCHEDULE_MODE_FASTEST,
+    "fast": SCHEDULE_MODE_FASTEST,
+    "speed": SCHEDULE_MODE_FASTEST,
+    "balanced": SCHEDULE_MODE_BALANCED,
+    "balance": SCHEDULE_MODE_BALANCED,
+    "max_capacity": SCHEDULE_MODE_MAX_CAPACITY,
+    "maximum_capacity": SCHEDULE_MODE_MAX_CAPACITY,
+    "maximum": SCHEDULE_MODE_MAX_CAPACITY,
+    "max": SCHEDULE_MODE_MAX_CAPACITY,
+    "capacity": SCHEDULE_MODE_MAX_CAPACITY,
+    "all_workers": SCHEDULE_MODE_ALL_WORKERS,
+    "all": SCHEDULE_MODE_ALL_WORKERS,
+    "everyone": SCHEDULE_MODE_ALL_WORKERS,
+    "collective": SCHEDULE_MODE_COLLECTIVE,
+    "all_qualified": SCHEDULE_MODE_COLLECTIVE,
+    "collective_profile": SCHEDULE_MODE_COLLECTIVE,
+    "core": SCHEDULE_MODE_CORE,
+    "desktop": SCHEDULE_MODE_CORE,
+    "desktop_linux": SCHEDULE_MODE_CORE,
+    "core_fallback": SCHEDULE_MODE_CORE,
+    "diagnostic": SCHEDULE_MODE_CORE,
+}
+
+# Mandatory qualified-phone layer floors.  The floor is a percentage of the
+# model's deployable transformer/trunk layers, rounded UP to whole layers per
+# phone.  With 1-2 phones each must receive >=15%; with 3+ phones each must
+# receive >=10% (30% total for 3, 50% total for 5).
+PHONE_QUOTA_PERCENT_SINGLE_OR_PAIR = 15
+PHONE_QUOTA_PERCENT_MULTI = 10
+
+
+def normalize_schedule_mode(
+    value: Any,
+    *,
+    default: str | None = None,
+) -> str | None:
+    """Normalize a scheduling profile/mode name or alias.
+
+    Returns the canonical scheduler mode when recognized; otherwise returns
+    ``default`` (which may be ``None``).
+    """
+    raw = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if not raw:
+        return default
+    mapped = SCHEDULE_MODE_ALIASES.get(raw, raw)
+    if mapped in VALID_SCHEDULE_MODES:
+        return mapped
+    return default
+
+
+def phone_quota_percent(qualified_phones: int) -> int:
+    """Per-phone mandatory minimum percentage for ``qualified_phones``."""
+    count = max(0, int(qualified_phones))
+    if count <= 0:
+        return 0
+    if count <= 2:
+        return PHONE_QUOTA_PERCENT_SINGLE_OR_PAIR
+    return PHONE_QUOTA_PERCENT_MULTI
+
+
+def phone_minimum_layers(qualified_phones: int, n_layers: int) -> int:
+    """Mandatory minimum whole layers per qualified phone (rounded UP)."""
+    count = max(0, int(qualified_phones))
+    layers = max(0, int(n_layers))
+    if count <= 0 or layers <= 0:
+        return 0
+    percent = phone_quota_percent(count)
+    # Integer ceiling avoids floating-point boundary mistakes (e.g. 40 * 15%).
+    return (layers * percent + 99) // 100
+
+
+# Backwards-friendly aliases used by tests/callers describing the same rule.
+mandatory_phone_layer_minimum = phone_minimum_layers
+phone_layer_minimum = phone_minimum_layers
+
 
 # Canonical policy flag names accepted in PlacementRequest.policy_flags.
 POLICY_ALLOW_MISSING_MEMORY_EVIDENCE = "allow_missing_memory_evidence"
@@ -311,6 +410,11 @@ class PlacementRequest:
             self, "pinned_backend_ids", _as_tuple_strings(self.pinned_backend_ids)
         )
         object.__setattr__(self, "policy_flags", dict(self.policy_flags or {}))
+        raw_mode = str(self.schedule_mode or "").strip().lower() or SCHEDULE_MODE_FASTEST
+        canonical_mode = normalize_schedule_mode(raw_mode)
+        object.__setattr__(
+            self, "schedule_mode", canonical_mode if canonical_mode is not None else raw_mode
+        )
         if self.context_budget is not None and not isinstance(self.context_budget, bool):
             try:
                 object.__setattr__(self, "context_budget", int(self.context_budget))
@@ -1808,6 +1912,8 @@ def _allocate_layers(
     budgets: Sequence[float],
     layer_weights: Sequence[float],
     n_layers: int,
+    *,
+    min_layers: Sequence[int] | None = None,
 ) -> list[int]:
     count = len(budgets)
     if count <= 0:
@@ -1825,8 +1931,21 @@ def _allocate_layers(
             f"{total_budget:.1f} MiB"
         )
 
-    counts = [1] * count
-    remaining = n_layers - count
+    if min_layers is None:
+        floors_min = [1] * count
+    else:
+        if len(min_layers) != count:
+            raise PlacementPlanningError("min_layers cardinality does not match selected backends")
+        floors_min = [max(1, int(value)) for value in min_layers]
+    min_sum = sum(floors_min)
+    if min_sum > n_layers:
+        raise PlacementPlanningError(
+            f"mandatory layer minimums require {min_sum} layers but only {n_layers} "
+            "layers are available"
+        )
+
+    counts = list(floors_min)
+    remaining = n_layers - min_sum
     if remaining > 0:
         quotas = [remaining * (budget / total_budget) for budget in budgets]
         floors = [int(math.floor(quota)) for quota in quotas]
@@ -1859,7 +1978,7 @@ def _allocate_layers(
         if not overloaded:
             break
         index = overloaded[0]
-        if counts[index] <= 1:
+        if counts[index] <= floors_min[index]:
             break
         moved = False
         for neighbour in sorted(
@@ -1897,6 +2016,54 @@ def _probe_runtime_sort_key(row: Mapping[str, Any], fallback: str = "") -> tuple
     match = raw_id.upper().startswith("RPC") and raw_id[3:].isdigit()
     number = int(raw_id[3:]) if match else 10**9
     return (number, str(row.get("device_key") or row.get("backend_id") or raw_id), fallback)
+
+
+def _observation_is_phone(obs: PlacementObservation) -> bool:
+    metadata = obs.metadata if isinstance(obs.metadata, Mapping) else {}
+    if _truthy(metadata.get("mobile")) or _truthy(metadata.get("phone")) or _truthy(metadata.get("is_phone")):
+        return True
+    kind = str(obs.kind or metadata.get("kind") or "").strip().lower()
+    if kind in {"phone", "unified", "android", "ios", "iphone", "ipad"}:
+        return True
+    return any(token in kind for token in ("android", "iphone", "ios"))
+
+
+def _observation_phone_eligible(obs: PlacementObservation) -> tuple[bool, str]:
+    """True unless explicit evidence says this phone is unqualified/incompatible."""
+    if not _observation_is_phone(obs):
+        return True, ""
+    metadata = obs.metadata if isinstance(obs.metadata, Mapping) else {}
+    qualification = metadata.get("qualification")
+    if isinstance(qualification, Mapping):
+        if qualification.get("qualified") is not None and not _truthy(qualification.get("qualified")):
+            return False, "Phone awaiting qualification"
+        if str(qualification.get("state") or "").strip().lower() in {
+            "unqualified",
+            "discovered",
+            "reachable",
+            "candidate",
+            "quarantined",
+        } and not _truthy(qualification.get("qualified")):
+            return False, "Phone awaiting qualification"
+    for key in ("qualified", "rpc_qualified", "inference_qualified"):
+        if key in metadata and metadata.get(key) is not None:
+            if not _truthy(metadata.get(key)):
+                return False, "Phone awaiting qualification"
+    for key in ("rpc_compatible", "protocol_compatible"):
+        if key in metadata and metadata.get(key) is not None:
+            if not _truthy(metadata.get(key)):
+                return False, "RPC protocol incompatible"
+    if _truthy(metadata.get("candidate")) or _truthy(metadata.get("discovery_only")):
+        return False, "Phone awaiting qualification"
+    state = str(
+        metadata.get("qualification_state")
+        or metadata.get("membership")
+        or metadata.get("device_state")
+        or ""
+    ).strip().lower()
+    if state in {"unqualified", "discovered", "reachable", "individuallyverified", "candidate", "quarantined"}:
+        return False, "Phone awaiting qualification"
+    return True, ""
 
 
 def _observation_device_row(obs: PlacementObservation) -> dict[str, Any]:
@@ -2038,11 +2205,21 @@ def plan_placement(
                 f"required/pinned backend {backend_id!r} is not eligible"
             )
 
-    candidates = [
-        obs
-        for obs in obs_list
-        if obs.online and obs.eligible and obs.backend_id in by_backend
-    ]
+    candidates = []
+    for obs in obs_list:
+        if not (obs.online and obs.eligible and obs.backend_id in by_backend):
+            continue
+        if request.schedule_mode == SCHEDULE_MODE_CORE and _observation_is_phone(obs):
+            continue
+        if _observation_is_phone(obs):
+            allowed, reason = _observation_phone_eligible(obs)
+            if not allowed:
+                if obs.backend_id in explicit:
+                    raise PlacementPlanningError(
+                        f"required/pinned phone backend {obs.backend_id!r} is not eligible: {reason}"
+                    )
+                continue
+        candidates.append(obs)
     if candidate_backend_ids is not None:
         allowed_ids = {
             str(item).strip() for item in candidate_backend_ids if str(item).strip()
@@ -2082,9 +2259,16 @@ def plan_placement(
                 break
             if obs.backend_id in explicit_set:
                 continue
+            if _observation_is_phone(obs) and request.schedule_mode == SCHEDULE_MODE_COLLECTIVE:
+                continue
             selected.remove(obs)
             excess -= 1
         if len(selected) > n_layers:
+            if any(_observation_is_phone(obs) for obs in selected):
+                raise PlacementPlanningError(
+                    "mandatory phone layer quota cannot fit: more qualified "
+                    f"backends ({len(selected)}) than model layers ({n_layers})"
+                )
             raise PlacementPlanningError(
                 "more required/pinned backends than model layers"
             )
@@ -2121,7 +2305,49 @@ def plan_placement(
             reserve = float(reserve_mib_by_kind[obs.kind])
         reserves.append(reserve)
 
-    counts = _allocate_layers(budgets, layer_weights, n_layers)
+    phone_indices = [
+        index for index, obs in enumerate(selected) if _observation_is_phone(obs)
+    ]
+    min_layers = [1] * len(selected)
+    if phone_indices:
+        per_phone_min = phone_minimum_layers(len(phone_indices), n_layers)
+        for index in phone_indices:
+            min_layers[index] = max(1, per_phone_min)
+        min_total = sum(min_layers)
+        non_phone_indices = [
+            index for index in range(len(selected)) if index not in set(phone_indices)
+        ]
+        if min_total + (1 if non_phone_indices else 0) > n_layers:
+            raise PlacementPlanningError(
+                "mandatory phone layer quota exceeds available layers: "
+                f"{len(phone_indices)} qualified phone(s) require at least "
+                f"{per_phone_min} layer(s) each ({min_total} total) but model has "
+                f"{n_layers} layers"
+            )
+        smallest = sorted(layer_weights)
+        for index in phone_indices:
+            minimum_weight = sum(smallest[: min_layers[index]])
+            if minimum_weight > budgets[index] + 1e-6:
+                obs = selected[index]
+                deficit = minimum_weight - budgets[index]
+                raise PlacementPlanningError(
+                    f"phone quota memory deficit for {obs.backend_id!r}: requires "
+                    f"at least {min_layers[index]} layer(s) (~{minimum_weight:.1f} MiB) "
+                    f"but only {budgets[index]:.1f} MiB is usable (shortfall "
+                    f"{deficit:.1f} MiB); free memory or reduce context/model"
+                )
+    try:
+        counts = _allocate_layers(
+            budgets, layer_weights, n_layers, min_layers=min_layers
+        )
+    except PlacementPlanningError as exc:
+        if phone_indices and "exceeds measured memory budget" in str(exc):
+            raise PlacementPlanningError(
+                "phone quota memory deficit: contiguous layer allocation cannot "
+                f"keep mandatory minimum(s) {[min_layers[i] for i in phone_indices]} "
+                "within measured phone memory budgets; free memory or reduce context/model"
+            ) from exc
+        raise
     if isinstance(prediction_blocks, bool) or not isinstance(prediction_blocks, int) or prediction_blocks < 0:
         raise PlanValidationError("prediction_blocks must be a non-negative integer")
     # llama.cpp applies integer tensor splits over repeating blocks plus any

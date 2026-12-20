@@ -1,6 +1,14 @@
 #import "LlamaClusterWorker.h"
 #include "ggml-backend.h"
 #include "ggml-rpc.h"
+#if defined(__has_include)
+#  if __has_include("llama_runtime_generated.h")
+#    include "llama_runtime_generated.h"
+#  endif
+#endif
+#if RPC_PROTO_MAJOR_VERSION != 12
+#error "Mobile coordinator requires llama.cpp b13501 RPC protocol 12; sync the vendored source"
+#endif
 #include <os/proc.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -79,6 +87,27 @@ static std::string currentPeer() {
 }
 
 @implementation LlamaClusterWorker
+
++ (NSString*)rpcProtocolVersion {
+    return [NSString stringWithFormat:@"%d.%d.%d",
+            RPC_PROTO_MAJOR_VERSION, RPC_PROTO_MINOR_VERSION, RPC_PROTO_PATCH_VERSION];
+}
+
++ (NSString*)runtimeVersion {
+#ifdef LLAMA_MOBILE_RUNTIME_ENGINE
+    return [NSString stringWithUTF8String:LLAMA_MOBILE_RUNTIME_ENGINE];
+#else
+    return @"unknown";
+#endif
+}
+
++ (NSString*)supportedBackends {
+#ifdef LLAMA_MOBILE_SUPPORTED_BACKENDS
+    return [NSString stringWithUTF8String:LLAMA_MOBILE_SUPPORTED_BACKENDS];
+#else
+    return @"unknown";
+#endif
+}
 
 + (nullable NSString*)startOnPort:(int)port threads:(int)threads cacheDir:(NSString*)cacheDir {
     if (g_running) return nil;

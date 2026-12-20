@@ -124,6 +124,906 @@ def _finite_number(value: Any) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# RPC protocol parsing and unified device lifecycle/exclusion explanations
+# ---------------------------------------------------------------------------
+#
+# Coordinator llama.cpp b13501 reports RPC protocol 12.0.0 (verified in the
+# repository runtime reports).  Phone worker versions are NEVER assumed here:
+# they are parsed from actual probe/handshake output or worker metadata.  The
+# required version can be overridden explicitly by callers.
+
+DEFAULT_EXPECTED_RPC_PROTOCOL = "12.0.0"
+
+LIFECYCLE_DISCOVERED = "Discovered"
+LIFECYCLE_REACHABLE = "Reachable"
+LIFECYCLE_PROTOCOL_COMPATIBLE = "Protocol compatible"
+LIFECYCLE_MEMORY_VERIFIED = "Memory verified"
+LIFECYCLE_RPC_QUALIFIED = "RPC qualified"
+LIFECYCLE_AVAILABLE = "Available"
+LIFECYCLE_SERVING = "Serving"
+LIFECYCLE_STANDBY = "Standby"
+
+LIFECYCLE_STAGES: tuple[str, ...] = (
+    LIFECYCLE_DISCOVERED,
+    LIFECYCLE_REACHABLE,
+    LIFECYCLE_PROTOCOL_COMPATIBLE,
+    LIFECYCLE_MEMORY_VERIFIED,
+    LIFECYCLE_RPC_QUALIFIED,
+    LIFECYCLE_AVAILABLE,
+)
+
+_QUALIFIED_STATE_TOKENS = frozenset(
+    {
+        "inferencequalified",
+        "activeworker",
+        "jointlyverified",
+        "qualified",
+        "rpcqualified",
+        "serving",
+        "available",
+        "standby",
+    }
+)
+_UNQUALIFIED_STATE_TOKENS = frozenset(
+    {
+        "discovered",
+        "reachable",
+        "individuallyverified",
+        "candidate",
+        "unqualified",
+        "quarantined",
+        "offline",
+        "discoveryonly",
+    }
+)
+_UNVERIFIED_MEMORY_SOURCES = frozenset(
+    {"unknown", "assumed", "estimate", "estimated", "placeholder", "default"}
+)
+
+
+def normalize_rpc_protocol(value: Any) -> str | None:
+    """Normalize labels such as ``rpc7`` / ``7.0.0`` to ``x.y.z``."""
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip().lower()
+    if not text:
+        return None
+    if text.startswith("rpc"):
+        text = text[3:].strip()
+    if text.startswith("v"):
+        text = text[1:].strip()
+    if not text:
+        return None
+    parts = text.split(".")
+    if len(parts) > 3 or any(not part.isdigit() for part in parts):
+        return None
+    numbers = [int(part) for part in parts]
+    while len(numbers) < 3:
+        numbers.append(0)
+    return ".".join(str(number) for number in numbers)
+
+
+def rpc_protocol_compatible(
+    worker_protocol: Any,
+    expected_protocol: Any = DEFAULT_EXPECTED_RPC_PROTOCOL,
+) -> bool:
+    """Mirror ggml-rpc HELLO check: same major and worker minor <= expected."""
+    worker = normalize_rpc_protocol(worker_protocol)
+    expected = normalize_rpc_protocol(expected_protocol)
+    if worker is None or expected is None:
+        return False
+    worker_parts = [int(part) for part in worker.split(".")]
+    expected_parts = [int(part) for part in expected.split(".")]
+    return (
+        worker_parts[0] == expected_parts[0]
+        and worker_parts[1] <= expected_parts[1]
+    )
+
+
+def _protocol_major(version: Any) -> str:
+    normalized = normalize_rpc_protocol(version)
+    if normalized is None:
+        return ""
+    return str(int(normalized.split(".", 1)[0]))
+
+
+def _protocol_mismatch_reason(detected: Any, required: Any) -> str:
+    detected_text = _protocol_major(detected)
+    required_text = _protocol_major(required)
+    if detected_text and required_text:
+        return f"RPC {detected_text} detected · RPC {required_text} required"
+    if detected_text:
+        return f"RPC {detected_text} detected · protocol handshake failed"
+    return "RPC protocol handshake failed"
+
+
+def parse_rpc_protocol_mismatch(
+    text: Any,
+    expected_protocol: Any = None,
+) -> dict[str, Any] | None:
+    """Parse actual ggml-rpc handshake/protocol mismatch probe output.
+
+    Detects ``RPC server version mismatch: X`` and HELLO/protocol errors.  The
+    worker protocol number is always taken from the observed output or worker
+    metadata; expected defaults to the verified coordinator protocol only when
+    the text does not state its own required version.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+    expected = normalize_rpc_protocol(expected_protocol)
+    if expected is None:
+        for pattern in (
+            r"(?:expected|required|requires|coordinator\s+expects|expects|needs)\s*(?:llama\.cpp\s+)?(?:rpc\s*)?v?(\d+)(?:\.(\d+))?(?:\.(\d+))?",
+            r"RPC\s+v?(\d+)(?:\.(\d+))?(?:\.(\d+))?\s+required",
+        ):
+            expected_match = re.search(pattern, text, re.IGNORECASE)
+            if expected_match:
+                expected = normalize_rpc_protocol(
+                    ".".join(part or "0" for part in expected_match.groups())
+                )
+                if expected is not None:
+                    break
+    if expected is None:
+        expected = DEFAULT_EXPECTED_RPC_PROTOCOL
+
+    detected: str | None = None
+    detail = ""
+    version_match = re.search(
+        r"RPC server version mismatch:\s*(\d+)\.(\d+)(?:\.(\d+))?",
+        text,
+        re.IGNORECASE,
+    )
+    if version_match:
+        detected = normalize_rpc_protocol(
+            ".".join(part or "0" for part in version_match.groups())
+        )
+        detail = version_match.group(0).strip()
+    if detected is None and re.search(
+        r"HELLO request size mismatch", text, re.IGNORECASE
+    ):
+        protocol_match = re.search(
+            r"protocol\s+v?(\d+)(?:\.(\d+))?(?:\.(\d+))?",
+            text,
+            re.IGNORECASE,
+        )
+        if protocol_match:
+            detected = normalize_rpc_protocol(
+                ".".join(part or "0" for part in protocol_match.groups())
+            )
+        detail = "HELLO request size/protocol mismatch"
+    if detected is None and not detail and re.search(
+        r"Expected HELLO command", text, re.IGNORECASE
+    ):
+        detail = "Expected HELLO command, update client"
+    if detected is None and not detail:
+        generic = re.search(
+            r"(?:rpc[^\n]*protocol|protocol)[^\n]*(?:mismatch|incompatible|unsupported)"
+            r"|(?:mismatch|incompatible|unsupported)[^\n]*(?:rpc[^\n]*protocol|protocol)",
+            text,
+            re.IGNORECASE,
+        )
+        if not generic:
+            return None
+        detail = generic.group(0).strip()
+        version_match = re.search(r"(\d+)\.(\d+)\.(\d+)", detail)
+        if version_match:
+            detected = normalize_rpc_protocol(".".join(version_match.groups()))
+    if detected is None and not detail:
+        return None
+    reason = _protocol_mismatch_reason(detected, expected)
+    return {
+        "code": "rpc_protocol_mismatch",
+        "reason": reason,
+        "detail": detail or reason,
+        "source": "probe_output",
+        "worker_protocol": detected,
+        "detected_protocol": detected,
+        "expected_protocol": expected,
+        "required_protocol": expected,
+        "detected_major": _protocol_major(detected) or None,
+        "required_major": _protocol_major(expected) or None,
+        "compatible": False,
+        "mismatch": True,
+    }
+
+
+def extract_worker_rpc_protocol(payload: Any) -> str | None:
+    """Extract explicit RPC protocol metadata from registration/mDNS shapes."""
+    if not isinstance(payload, Mapping):
+        return None
+    containers: list[Mapping[str, Any]] = [payload]
+    for key in ("capabilities", "qualification", "mdns"):
+        nested = payload.get(key)
+        if isinstance(nested, Mapping):
+            containers.append(nested)
+    txt = payload.get("txt")
+    if isinstance(txt, Mapping):
+        containers.append(txt)
+    for container in containers:
+        for key in ("rpc_protocol", "worker_protocol", "worker_protocol_version", "proto"):
+            value = normalize_rpc_protocol(container.get(key))
+            if value is not None:
+                return value
+    # Legacy mDNS advertisement uses v=rpc7.  Only accept a version-shaped
+    # value that actually carries the rpc prefix or a pure numeric protocol;
+    # never interpret an application build string as a protocol number.
+    for container in containers:
+        for key in ("v", "version"):
+            raw = container.get(key)
+            if raw is None:
+                continue
+            text = str(raw).strip().lower()
+            if text.startswith("rpc") or re.fullmatch(r"\d+(?:\.\d+){0,2}", text):
+                value = normalize_rpc_protocol(raw)
+                if value is not None:
+                    return value
+    return None
+
+
+def assess_rpc_protocol_metadata(
+    payload: Any,
+    expected_protocol: Any = None,
+) -> dict[str, Any]:
+    """Assess worker protocol metadata against the coordinator protocol."""
+    required = normalize_rpc_protocol(expected_protocol) or DEFAULT_EXPECTED_RPC_PROTOCOL
+    worker = extract_worker_rpc_protocol(payload)
+    if worker is None:
+        return {
+            "detected": None,
+            "required": required,
+            "worker_protocol": None,
+            "expected_protocol": required,
+            "compatible": None,
+            "mismatch": False,
+            "status": "unknown",
+            "detail": "RPC protocol metadata is unavailable",
+            "reason": "",
+            "code": "",
+        }
+    compatible = rpc_protocol_compatible(worker, required)
+    if compatible:
+        return {
+            "detected": worker,
+            "required": required,
+            "worker_protocol": worker,
+            "expected_protocol": required,
+            "compatible": True,
+            "mismatch": False,
+            "status": "compatible",
+            "detail": f"RPC {worker} compatible with RPC {required}",
+            "reason": "",
+            "code": "",
+        }
+    reason = _protocol_mismatch_reason(worker, required)
+    return {
+        "detected": worker,
+        "required": required,
+        "worker_protocol": worker,
+        "expected_protocol": required,
+        "compatible": False,
+        "mismatch": True,
+        "status": "mismatch",
+        "detail": reason,
+        "reason": reason,
+        "code": "rpc_protocol_mismatch",
+    }
+
+
+def _truthy_flag(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on", "allow", "allowed", "ok", "pass", "compatible"}
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value != 0
+    return bool(value)
+
+
+def _device_is_mobile(
+    device: Mapping[str, Any],
+    phone_hosts: Iterable[str] | None = None,
+) -> bool:
+    for key in ("mobile", "phone", "is_phone"):
+        if device.get(key) is not None and _truthy_flag(device.get(key)):
+            return True
+    kind = _normalize_plain(device.get("kind") or device.get("device_kind") or "")
+    if kind in {"phone", "unified", "android", "ios", "iphone", "ipad", "ipados"}:
+        return True
+    platform = _normalize_plain(
+        device.get("platform") or device.get("os") or device.get("os_name") or ""
+    )
+    if platform in {"android", "ios", "iphone", "ipad", "ipados"} or "android" in platform or "ios" in platform:
+        return True
+    endpoint = str(device.get("endpoint") or device.get("address") or "")
+    host = normalize_endpoint(endpoint).rsplit(":", 1)[0] if endpoint else ""
+    phones = {str(item).strip().strip("[]").lower() for item in (phone_hosts or ()) if str(item).strip()}
+    if host and host.strip("[]").lower() in phones:
+        return True
+    return False
+
+
+def _device_state_token(device: Mapping[str, Any]) -> str:
+    qualification = device.get("qualification")
+    if isinstance(qualification, Mapping):
+        token = str(qualification.get("state") or "").strip()
+        if token:
+            return _normalize_token(token)
+    for key in (
+        "qualification_state",
+        "membership",
+        "membership_state",
+        "state",
+        "device_state",
+        "lifecycle_stage",
+    ):
+        value = device.get(key)
+        if isinstance(value, Mapping):
+            value = value.get("state")
+        token = str(value or "").strip()
+        if token:
+            return _normalize_token(token)
+    return ""
+
+
+def device_rpc_qualification(
+    device: Mapping[str, Any],
+    *,
+    expected_protocol: Any = None,
+    phone_hosts: Iterable[str] | None = None,
+    strict_phone_qualification: bool = False,
+) -> dict[str, Any]:
+    """Assess mobile qualification and protocol compatibility for one device.
+
+    Candidate phones are never promoted merely because they are reachable:
+    explicit qualification evidence is required in strict mode, and any parsed
+    protocol mismatch always excludes the device.
+    """
+    obs = device if isinstance(device, Mapping) else {}
+    mobile = _device_is_mobile(obs, phone_hosts)
+    protocol = assess_rpc_protocol_metadata(obs, expected_protocol)
+    if protocol.get("status") == "unknown":
+        metadata_bits = [
+            obs.get(key)
+            for key in (
+                "probe_error",
+                "protocol_error",
+                "handshake_error",
+                "rpc_error",
+                "worker_diagnostic",
+                "detail",
+                "error",
+                "excluded_reason",
+                "exclusion_reason",
+            )
+            if isinstance(obs.get(key), str) and str(obs.get(key)).strip()
+        ]
+        parsed = parse_rpc_protocol_mismatch("\n".join(metadata_bits), expected_protocol)
+        if parsed is not None:
+            protocol = {
+                "detected": parsed.get("detected_protocol"),
+                "required": parsed.get("required_protocol"),
+                "worker_protocol": parsed.get("worker_protocol"),
+                "expected_protocol": parsed.get("expected_protocol"),
+                "compatible": False,
+                "mismatch": True,
+                "status": "mismatch",
+                "detail": parsed.get("reason") or parsed.get("detail") or "",
+                "reason": parsed.get("reason") or "",
+                "code": "rpc_protocol_mismatch",
+            }
+
+    explicit_incompatible = False
+    explicit_compatible = False
+    for key in (
+        "rpc_compatible",
+        "protocol_compatible",
+        "rpc_protocol_compatible",
+        "protocol_ok",
+    ):
+        if key in obs and obs.get(key) is not None:
+            if _truthy_flag(obs.get(key)):
+                explicit_compatible = True
+            else:
+                explicit_incompatible = True
+    for key in ("protocol_mismatch", "rpc_protocol_mismatch", "handshake_failed"):
+        if _truthy_flag(obs.get(key)):
+            explicit_incompatible = True
+    status_text = _normalize_plain(
+        obs.get("protocol_status")
+        or obs.get("rpc_protocol_status")
+        or obs.get("rpc_status")
+        or ""
+    )
+    if status_text in {"mismatch", "incompatible", "failed", "handshake_failed", "error"}:
+        explicit_incompatible = True
+    qualification = obs.get("qualification")
+    if isinstance(qualification, Mapping):
+        proto = qualification.get("protocol")
+        if isinstance(proto, Mapping):
+            if proto.get("compatible") is False or proto.get("mismatch") is True:
+                explicit_incompatible = True
+            if proto.get("message") and protocol.get("status") != "mismatch":
+                protocol = dict(protocol)
+                protocol["detail"] = str(proto.get("message"))
+    if (
+        protocol.get("status") == "unknown"
+        and explicit_compatible
+        and not explicit_incompatible
+    ):
+        protocol = dict(protocol)
+        protocol.update(
+            {
+                "compatible": True,
+                "mismatch": False,
+                "status": "compatible",
+                "detail": "RPC protocol compatible (explicit compatibility evidence)",
+                "reason": "",
+                "code": "",
+            }
+        )
+    if explicit_incompatible and protocol.get("status") != "mismatch":
+        detected = protocol.get("detected")
+        required = protocol.get("required")
+        reason = (
+            _protocol_mismatch_reason(detected, required)
+            if detected
+            else "RPC protocol incompatible"
+        )
+        protocol = dict(protocol)
+        protocol.update(
+            {
+                "compatible": False,
+                "mismatch": True,
+                "status": "mismatch",
+                "detail": reason,
+                "reason": reason,
+                "code": "rpc_protocol_mismatch",
+            }
+        )
+
+    state_token = _device_state_token(obs)
+    explicit_qualification = False
+    qualified: bool | None = None
+    for key in ("qualified", "rpc_qualified", "inference_qualified"):
+        if key in obs and obs.get(key) is not None:
+            explicit_qualification = True
+            qualified = _truthy_flag(obs.get(key))
+            break
+    if qualified is None and isinstance(qualification, Mapping):
+        if qualification.get("qualified") is not None:
+            explicit_qualification = True
+            qualified = _truthy_flag(qualification.get("qualified"))
+        elif qualification.get("state"):
+            explicit_qualification = True
+            token = _normalize_token(qualification.get("state"))
+            if token in _QUALIFIED_STATE_TOKENS:
+                qualified = True
+            elif token in _UNQUALIFIED_STATE_TOKENS:
+                qualified = False
+    if qualified is None and state_token:
+        if state_token in _QUALIFIED_STATE_TOKENS:
+            explicit_qualification = True
+            qualified = True
+        elif state_token in _UNQUALIFIED_STATE_TOKENS:
+            explicit_qualification = True
+            qualified = False
+    if qualified is None:
+        for key in ("candidate", "discovery_only", "awaiting_qualification"):
+            if _truthy_flag(obs.get(key)):
+                explicit_qualification = True
+                qualified = False
+                break
+
+    exclusion_code = ""
+    exclusion_reason = ""
+    if protocol.get("status") == "mismatch":
+        qualified = False
+        exclusion_code = "rpc_protocol_mismatch"
+        exclusion_reason = str(protocol.get("reason") or "RPC protocol incompatible")
+    elif mobile:
+        if qualified is False:
+            exclusion_code = "phone_awaiting_qualification"
+            exclusion_reason = "Phone awaiting qualification"
+        elif qualified is None:
+            if strict_phone_qualification:
+                qualified = False
+                exclusion_code = "phone_awaiting_qualification"
+                exclusion_reason = "Phone awaiting qualification"
+            else:
+                # Legacy RPC-probed device rows without qualification metadata
+                # keep historical behavior.  Discovery candidates pass explicit
+                # flags/states and are excluded above.
+                qualified = True
+        elif not explicit_qualification and strict_phone_qualification:
+            qualified = False
+            exclusion_code = "phone_awaiting_qualification"
+            exclusion_reason = "Phone awaiting qualification"
+    else:
+        if qualified is False:
+            exclusion_code = "rpc_unqualified"
+            exclusion_reason = "RPC qualification required"
+        elif qualified is None:
+            qualified = True
+
+    return {
+        "mobile": bool(mobile),
+        "qualified": bool(qualified),
+        "rpc_compatible": protocol.get("compatible"),
+        "protocol": protocol,
+        "protocol_status": protocol.get("status"),
+        "protocol_reason": protocol.get("reason") or "",
+        "qualification_state": state_token or ("qualified" if qualified else "unqualified"),
+        "explicit_qualification": bool(explicit_qualification),
+        "exclusion_code": exclusion_code,
+        "exclusion_reason": exclusion_reason,
+    }
+
+
+def _platform_label(device: Mapping[str, Any]) -> str:
+    platform = _normalize_plain(
+        device.get("platform") or device.get("os") or device.get("os_name") or ""
+    )
+    if "iphone" in platform or platform == "ios" or platform.startswith("ios"):
+        return "iPhone"
+    if "ipad" in platform:
+        return "iPad"
+    if "android" in platform:
+        return "Android"
+    if platform.startswith("win"):
+        return "Windows"
+    if "linux" in platform:
+        return "Linux"
+    kind = _normalize_plain(device.get("kind") or "")
+    if kind == "phone":
+        return "Phone"
+    name = str(device.get("name") or "").strip()
+    return name or "Device"
+
+
+def device_lifecycle(
+    observation: Mapping[str, Any],
+    *,
+    expected_protocol: Any = None,
+    phone_hosts: Iterable[str] | None = None,
+    required_memory_mib: float | None = None,
+) -> dict[str, Any]:
+    """Explain one device through the unified lifecycle/exclusion ladder.
+
+    Stages: Discovered -> Reachable -> Protocol compatible -> Memory verified
+    -> RPC qualified -> Available -> Serving/Standby.  Every excluded device
+    receives a stable code plus a human-readable reason; existing status fields
+    are untouched and callers may embed this dict alongside them.
+    """
+    obs = dict(observation) if isinstance(observation, Mapping) else {}
+    mobile = _device_is_mobile(obs, phone_hosts)
+    label = _platform_label(obs)
+
+    reach_values: list[bool] = []
+    for key in ("reachable", "tcp_reachable", "port_open"):
+        if key in obs and obs.get(key) is not None:
+            reach_values.append(_truthy_flag(obs.get(key)))
+    if obs.get("online") is not None:
+        reach_values.append(_truthy_flag(obs.get("online")))
+    for key in ("lan_online", "tailscale_online"):
+        if obs.get(key) is not None:
+            reach_values.append(_truthy_flag(obs.get(key)))
+    worker_state = _normalize_plain(obs.get("worker") or obs.get("worker_state") or "")
+    if worker_state == "up" or worker_state in {"ready", "computing", "loading", "recovering"}:
+        reach_values.append(True)
+    if worker_state == "down" or worker_state in {"offline", "failed"}:
+        reach_values.append(False)
+    if _truthy_flag(obs.get("serving")) or _truthy_flag(obs.get("active_member")):
+        reach_values.append(True)
+    if obs.get("active_placement") is not None and _truthy_flag(obs.get("active_placement")):
+        reach_values.append(True)
+    if reach_values:
+        reachable: bool | None = True if any(reach_values) else False
+    else:
+        reachable = None
+
+    assessment = device_rpc_qualification(
+        obs,
+        expected_protocol=expected_protocol,
+        phone_hosts=phone_hosts,
+        strict_phone_qualification=mobile,
+    )
+    protocol = dict(assessment.get("protocol") or {})
+
+    # Memory evidence: explicit measurements only; stale/assumed values fail.
+    available_mib: float | None = None
+    total_mib: float | None = None
+    for key in ("memory_available_mib", "available_mib", "free_mib"):
+        raw = obs.get(key)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(float(raw)):
+            available_mib = float(raw)
+            break
+    if available_mib is None:
+        for key in ("ram_free", "memory_available_bytes", "available_bytes"):
+            raw = obs.get(key)
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(float(raw)):
+                available_mib = float(raw) / (1024.0 * 1024.0)
+                break
+    for key in ("memory_total_mib", "total_mib"):
+        raw = obs.get(key)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(float(raw)):
+            total_mib = float(raw)
+            break
+    if total_mib is None:
+        for key in ("ram_total", "memory_total_bytes"):
+            raw = obs.get(key)
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(float(raw)):
+                total_mib = float(raw) / (1024.0 * 1024.0)
+                break
+
+    memory_source = str(
+        obs.get("memory_source")
+        or obs.get("memory_provenance")
+        or obs.get("resource_provenance")
+        or ""
+    ).strip().lower()
+    memory_stale = bool(
+        _truthy_flag(obs.get("memory_stale"))
+        or obs.get("stale") is True
+        or "stale" in memory_source
+    )
+    explicit_memory_verified = obs.get("memory_verified")
+    if explicit_memory_verified is not None:
+        memory_verified = _truthy_flag(explicit_memory_verified) and not memory_stale
+    else:
+        memory_verified = (
+            available_mib is not None
+            and available_mib > 0
+            and not memory_stale
+            and memory_source not in _UNVERIFIED_MEMORY_SOURCES
+        )
+
+    required = required_memory_mib
+    if required is None:
+        for key in ("required_mib", "required_memory_mib", "min_available_mib"):
+            raw = obs.get(key)
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(float(raw)):
+                required = float(raw)
+                break
+
+    stages: list[dict[str, Any]] = []
+    failed_stage = ""
+    failure_code = ""
+    failure_reason = ""
+    failure_detail = ""
+    failure_stage = ""
+    previous_failed = False
+
+    def add_stage(name: str, passed: bool, detail: str, code: str = "", reason: str = "") -> None:
+        nonlocal failed_stage, failure_stage, failure_code, failure_reason, failure_detail, previous_failed
+        if previous_failed:
+            stages.append(
+                {"stage": name, "label": name, "status": "skipped", "detail": "blocked by earlier exclusion"}
+            )
+            return
+        if passed:
+            stages.append({"stage": name, "label": name, "status": "passed", "detail": detail})
+        else:
+            stages.append(
+                {
+                    "stage": name,
+                    "label": name,
+                    "status": "failed",
+                    "detail": detail,
+                    "code": code,
+                    "reason": reason or detail,
+                }
+            )
+            failed_stage = name
+            failure_stage = name
+            failure_code = code or "excluded"
+            failure_reason = reason or detail
+            failure_detail = detail
+            previous_failed = True
+
+    add_stage(
+        LIFECYCLE_DISCOVERED,
+        bool(obs.get("endpoint") or obs.get("name") or obs.get("id") or obs.get("device_key")),
+        "device known to inventory",
+        code="not_discovered",
+        reason="Device not discovered",
+    )
+    if reachable is True:
+        add_stage(LIFECYCLE_REACHABLE, True, "device reachable")
+    elif reachable is False:
+        offline_reason = f"{label} offline" if mobile else f"{label} offline"
+        add_stage(
+            LIFECYCLE_REACHABLE,
+            False,
+            offline_reason,
+            code="offline" if mobile else "worker_offline",
+            reason=offline_reason,
+        )
+    else:
+        add_stage(
+            LIFECYCLE_REACHABLE,
+            False,
+            "reachability has not been observed",
+            code="reachability_unknown",
+            reason=f"{label} reachability unknown",
+        )
+
+    if protocol.get("status") == "compatible":
+        add_stage(
+            LIFECYCLE_PROTOCOL_COMPATIBLE,
+            True,
+            str(protocol.get("detail") or "RPC protocol compatible"),
+        )
+    elif protocol.get("status") == "mismatch":
+        reason = str(protocol.get("reason") or protocol.get("detail") or "RPC protocol incompatible")
+        add_stage(
+            LIFECYCLE_PROTOCOL_COMPATIBLE,
+            False,
+            reason,
+            code="rpc_protocol_mismatch",
+            reason=reason,
+        )
+    elif mobile:
+        add_stage(
+            LIFECYCLE_PROTOCOL_COMPATIBLE,
+            False,
+            "Phone awaiting qualification · RPC protocol compatibility unverified",
+            code="phone_awaiting_qualification",
+            reason="Phone awaiting qualification",
+        )
+    else:
+        # Non-mobile RPC workers are observed only after a successful probe in
+        # legacy rows; absent explicit protocol metadata remains compatible.
+        add_stage(
+            LIFECYCLE_PROTOCOL_COMPATIBLE,
+            True,
+            "RPC protocol compatible (no mismatch reported)",
+        )
+
+    if memory_verified:
+        memory_detail = (
+            f"{available_mib:.0f} MiB available"
+            if available_mib is not None
+            else "memory verified"
+        )
+        if required is not None and available_mib is not None and available_mib < required:
+            deficit = required - available_mib
+            reason = (
+                f"Insufficient memory: {required:.0f} MiB required, "
+                f"{available_mib:.0f} MiB available (shortfall {deficit:.0f} MiB)"
+            )
+            add_stage(
+                LIFECYCLE_MEMORY_VERIFIED,
+                False,
+                reason,
+                code="insufficient_memory",
+                reason=reason,
+            )
+        else:
+            add_stage(LIFECYCLE_MEMORY_VERIFIED, True, memory_detail)
+    else:
+        if memory_stale:
+            reason = "Memory telemetry is stale"
+            code = "memory_stale"
+        elif available_mib is not None and available_mib <= 0:
+            reason = "Insufficient memory: 0 MiB available"
+            code = "insufficient_memory"
+        elif available_mib is not None and required is not None and available_mib < required:
+            deficit = required - available_mib
+            reason = (
+                f"Insufficient memory: {required:.0f} MiB required, "
+                f"{available_mib:.0f} MiB available (shortfall {deficit:.0f} MiB)"
+            )
+            code = "insufficient_memory"
+        else:
+            reason = "Memory not verified"
+            code = "memory_not_verified"
+        add_stage(
+            LIFECYCLE_MEMORY_VERIFIED,
+            False,
+            reason,
+            code=code,
+            reason=reason,
+        )
+
+    if assessment.get("qualified"):
+        add_stage(LIFECYCLE_RPC_QUALIFIED, True, "RPC qualified for inference membership")
+    else:
+        reason = str(
+            assessment.get("exclusion_reason")
+            or ("Phone awaiting qualification" if mobile else "RPC qualification required")
+        )
+        code = str(assessment.get("exclusion_code") or "unqualified")
+        add_stage(
+            LIFECYCLE_RPC_QUALIFIED,
+            False,
+            reason,
+            code=code,
+            reason=reason,
+        )
+
+    add_stage(
+        LIFECYCLE_AVAILABLE,
+        not previous_failed,
+        "available for placement" if not previous_failed else "not available",
+        code=failure_code or "unavailable",
+        reason=failure_reason or "Not available",
+    )
+
+    if previous_failed:
+        final_stage = LIFECYCLE_AVAILABLE
+        serving = False
+        standby = False
+        available = False
+        participation = "Excluded"
+    else:
+        serving_flag = bool(
+            _truthy_flag(obs.get("serving"))
+            or _truthy_flag(obs.get("active_member"))
+            or worker_state in {"serving", "activeworker"}
+            or _normalize_token(obs.get("device_state") or "") in {"serving", "activeworker"}
+        )
+        standby_flag = bool(
+            _truthy_flag(obs.get("standby"))
+            or _normalize_token(obs.get("device_state") or "") == "standby"
+            or worker_state in {"standby", "available"}
+            or _normalize_token(obs.get("device_state") or "") == "available"
+        )
+        if serving_flag:
+            final_stage = LIFECYCLE_SERVING
+            serving, standby, available, participation = True, False, True, "Serving"
+            stages.append(
+                {"stage": LIFECYCLE_SERVING, "label": LIFECYCLE_SERVING, "status": "passed", "detail": "serving active placement"}
+            )
+        else:
+            final_stage = LIFECYCLE_STANDBY
+            serving, standby, available, participation = False, True, True, "Standby"
+            stages.append(
+                {"stage": LIFECYCLE_STANDBY, "label": LIFECYCLE_STANDBY, "status": "passed", "detail": "available in standby"}
+            )
+
+    resolved_stage = (
+        LIFECYCLE_SERVING
+        if serving
+        else LIFECYCLE_STANDBY
+        if standby
+        else LIFECYCLE_AVAILABLE
+        if available
+        else (failure_stage or LIFECYCLE_DISCOVERED)
+    )
+    return {
+        "stage": resolved_stage,
+        "stage_label": resolved_stage,
+        "stages": stages,
+        "platform": label,
+        "mobile": bool(mobile),
+        "protocol": protocol,
+        "protocol_status": protocol.get("status") or "unknown",
+        "protocol_reason": protocol.get("reason") or "",
+        "memory": {
+            "total_mib": total_mib,
+            "available_mib": available_mib,
+            "verified": bool(memory_verified),
+            "source": memory_source or None,
+            "stale": memory_stale,
+        },
+        "qualified": bool(assessment.get("qualified") and not previous_failed),
+        "rpc_compatible": protocol.get("compatible"),
+        "available": bool(available),
+        "serving": bool(serving),
+        "standby": bool(standby),
+        "participating": bool(available),
+        "participation": participation,
+        "excluded": not available,
+        "lifecycle_stage": resolved_stage,
+        "excluded_stage": failure_stage if not available else "",
+        "exclusion_code": "" if available else failure_code,
+        "exclusion_reason": "" if available else failure_reason,
+        # Compat aliases for callers that expose a single reason field.
+        "reason": "" if available else failure_reason,
+        "code": "" if available else failure_code,
+        "detail": failure_detail if not available else "",
+    }
+
+
+# ---------------------------------------------------------------------------
 # Canonical candidate contract
 # ---------------------------------------------------------------------------
 
@@ -1608,6 +2508,8 @@ def migrate_legacy_profile(profile: Any) -> MembershipPolicy:
         raise ValueError("profile is required")
     payload = _profile_to_payload(profile)
     name = (payload["name"] or "core").strip().lower()
+    if name == "collective":
+        return migrate_collective_profile(operator_pins=tuple(payload["operator_pins"]))
     if name not in {"core", "server-only"}:
         raise ValueError(f"unsupported legacy profile: {name!r}")
     if not payload["endpoints"] and not payload["members"]:
@@ -1700,6 +2602,32 @@ def migrate_server_only_profile(
     )
 
 
+def migrate_collective_profile(
+    *,
+    operator_pins: tuple[str, ...] = (),
+) -> MembershipPolicy:
+    """Build the dynamic Collective policy: all qualified machines participate.
+
+    Mobile devices are allowed only when they carry rpc_compatible and
+    qualification evidence; candidate/reachable phones fail closed.
+    """
+    return MembershipPolicy(
+        name="collective",
+        description="all qualified machines (including qualified phones)",
+        selectors=(
+            MemberSelector(
+                selector_id="collective",
+                required=True,
+                count=None,
+            ),
+        ),
+        allow_mobile=True,
+        require_rpc_compatible=True,
+        require_qualified=True,
+        operator_pins=_as_tuple_text(operator_pins),
+    )
+
+
 def with_server_only_fallback(
     primary: MembershipPolicy,
     fallback: MembershipPolicy | None = None,
@@ -1737,13 +2665,25 @@ def migrate_config(config: Mapping[str, Any]) -> MembershipPolicy:
         or config.get("profile_name")
         or (nested_profile if isinstance(nested_profile, str) else "")
         or config.get("name")
-        or "core"
+        or "collective"
     )
-    name = _text(raw_name).strip().lower() or "core"
-    if name not in {"core", "server-only"}:
+    name = _text(raw_name).strip().lower().replace(" ", "-") or "collective"
+    aliases = {
+        "all": "collective",
+        "all-qualified": "collective",
+        "all_qualified": "collective",
+        "collective-profile": "collective",
+        "collective_profile": "collective",
+        "server_only": "server-only",
+    }
+    name = aliases.get(name, name)
+    if name not in {"core", "server-only", "collective"}:
         raise ValueError(f"unsupported legacy launch profile: {name!r}")
 
     pins = _as_tuple_text(config.get("operator_pins", config.get("pins", ())))
+    if name == "collective":
+        policy = migrate_collective_profile(operator_pins=pins)
+        return _apply_config_fallback(policy, config)
     endpoints = [
         normalize_endpoint(_text(e))
         for e in (config.get("endpoints") or ())

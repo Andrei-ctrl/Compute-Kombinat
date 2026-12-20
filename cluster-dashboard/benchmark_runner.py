@@ -3,10 +3,19 @@
 
 The runner is intentionally decoupled from the HTTP server so routes can wire
 ``start`` / ``status`` / ``cancel`` / ``history`` without blocking a request
-thread.  Measurements are only persisted when runtime placement evidence is
-verified (``placement_verification == "runtime_verified"`` and
-``placement_match is True``) and the model/config fingerprint matches the
-loaded runtime.  Unknown metrics stay ``None`` — never invented.
+thread.  Two explicit benchmark levels are supported:
+
+* ``certified`` (default) requires exact ``runtime_verified`` placement
+  evidence and ``placement_match is True``.  Only certified measurements are
+  eligible for production rankings and performance profiles.
+* ``diagnostic`` accepts observed runtime memory/device evidence
+  (``runtime_memory_observed`` / ``runtime_device_observed``) or
+  ``runtime_verified`` provided the runtime is healthy/running and placement is
+  not mismatched.  Measurements are real and persisted as diagnostic evidence,
+  but never influence rankings/profiles.
+
+The model/config fingerprint must match the loaded runtime for either level.
+Unknown metrics stay ``None`` — never invented.
 """
 
 from __future__ import annotations
@@ -32,6 +41,15 @@ STATES: tuple[str, ...] = ("idle", "running", "completed", "failed", "cancelled"
 MAX_TIMEOUT_S = 600.0
 DEFAULT_TIMEOUT_S = 120.0
 ALLOWED_ENDPOINTS: tuple[str, ...] = ("/v1/chat/completions", "/completion")
+BENCHMARK_LEVEL_DIAGNOSTIC = benchmark_db.BENCHMARK_LEVEL_DIAGNOSTIC
+BENCHMARK_LEVEL_CERTIFIED = benchmark_db.BENCHMARK_LEVEL_CERTIFIED
+BENCHMARK_LEVELS = benchmark_db.BENCHMARK_LEVELS
+DIAGNOSTIC_EVIDENCE_LEVELS = benchmark_db.DIAGNOSTIC_EVIDENCE_LEVELS
+_EVIDENCE_RANK = {
+    "runtime_device_observed": 1,
+    "runtime_memory_observed": 2,
+    "runtime_verified": 3,
+}
 
 
 class PlacementVerificationError(ValueError):
@@ -151,6 +169,7 @@ class BenchmarkConfig:
     network_rtt_ms: float | None = None
     extra_body: dict[str, Any] | None = None
     status: dict[str, Any] | None = None
+    benchmark_level: str = BENCHMARK_LEVEL_CERTIFIED
 
     @classmethod
     def from_mapping(cls, data: Any) -> "BenchmarkConfig":
@@ -217,8 +236,10 @@ class VerifiedPlacement:
     actual_layer_alloc: dict[str, Any]
     layer_split: str | None
     placement_verification: str = "runtime_verified"
-    placement_match: bool = True
+    placement_match: bool | None = True
     load_time_s: float | None = None
+    benchmark_level: str = BENCHMARK_LEVEL_CERTIFIED
+    evidence_level: str | None = None
 
 
 @dataclass
@@ -281,6 +302,9 @@ def _validate_config(cfg: BenchmarkConfig) -> BenchmarkConfig:
         if parsed is None or parsed < 0:
             raise ValueError(f"{name} must be a non-negative finite number or None")
         setattr(cfg, name, parsed)
+    cfg.benchmark_level = benchmark_db.normalize_benchmark_level(
+        getattr(cfg, "benchmark_level", BENCHMARK_LEVEL_CERTIFIED)
+    )
     cfg.base_url = base_url.rstrip("/")
     cfg.endpoint = endpoint
     cfg.max_tokens = max_tokens
@@ -354,6 +378,7 @@ def verify_measurement_evidence(
     *,
     model: str | None = None,
     runtime_version: str | None = None,
+    benchmark_level: str | None = None,
 ) -> VerifiedPlacement:
     """Validate runtime placement and model/config fingerprint.
 
@@ -364,18 +389,51 @@ def verify_measurement_evidence(
         if isinstance(config, BenchmarkConfig)
         else BenchmarkConfig.from_mapping(config)
     )
+    raw_level = (
+        benchmark_level
+        if benchmark_level is not None
+        else getattr(cfg, "benchmark_level", BENCHMARK_LEVEL_CERTIFIED)
+    )
+    try:
+        level = benchmark_db.normalize_benchmark_level(raw_level)
+    except ValueError as exc:
+        raise PlacementVerificationError([str(exc)]) from exc
     if not isinstance(status, Mapping):
         raise PlacementVerificationError(["runtime placement status unavailable"])
 
     reasons: list[str] = []
-    verification = status.get("placement_verification")
-    if verification != "runtime_verified":
-        reasons.append(
-            f"placement_verification={verification!r}; requires 'runtime_verified'"
-        )
+    verification_raw = status.get("placement_verification")
+    verification = (
+        verification_raw.strip().lower()
+        if isinstance(verification_raw, str)
+        else verification_raw
+    )
     match = status.get("placement_match")
-    if match is not True:
-        reasons.append(f"placement_match={match!r}; requires True")
+    if level == BENCHMARK_LEVEL_CERTIFIED:
+        if verification != "runtime_verified":
+            reasons.append(
+                f"placement_verification={verification_raw!r}; requires 'runtime_verified' "
+                "for certified benchmark"
+            )
+        if match is not True:
+            reasons.append(
+                f"placement_match={match!r}; requires True for certified benchmark"
+            )
+    else:
+        if verification not in DIAGNOSTIC_EVIDENCE_LEVELS:
+            reasons.append(
+                f"placement_verification={verification_raw!r}; diagnostic benchmark requires "
+                "observed runtime evidence (runtime_memory_observed, "
+                "runtime_device_observed, or runtime_verified)"
+            )
+        if match is False:
+            reasons.append("placement_match=False; runtime placement mismatch")
+        elif verification == "runtime_verified" and match is not True:
+            reasons.append(
+                f"placement_match={match!r}; requires True with runtime_verified evidence"
+            )
+        elif match is not None and match is not True:
+            reasons.append(f"placement_match={match!r}; invalid")
     for flag in ("running", "ready", "healthy"):
         if status.get(flag) is not True:
             reasons.append(f"runtime {flag} is not True")
@@ -395,8 +453,15 @@ def verify_measurement_evidence(
 
     status_fp: dict[str, Any] | None = None
     if observed_runtime is not None:
+        fingerprint_status = dict(status)
+        if level == BENCHMARK_LEVEL_DIAGNOSTIC:
+            # schedule_profiles' helper gates on exact runtime_verified evidence;
+            # diagnostic runs already validated their own (memory/device) evidence
+            # above and still require the complete model/device fingerprint here.
+            fingerprint_status["placement_verification"] = "runtime_verified"
+            fingerprint_status["placement_match"] = True
         status_fp = schedule_profiles.current_fingerprint_from_status(
-            dict(status), runtime_version=observed_runtime
+            fingerprint_status, runtime_version=observed_runtime
         )
         if status_fp is None and not reasons:
             reasons.append(
@@ -541,9 +606,11 @@ def verify_measurement_evidence(
             device_config=device_config,
             actual_layer_alloc=copy.deepcopy(dict(allocation)),
             layer_split=layer_split,
-            placement_verification="runtime_verified",
-            placement_match=True,
+            placement_verification=str(verification),
+            placement_match=match,
             load_time_s=load_time_s,
+            benchmark_level=level,
+            evidence_level=str(verification),
         )
 
     raise PlacementVerificationError(list(dict.fromkeys(reasons)))
@@ -872,6 +939,46 @@ def _parse_errors_value(value: Any) -> list[str]:
     return [str(parsed)]
 
 
+def _validated_verified_level(verified: VerifiedPlacement) -> tuple[str, str]:
+    """Return (benchmark_level, evidence_level) or fail closed on inconsistency."""
+    try:
+        level = benchmark_db.normalize_benchmark_level(
+            getattr(verified, "benchmark_level", BENCHMARK_LEVEL_CERTIFIED)
+        )
+    except ValueError as exc:
+        raise ValueError(str(exc)) from exc
+    verification = getattr(verified, "placement_verification", None)
+    verification_text = (
+        verification.strip().lower() if isinstance(verification, str) else ""
+    )
+    evidence = getattr(verified, "evidence_level", None)
+    if evidence is None:
+        evidence_text = verification_text
+    elif isinstance(evidence, str):
+        evidence_text = evidence.strip().lower()
+    else:
+        raise ValueError("evidence_level must be a string")
+    if not evidence_text or evidence_text != verification_text:
+        raise ValueError(
+            "evidence_level must match placement_verification for persisted runs"
+        )
+    match = getattr(verified, "placement_match", None)
+    if level == BENCHMARK_LEVEL_CERTIFIED:
+        if verification_text != "runtime_verified" or match is not True:
+            raise ValueError(
+                "certified benchmark requires placement_verification='runtime_verified' "
+                "and placement_match=True"
+            )
+    else:
+        if verification_text not in DIAGNOSTIC_EVIDENCE_LEVELS:
+            raise ValueError(
+                "diagnostic benchmark requires observed runtime memory/device evidence"
+            )
+        if match is False or (verification_text == "runtime_verified" and match is not True):
+            raise ValueError("diagnostic benchmark placement evidence is inconsistent")
+    return level, evidence_text
+
+
 def persist_measurement_run(
     config: BenchmarkConfig,
     verified: VerifiedPlacement,
@@ -887,6 +994,8 @@ def persist_measurement_run(
     Failed attempts store ``errors_json`` and partial observed metrics with
     unknown fields left null.  Load-only events are never written here.
     """
+    level, evidence = _validated_verified_level(verified)
+    certified = level == BENCHMARK_LEVEL_CERTIFIED
     metadata = {
         "kind": "benchmark_measurement" if success else "benchmark_failure",
         "category": config.category,
@@ -896,6 +1005,14 @@ def persist_measurement_run(
         "decode_tokens": measurement.decode_tokens,
         "output_tokens": measurement.output_tokens,
         "timeout_s": config.timeout_s,
+        "benchmark_level": level,
+        "evidence_level": evidence,
+        "placement_verification": verified.placement_verification,
+        "placement_match": verified.placement_match,
+        "certified": certified,
+        "diagnostic": not certified,
+        "ranking_eligible": certified,
+        "profile_eligible": certified,
     }
     notes = json.dumps(metadata, sort_keys=True, separators=(",", ":"))
     errors = None if success else (
@@ -934,6 +1051,8 @@ def persist_measurement_run(
         host_mode=config.host_mode,
         network_key=verified.network_key,
         created_at=created_at,
+        benchmark_level=level,
+        evidence_level=evidence,
         db_path=db_path,
     )
 
@@ -1062,6 +1181,44 @@ def project_history(
         has_errors = benchmark_db.has_run_errors(row.get("errors_json"))
         kind = _classify_run(row, metadata, has_errors)
         run_id = row.get("id")
+        raw_level = row.get("benchmark_level")
+        if raw_level is None:
+            raw_level = metadata.get("benchmark_level")
+        level: str | None = None
+        if isinstance(raw_level, str) and raw_level.strip():
+            try:
+                level = benchmark_db.normalize_benchmark_level(raw_level)
+            except ValueError:
+                level = None
+        elif kind != "load_only":
+            # Pre-level rows were only persisted with verified runtime evidence.
+            level = BENCHMARK_LEVEL_CERTIFIED
+        raw_evidence = row.get("evidence_level")
+        if raw_evidence is None:
+            raw_evidence = metadata.get("evidence_level")
+            if raw_evidence is None and kind != "load_only":
+                raw_evidence = metadata.get("placement_verification")
+        evidence_level = (
+            raw_evidence.strip().lower()
+            if isinstance(raw_evidence, str) and raw_evidence.strip()
+            else None
+        )
+        if (
+            level == BENCHMARK_LEVEL_CERTIFIED
+            and evidence_level is not None
+            and evidence_level != "runtime_verified"
+        ):
+            # Fail closed on inconsistent legacy metadata.
+            eligible_level = False
+        else:
+            eligible_level = level != BENCHMARK_LEVEL_DIAGNOSTIC and (
+                evidence_level in (None, "runtime_verified")
+            )
+        certified = bool(
+            kind == "measured"
+            and eligible_level
+            and level == BENCHMARK_LEVEL_CERTIFIED
+        )
         config_id = row.get("matrix_id") or row.get("device_config_key")
         if not config_id and run_id is not None:
             config_id = f"run-{run_id}"
@@ -1105,6 +1262,15 @@ def project_history(
                 "decode_tokens": metadata.get("decode_tokens"),
                 "matrix_id": row.get("matrix_id"),
                 "series_id": row.get("series_id"),
+                "benchmark_level": level,
+                "evidence_level": evidence_level,
+                "placement_verification": (
+                    metadata.get("placement_verification") or evidence_level
+                ),
+                "certified": certified,
+                "diagnostic": level == BENCHMARK_LEVEL_DIAGNOSTIC,
+                "ranking_eligible": certified,
+                "profile_eligible": certified,
                 "notes": row.get("notes"),
             }
         )
@@ -1211,6 +1377,9 @@ class BenchmarkRunner:
             "placement": {
                 "placement_verification": verified.placement_verification,
                 "placement_match": verified.placement_match,
+                "evidence_level": verified.evidence_level
+                or verified.placement_verification,
+                "benchmark_level": verified.benchmark_level,
                 "model_hash": verified.model_hash,
                 "hardware_key": verified.hardware_key,
                 "network_key": verified.network_key,
@@ -1228,6 +1397,9 @@ class BenchmarkRunner:
                 "max_tokens": cfg.max_tokens,
                 "timeout_s": cfg.timeout_s,
                 "layer_split": verified.layer_split,
+                "benchmark_level": verified.benchmark_level,
+                "evidence_level": verified.evidence_level
+                or verified.placement_verification,
             },
         }
         with self._lock:
@@ -1269,6 +1441,12 @@ class BenchmarkRunner:
                     "run_id": None,
                     "placement": None,
                     "config": None,
+                    "benchmark_level": None,
+                    "evidence_level": None,
+                    "certified": None,
+                    "diagnostic": None,
+                    "ranking_eligible": None,
+                    "profile_eligible": None,
                 }
             elapsed = None
             if job.get("started_clock") is not None:
@@ -1277,6 +1455,19 @@ class BenchmarkRunner:
                     end_clock = self._clock()
                 if end_clock is not None:
                     elapsed = max(0.0, end_clock - job["started_clock"])
+            verified = job.get("verified")
+            level = (
+                getattr(verified, "benchmark_level", None)
+                if verified is not None
+                else None
+            )
+            evidence = (
+                getattr(verified, "evidence_level", None)
+                or getattr(verified, "placement_verification", None)
+                if verified is not None
+                else None
+            )
+            certified = level == BENCHMARK_LEVEL_CERTIFIED
             return copy.deepcopy(
                 {
                     "state": self._state,
@@ -1295,6 +1486,16 @@ class BenchmarkRunner:
                     "run_id": job.get("run_id"),
                     "placement": job.get("placement"),
                     "config": job.get("config"),
+                    "benchmark_level": level,
+                    "evidence_level": evidence,
+                    "certified": certified if level is not None else None,
+                    "diagnostic": (
+                        level == BENCHMARK_LEVEL_DIAGNOSTIC
+                        if level is not None
+                        else None
+                    ),
+                    "ranking_eligible": certified if level is not None else None,
+                    "profile_eligible": certified if level is not None else None,
                 }
             )
 
@@ -1370,6 +1571,19 @@ class BenchmarkRunner:
                     "runtime placement fingerprint changed during benchmark: "
                     + ", ".join(changed)
                 ]
+            )
+        old_evidence = old.placement_verification
+        fresh_evidence = fresh.placement_verification
+        if _EVIDENCE_RANK.get(fresh_evidence, 0) < _EVIDENCE_RANK.get(old_evidence, 0):
+            raise PlacementVerificationError(
+                [
+                    "runtime placement evidence weakened during benchmark: "
+                    f"{old_evidence!r} -> {fresh_evidence!r}"
+                ]
+            )
+        if old.placement_match is True and fresh.placement_match is not True:
+            raise PlacementVerificationError(
+                ["runtime placement match weakened during benchmark"]
             )
         return fresh
 
@@ -1543,6 +1757,30 @@ class BenchmarkRunner:
         persisted: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         resolved_errors = list(errors if errors is not None else result.errors)
+        level = benchmark_db.normalize_benchmark_level(
+            getattr(verified, "benchmark_level", BENCHMARK_LEVEL_CERTIFIED)
+        )
+        evidence = (
+            getattr(verified, "evidence_level", None)
+            or getattr(verified, "placement_verification", None)
+        )
+        certified = bool(
+            level == BENCHMARK_LEVEL_CERTIFIED
+            and verified.placement_verification == "runtime_verified"
+            and verified.placement_match is True
+            and result.ok
+            and not resolved_errors
+        )
+        level_fields = {
+            "benchmark_level": level,
+            "evidence_level": evidence,
+            "placement_verification": verified.placement_verification,
+            "placement_match": verified.placement_match,
+            "certified": certified,
+            "diagnostic": level == BENCHMARK_LEVEL_DIAGNOSTIC,
+            "ranking_eligible": certified,
+            "profile_eligible": certified,
+        }
         return {
             "run_id": run_id,
             "device_config_key": (
@@ -1551,6 +1789,7 @@ class BenchmarkRunner:
                 else verified.hardware_key
             ),
             "state": "completed" if result.ok and not resolved_errors else "failed",
+            **level_fields,
             "metrics": {
                 "ok": bool(result.ok and not resolved_errors),
                 "cancelled": bool(result.cancelled),
@@ -1574,6 +1813,7 @@ class BenchmarkRunner:
                 "category": cfg.category,
                 "output_chars": len(result.output_text or ""),
                 "errors": list(result.errors),
+                **level_fields,
             },
             "errors": resolved_errors,
         }

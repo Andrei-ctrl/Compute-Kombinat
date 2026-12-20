@@ -50,9 +50,12 @@ This profile is a fallback for qualification, not evidence that the PC worker
 is healthy.
 
 For RPC warmup diagnosis, `LLAMA_FLASH_ATTN=off|on|auto` and
-`LLAMA_NO_WARMUP=1` are opt-in launch flags. They are recorded in the
-diagnostics artifacts and must not be used to promote a run unless the exact
-flags are included in its benchmark identity.
+`LLAMA_NO_WARMUP=1` are opt-in launch flags. `LLAMA_LOAD_MODE=auto|none|mmap|dio`
+adds the llama.cpp b13501 `--load-mode <mode>` argument for controlled load
+experiments; invalid values (including the memory-pinning `mlock` and
+`mmap+mlock` modes) are ignored and leave the build default unchanged. These
+flags are recorded in the diagnostics artifacts and must not be used to promote
+a run unless the exact flags are included in its benchmark identity.
 If a systemd unit already exports `LLAMA_*` values, set
 `COMPUTE_KOMBINAT_SAFE_RUNTIME=1` in the dashboard dotenv file to force the
 bounded diagnostic pair (`-fa off --no-warmup`) without changing the unit.

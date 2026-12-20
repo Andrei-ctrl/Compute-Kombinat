@@ -75,6 +75,9 @@ void main() {
       name: 'Pixel 8',
       endpoint: '192.168.250.17:50052',
       token: ' registration-secret ',
+      workerProtocol: '7.0.0',
+      runtimeVersion: 'llama.cpp b11157-unknown',
+      supportedBackends: 'cpu,vulkan,rpc',
     );
     expect(payload['device_id'], 'worker-1');
     expect(payload['platform'], 'android');
@@ -93,6 +96,8 @@ void main() {
     expect(capabilities['target_deployable'], isFalse);
     expect(capabilities['qualification_state'],
         'protocol_mismatch_requires_runtime_rebuild');
+    expect(capabilities['runtime_version'], 'llama.cpp b11157-unknown');
+    expect(capabilities['supported_backends'], 'cpu,vulkan,rpc');
     expect(payload['target_deployable'], isFalse);
 
     final noToken = buildClusterRegisterPayload(
@@ -103,7 +108,12 @@ void main() {
     );
     expect(noToken.containsKey('registration_token'), isFalse);
     expect(noToken['name'], 'worker-1');
-    expect((noToken['capabilities'] as Map)['target'], isFalse);
+    final unknownCaps = noToken['capabilities'] as Map;
+    expect(unknownCaps['target'], isFalse);
+    expect(unknownCaps['rpc_protocol'], 'unknown');
+    expect(unknownCaps['rpc'], isFalse);
+    expect(unknownCaps['runtime_version'], 'unknown');
+    expect(unknownCaps['supported_backends'], 'unknown');
   });
 
   test('matching rpc protocol enables deployability but target stays off', () {
@@ -149,14 +159,42 @@ void main() {
       ),
       contains('llama.cpp b13501'),
     );
+    expect(
+      clusterRpcProtocolMismatchShortLabel('7.0.0'),
+      'RPC 7.0.0 detected · RPC 12.0.0 required',
+    );
+    expect(clusterRpcProtocolMismatchShortLabel('12.0.0'), isNull);
+    expect(clusterRpcProtocolMismatchShortLabel(''), isNull);
   });
 
   test('worker status copyWith preserves rpc protocol metadata', () {
-    final updated = status.copyWith(heldMb: 1024);
+    final updated = status.copyWith(
+      heldMb: 1024,
+      runtimeVersion: 'llama.cpp b13501-76559a2ae',
+      supportedBackends: 'cpu,vulkan,rpc',
+    );
     expect(updated.rpcProtocol, '7.0.0');
     expect(updated.workerProtocolVersion, '7.0.0');
+    expect(updated.runtimeVersion, 'llama.cpp b13501-76559a2ae');
+    expect(updated.supportedBackends, 'cpu,vulkan,rpc');
     expect(updated.heldMb, 1024);
     expect(updated.throttled, isTrue);
+  });
+
+  test('mDNS worker metadata keeps compiled runtime fields', () {
+    final worker = ClusterWorker.fromMap({
+      'name': 'PrivateLM Pixel',
+      'host': '192.168.250.20',
+      'port': 50052,
+      'rpcProtocol': '12.0.0',
+      'runtimeVersion': 'llama.cpp b13501-76559a2ae',
+      'supportedBackends': 'cpu,vulkan,rpc',
+    });
+    expect(worker.rpcProtocol, '12.0.0');
+    expect(worker.runtimeVersion, 'llama.cpp b13501-76559a2ae');
+    expect(worker.supportedBackends, 'cpu,vulkan,rpc');
+    expect(worker.movedTo('192.168.250.21', 50052).runtimeVersion,
+        'llama.cpp b13501-76559a2ae');
   });
 
   test('proc parsers read measured values only', () {

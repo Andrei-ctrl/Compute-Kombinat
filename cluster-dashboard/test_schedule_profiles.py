@@ -507,5 +507,135 @@ class ScheduleProfilesTests(unittest.TestCase):
         self.assertEqual(sp.read_benchmark_runs(self.db), [])
 
 
+    def test_diagnostic_runs_excluded_from_api_profiles_and_certified_included(self):
+        base = {
+            "created_at": "2026-12-16T10:00:00+00:00",
+            "matrix_id": "B3",
+            "model_hash": self.fp.model_hash,
+            "device_config_key": self.hw_key,
+            "ctx": 2048,
+            "engine_version": "b5000",
+            "network_key": "lan-v1",
+            "ttft_ms": 150.0,
+            "prefill_tok_s": 4.0,
+            "decode_tok_s": 1.8,
+            "e2e_s": 10.0,
+            "actual_layer_alloc": "20,28",
+            "peak_ram_mib": 12000.0,
+            "peak_vram_mib": None,
+        }
+        diagnostic = dict(
+            base,
+            id=21,
+            benchmark_level="diagnostic",
+            evidence_level="runtime_memory_observed",
+            decode_tok_s=99.0,
+            e2e_s=1.0,
+        )
+        profiles = sp.build_api_profiles(
+            [diagnostic],
+            selected="express",
+            fingerprint=self.fp,
+            device_profile_store={"backends": {}},
+        )
+        self.assertFalse(profiles["profiles"][0]["available"])
+        self.assertIn("not_certified", profiles["profiles"][0]["reason"])
+        self.assertIsNone(profiles["profiles"][0]["metrics"]["config_id"])
+
+        certified = dict(
+            base,
+            id=22,
+            benchmark_level="certified",
+            evidence_level="runtime_verified",
+        )
+        profiles = sp.build_api_profiles(
+            [diagnostic, certified],
+            selected="express",
+            fingerprint=self.fp,
+            device_profile_store={"backends": {}},
+        )
+        self.assertTrue(profiles["profiles"][0]["available"])
+        self.assertEqual(profiles["profiles"][0]["metrics"]["decode_tok_s"], 1.8)
+        self.assertEqual(profiles["profiles"][0]["metrics"]["config_id"], "B3")
+
+    def test_read_benchmark_runs_selects_levels_and_legacy_db_is_compatible(self):
+        run = benchmark_db.record_run(
+            "model-14b",
+            self.workers,
+            layer_split="20,28",
+            ctx=2048,
+            decode_tok_s=1.8,
+            benchmark_level="diagnostic",
+            evidence_level="runtime_memory_observed",
+            db_path=self.db,
+        )
+        runs = sp.read_benchmark_runs(self.db)
+        self.assertEqual(runs[0]["id"], run["id"])
+        self.assertEqual(runs[0]["benchmark_level"], "diagnostic")
+        self.assertEqual(runs[0]["evidence_level"], "runtime_memory_observed")
+
+        legacy_path = Path(self._tmp.name) / "legacy.sqlite"
+        import sqlite3
+
+        conn = sqlite3.connect(legacy_path)
+        conn.execute(
+            "CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "model_hash TEXT NOT NULL, device_config_key TEXT NOT NULL, "
+            "device_config_json TEXT NOT NULL, layer_split TEXT, ctx INTEGER, "
+            "decode_tok_s REAL, prefill_tok_s REAL, peak_memory_mib REAL, "
+            "network_rtt_ms REAL, temperature REAL, engine_version TEXT, "
+            "created_at TEXT NOT NULL, notes TEXT, matrix_id TEXT, "
+            "ttft_ms REAL, e2e_s REAL, wall_s REAL, peak_ram_mib REAL, "
+            "peak_vram_mib REAL, actual_layer_alloc TEXT, errors_json TEXT, "
+            "network_key TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO runs (model_hash, device_config_key, device_config_json, "
+            "layer_split, ctx, decode_tok_s, prefill_tok_s, engine_version, "
+            "created_at, matrix_id, ttft_ms, e2e_s, peak_ram_mib, "
+            "actual_layer_alloc, network_key) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "model-14b",
+                self.hw_key,
+                "[]",
+                "20,28",
+                2048,
+                1.8,
+                4.0,
+                "b5000",
+                "2026-12-16T10:00:00+00:00",
+                "B3",
+                150.0,
+                10.0,
+                12000.0,
+                "20,28",
+                "lan-v1",
+            ),
+        )
+        conn.commit()
+        conn.close()
+
+        legacy_runs = sp.read_benchmark_runs(legacy_path)
+        self.assertEqual(len(legacy_runs), 1)
+        self.assertNotIn("benchmark_level", legacy_runs[0])
+        self.assertTrue(benchmark_db.is_certified_run(legacy_runs[0]))
+        legacy_fp = sp.make_fingerprint(
+            model_hash="model-14b",
+            ctx=2048,
+            runtime_version="b5000",
+            network_key="lan-v1",
+            hardware_key=self.hw_key,
+        )
+        profiles = sp.build_api_profiles(
+            legacy_runs,
+            selected="express",
+            fingerprint=legacy_fp,
+            device_profile_store={"backends": {}},
+        )
+        self.assertTrue(profiles["profiles"][0]["available"])
+        self.assertEqual(profiles["profiles"][0]["metrics"]["decode_tok_s"], 1.8)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,14 +13,17 @@ final class ClusterChannel: NSObject, NetServiceDelegate {
     private var bandwidth = 0.0
     private var error: String?
 
-    /// llama.cpp/ggml RPC wire protocol compiled into the vendored worker
-    /// library (scripts/build_llama_ios.sh builds from the Android plugin's
-    /// llama.cpp tree, whose ggml/include/ggml-rpc.h is currently 7.0.0).
-    /// Update after rebuilding/packaging llama.cpp b13501 (12.0.0) and
-    /// requalifying on hardware; until then this phone is candidate-only.
-    static let rpcProtocol = "7.0.0"
-    static let workerProtocolVersion = "7.0.0"
-    static let rpcProtocolTag = "rpc7"
+    /// Compiled runtime metadata from libllama_ios.a (ggml-rpc.h constants
+    /// plus generated build metadata); never a Swift string literal.
+    static var rpcProtocol: String { LlamaClusterWorker.rpcProtocolVersion() }
+    static var workerProtocolVersion: String { LlamaClusterWorker.rpcProtocolVersion() }
+    static var runtimeVersion: String { LlamaClusterWorker.runtimeVersion() }
+    static var supportedBackends: String { LlamaClusterWorker.supportedBackends() }
+    static var rpcProtocolTag: String {
+        let protocolVersion = rpcProtocol
+        let major = protocolVersion.split(separator: ".").first.map(String.init) ?? protocolVersion
+        return "rpc" + major
+    }
 
     init(messenger: FlutterBinaryMessenger) {
         channel = FlutterMethodChannel(name: "llama_flutter_android/cluster", binaryMessenger: messenger)
@@ -66,6 +69,8 @@ final class ClusterChannel: NSObject, NetServiceDelegate {
                 "id": Self.workerId,
                 "rpcProtocol": Self.rpcProtocol,
                 "workerProtocolVersion": Self.workerProtocolVersion,
+                "runtimeVersion": Self.runtimeVersion,
+                "supportedBackends": Self.supportedBackends,
             ]
             if let error = error { status["error"] = error }
             if running, let peer = LlamaClusterWorker.connectedPeer() { status["peer"] = peer }
@@ -144,8 +149,11 @@ final class ClusterChannel: NSObject, NetServiceDelegate {
             "model": Data(UIDevice.current.model.utf8),
             "v": Data(Self.rpcProtocolTag.utf8),
             // DNS-SD TXT keys are limited to 9 chars; `proto` carries the
-            // full RPC x.y.z version (e.g. 7.0.0) while `v` stays legacy rpc7.
+            // full compiled RPC x.y.z version, `engine` the pinned runtime
+            // build and `backends` the compiled backend list.
             "proto": Data(Self.rpcProtocol.utf8),
+            "engine": Data(Self.runtimeVersion.utf8),
+            "backends": Data(Self.supportedBackends.utf8),
             "id": Data(Self.workerId.utf8),
         ]
         service.setTXTRecord(NetService.data(fromTXTRecord: txt))
