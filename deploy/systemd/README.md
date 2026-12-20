@@ -42,6 +42,45 @@ The model coordinator remains an explicit dashboard action until runtime
 placement evidence and recovery checks pass. `compute-kombinat-rpc.service`
 only starts the local worker.
 
+## Stalled-load telemetry and bounded recovery
+
+`GET /api/state` exposes a live structured `load_progress` snapshot (also
+mirrored at `state.job.load_progress` and `llama.load_progress`) with observed
+phase/log activity, labeled stage-estimate progress or observed bytes/buffers
+only when parsed (otherwise `null`), bounded recent logs, per-endpoint local
+TCP socket state from `/proc/net/tcp`/`tcp6` including explicit
+`send_queue_stuck` trend evidence, observed worker RSS/memory pressure/probe
+state, coordinator process RSS/HWM/IO/health from `process_probe`, memory
+pressure signals, and a pure `classification` (`category`, `label`, `reason`,
+`stalled_endpoint`, `evidence`, `at`). Unavailable observations stay `null` with
+explicit source/quality fields; transfer rates, ETAs and tensor-split-derived
+progress are never fabricated.
+
+Configuration (environment keys are also accepted by `compute-kombinat-admin
+config set`):
+
+| Key / alias | Default | Behavior |
+| --- | --- | --- |
+| `COMPUTE_KOMBINAT_LOAD_INACTIVITY_TIMEOUT_S` / `LOAD_INACTIVITY_TIMEOUT_S` | `180` | Positive finite inactivity window in seconds; invalid values are ignored |
+| `COMPUTE_KOMBINAT_STALL_REPLAN_RETRIES` / `STALL_REPLAN_RETRIES` | `1` | Bounded automatic stall replans per load (`0` disables retries) |
+| `COMPUTE_KOMBINAT_STALL_RECOVERY_ENABLED` / `STALL_RECOVERY_ENABLED` | `true` | Set `0`/`false` to disable automatic stalled-load cleanup/replan; diagnostics remain visible |
+
+When inactivity exceeds the window and the classifier reports a real stall
+(`stalled_rpc_endpoint`, `memory_pressure`, `disk_io_bottleneck`,
+`coordinator_failure`, or `stalled_unattributed`), the attempt captures full
+`stall_diagnostics`, terminates/waits the owned coordinator child via existing
+cleanup, quarantines only the evidenced failing RPC endpoint (core or mobile)
+with reason/code/phase, and prepares a fresh layer split excluding it. The
+automatic retry is bounded by the configured replan count; insufficient
+capacity without the failed endpoint fails precisely with the
+capacity/placement reason and does not retry the same placement. Operator
+cancellation never triggers automatic replan. `active_slow_transfer` and
+`stale_dashboard_progress` are informational only and never cause destructive
+recovery. Load diagnostics and Deployment History `extra`/attempt records carry
+`stall_diagnostics`, `failed_endpoint`, `failure_category`, `failed_phase`,
+`last_progress`, `retry_result`, `final_placement`, `excluded_endpoint`,
+`retry`, and `cleanup`.
+
 ## Dynamic per-device mobile placement
 
 Mobile placement is dynamic per device by default — there is no blanket global

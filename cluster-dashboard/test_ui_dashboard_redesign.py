@@ -59,12 +59,12 @@ class UiDashboardRedesignContractTests(unittest.TestCase):
         end = self.html.index("</style></head><body>", start)
         return self.html[start:end]
 
-    def test_operations_hierarchy_moves_diagnostics_out_of_default_cards(self):
+    def test_operations_worker_row_layout_restores_machine_table_and_keeps_diagnostics_out(self):
         operations = self._view_html("view-operations", "view-factory")
         order = [
             "operationsSummary",
             "activeModelPanel",
-            "workerCardsPanel",
+            "workerRowsPanel",
             "layerAllocationPanel",
             "operationalAlertsPanel",
         ]
@@ -75,16 +75,40 @@ class UiDashboardRedesignContractTests(unittest.TestCase):
             "activeModelName",
             "activeModelStatus",
             "activeModelServing",
-            "workerCards",
+            "activeModelLoadBadge",
+            "workerRowsPanel",
+            "operationsMachineTable",
+            "operationsMachineRows",
             "layerAllocation",
             "operationalAlerts",
             "operationsDiagnosticsOpen",
+            "workerCount",
         ):
             self.assertIn(f'id="{element_id}"', operations)
         self.assertIn("CLUSTER SUMMARY", operations)
         self.assertIn("ACTIVE MODEL &amp; SERVING STATUS", operations)
+        self.assertIn("MACHINES OF THE COLLECTIVE", operations)
         self.assertIn("LAYER ALLOCATION", operations)
         self.assertIn("RECENT OPERATIONAL ALERTS", operations)
+        self.assertIn('class="machine-table worker-table"', operations)
+        for header in (
+            "<th>MACHINE</th>",
+            "<th>MEMORY / RAM</th>",
+            "<th>ACCELERATOR</th>",
+            "<th>ALLOCATION</th>",
+            "<th>STATUS</th>",
+            "<th>NETWORK</th>",
+            "<th>DETAILS</th>",
+        ):
+            self.assertIn(header, operations)
+        self.assertIn("ONE ROW PER PHYSICAL DEVICE", operations)
+        self.assertIn('<tbody id="operationsMachineRows"', operations)
+        # The card grid is gone from Operations and the dashboard markup.
+        self.assertNotIn('id="workerCards"', operations)
+        self.assertNotIn("workerCardsPanel", operations)
+        self.assertNotIn("worker-cards", self.html)
+        self.assertNotIn('class="worker-card"', self.html)
+        self.assertNotIn("renderCompactWorkerCard", self.html)
         # Large diagnostic blocks are no longer part of the default Operations view.
         for moved_id in (
             "availableWorkers",
@@ -112,12 +136,13 @@ class UiDashboardRedesignContractTests(unittest.TestCase):
         for fn in (
             "renderOperationsSummary",
             "renderActiveModel",
-            "renderCompactWorkerCards",
+            "renderOperationsWorkerRows",
             "renderCompactAllocations",
             "renderOperationalAlerts",
             "renderOperationsDiagnostics",
         ):
             self.assertIn(f"{fn}(data)", render_ops)
+        self.assertNotIn("renderCompactWorkerCard", render_ops)
         refresh = self._function_body("refresh")
         self.assertIn("renderOperations(data);", refresh)
         diagnostics_render = self._function_body("renderOperationsDiagnostics")
@@ -127,53 +152,75 @@ class UiDashboardRedesignContractTests(unittest.TestCase):
         self.assertIn("esc(detailsText)", diagnostics_render)
         self.assertIn("setView('diag')", self._handler_body("$('operationsDiagnosticsOpen').onclick="))
 
-    def test_compact_worker_card_shows_only_compact_fields_and_one_canonical_accelerator(self):
-        card = self._function_body("renderCompactWorkerCardHtml")
-        accelerator = self._function_body("compactAccelerator")
+    def test_worker_rows_render_one_physical_machine_per_row_dedupe_and_canonical_accelerator(self):
+        rows_fn = self._function_body("operationsWorkerRows")
+        summary_list = self._function_body("operationsSummaryWorkerList")
+        slot_fn = self._function_body("isRpcSlotRecord")
+        identity = self._function_body("workerRowIdentityKeys")
+        row_fn = self._function_body("renderOperationsWorkerRowHtml")
+        render_rows = self._function_body("renderOperationsWorkerRows")
+        alloc_fn = self._function_body("workerAllocationCellHtml")
         canonical = self._function_body("canonicalAcceleratorName")
-        memory = self._function_body("compactMemory")
-        state = self._function_body("compactWorkerStateLabel")
-        role = self._function_body("compactWorkerRoleLabel")
-        layers = self._function_body("compactAssignedLayers")
-        badges = self._function_body("compactWorkerBadges")
+        acc_text = self._function_body("workerRowAcceleratorText")
+        ram = self._function_body("workerRowRamText")
+        subtitle = self._function_body("workerRowSubtitle")
+        status = self._function_body("workerRowStatusInfo")
 
+        for needle in (
+            "summary.workers",
+            "summary.machines",
+            "summary.physical_machines",
+            "data.machines",
+            "findRawMachineForWorker",
+            "byKey",
+            "isRpcSlotRecord",
+            "mergeWorkerRecordValue",
+        ):
+            self.assertIn(needle, rows_fn + summary_list)
+        for needle in (
+            "is_rpc_slot",
+            "rpc_slot",
+            "physical===false",
+            "is_physical===false",
+            "rpc_slot",
+        ):
+            self.assertIn(needle, slot_fn)
+        for needle in ("endpoint", "addEndpoint", "addKey('pm'", "addKey('id'", "keys.push"):
+            self.assertIn(needle, identity)
+        # RPC slots are never enumerated as physical machine rows.
+        self.assertNotIn("summary.rpc_slots", rows_fn)
+        self.assertNotIn("operation.summary.rpc_slots", rows_fn)
+        self.assertNotIn("data.rpc_slots", rows_fn)
+        self.assertNotIn("data.rpc", rows_fn)
+        # Worker row structure uses machine-table rows with columns and a Details action.
+        for needle in (
+            '<tr class="worker-row',
+            'data-physical-device=',
+            'data-worker-id=',
+            'data-worker-details=',
+            '>Details</button>',
+            'worker-row-ram',
+            'worker-row-accelerator',
+            'worker-row-status',
+            'worker-row-network',
+            'compactWorkerBadges(w,m,data)',
+            'renderCompactBadgeHtml',
+        ):
+            self.assertIn(needle, row_fn)
+        self.assertIn("workerAllocationCellHtml(row,data,mobile)", row_fn)
+        for needle in ("operationsWorkerRows(data)", "operationsMachineRows", "workerCount", "physical"):
+            self.assertIn(needle, render_rows)
+        self.assertNotIn("worker-card", row_fn + render_rows)
+        self.assertNotIn("renderCompactWorkerCard", self.html)
+        # One canonical accelerator per row and compact aligned RAM.
         self.assertIn("replace(/^(nvidia\\s+)?geforce\\s+/i,'')", canonical)
         self.assertIn("replace(/^nvidia\\s+/i,'')", canonical)
-        for needle in (
-            "w.accelerator",
-            "acc.used_mib",
-            "acc.total_mib",
-            "canonicalAcceleratorName",
-        ):
-            self.assertIn(needle, accelerator)
-        for needle in ("w.memory", "mem.used_mib", "mem.total_mib", "machine.ram_total", "machine.ram_free"):
-            self.assertIn(needle, memory)
-        self.assertIn("w.state_label", state)
-        self.assertIn("w.role", role)
-        self.assertIn("w.assigned_layers", layers)
-
-        for needle in (
-            'class="worker-card"',
-            "data-worker-id=",
-            "w.os",
-            "w.device_type",
-            "compactAccelerator(w,raw)",
-            "compactMemory(w,raw)",
-            "compactWorkerStateLabel(w,raw,data)",
-            "compactWorkerRoleLabel(w,raw,data)",
-            "compactAssignedLayers(w,raw,data)",
-            "compactWorkerBadges(w,raw,data)",
-            "data-worker-details=",
-            "Details",
-            "GB RAM",
-            "layers unknown",
-            "data-serving=",
-            "title=",
-        ):
-            self.assertIn(needle, card)
-        self.assertIn("w.badges", badges)
-        # Verbose diagnostics stay out of the compact card and badge helpers.
-        compact_body = card + badges + accelerator + memory + state + role + layers
+        self.assertIn("compactAccelerator(row.worker||{},row.machine||null)", acc_text)
+        self.assertIn("compactMemory(row.worker||{},row.machine||null)", ram)
+        for needle in ("w.device_type", "w.os", "m.role", "compactWorkerStateLabel", "m.serving", "w.serving"):
+            self.assertIn(needle, subtitle + status)
+        # The compact main row omits verbose evidence; it lives in details/diagnostics.
+        compact_body = row_fn + alloc_fn + subtitle + ram + acc_text + status
         for forbidden in (
             "memory_source",
             "observed_at",
@@ -183,29 +230,24 @@ class UiDashboardRedesignContractTests(unittest.TestCase):
             "qualification_gates",
             "exclusion_code",
             "exclusion_reason",
-            "RPC 7 detected",
-            "Raw RAM",
-            "Allocatable",
-            "Memory source",
-            "Gates",
-            "Exclusion",
             "workerTelemetryHtml",
             "hardwareBreakdownHtml",
+            "endpoint",
         ):
             self.assertNotIn(forbidden, compact_body)
-        # All dynamic card fields are escaped.
-        for raw_interpolation in (
-            "${name}",
-            "${id}",
-            "${subnet}",
-            "${accLine}",
-            "${memLine}",
-            "${stateLabel}",
-            "${roleText}",
+        for raw in ("${name}", "${id}", "${subtitle}", "${ramText}", "${accText}"):
+            self.assertNotIn(raw, row_fn)
+        css = self._css()
+        for rule in (
+            ".worker-table{min-width:900px;table-layout:fixed}",
+            ".worker-row-ram{",
+            ".worker-row-accelerator{",
+            ".worker-row-allocation{",
+            ".worker-row-status{",
+            ".worker-row-network{",
+            ".worker-row-network .ops-badge{",
         ):
-            self.assertNotIn(raw_interpolation, card)
-        for needle in ("esc(name)", "esc(id)", "esc(subnet)", "esc(accLine)", "esc(memLine)", "esc(stateLabel)", "esc(roleText)"):
-            self.assertIn(needle, card)
+            self.assertIn(rule, css)
 
     def test_compact_badges_use_relevant_transport_states_with_tones_and_reasons(self):
         badges = self._function_body("compactWorkerBadges")
@@ -235,9 +277,11 @@ class UiDashboardRedesignContractTests(unittest.TestCase):
             ".ops-badge.red{",
             ".ops-badge.amber{",
             ".ops-badge.green{",
-            ".worker-card-metrics{",
-            ".worker-metric{display:grid;grid-template-columns:52px minmax(0,1fr)",
-            ".worker-card{",
+            ".worker-row-network{",
+            ".worker-row-network .ops-badge{",
+            ".worker-row-status{",
+            ".worker-row-allocation{",
+            ".worker-row-ram{",
         ):
             self.assertIn(rule, css)
 
@@ -316,10 +360,19 @@ class UiDashboardRedesignContractTests(unittest.TestCase):
             "LAN endpoint",
             "Tailscale address",
             "RPC endpoint",
+            "Endpoint aliases",
             "RPC / protocol version",
+            "RPC slots &amp; layer ranges",
+            "details.rpc_slots",
+            "details.raw_rpc_rows",
+            "Layer ranges",
             "Telemetry freshness",
+            "Telemetry age",
+            "details.telemetry_age_s",
             "Allocatable memory",
             "Qualification gates",
+            "Exclusion category",
+            "details.exclusion_category",
             "Exclusion reason",
             "Raw GPU / CPU metrics",
             "Raw GPU / CPU metrics",
@@ -339,8 +392,12 @@ class UiDashboardRedesignContractTests(unittest.TestCase):
             "esc(rawDetailsText)",
             "esc(detailValueText(value))",
             "esc(detailValueText(event))",
+            "esc(line)",
         ):
             self.assertIn(needle, render)
+        details_data = self._function_body("workerDetailsData")
+        self.assertIn("operationsWorkerRows(data||{})", details_data)
+        self.assertIn("identityKeys", details_data)
         open_fn = self._function_body("openWorkerDetails")
         close_fn = self._function_body("closeWorkerDetails")
         for needle in (
@@ -647,13 +704,16 @@ class UiDashboardRedesignContractTests(unittest.TestCase):
 
     def test_new_ui_escapes_untrusted_values_and_has_no_external_dependencies(self):
         for name in (
-            "renderCompactWorkerCardHtml",
+            "renderOperationsWorkerRowHtml",
+            "workerAllocationCellHtml",
             "renderCompactBadgeHtml",
             "renderCompactAllocations",
             "renderOperationalAlerts",
             "renderWorkerDetailsHtml",
             "renderDeploymentHistory",
             "renderDeploymentHistoryDetailRow",
+            "renderLoadDiagnostics",
+            "historyFailureDiagnosticsHtml",
             "renderRadio",
             "renderChat",
         ):
@@ -661,48 +721,71 @@ class UiDashboardRedesignContractTests(unittest.TestCase):
             if name in ("renderRadio",):
                 continue
             self.assertIn("esc(", body, f"{name} must escape dynamic values")
-        card = self._function_body("renderCompactWorkerCardHtml")
-        for raw in ("${name}", "${id}", "${stateLabel}", "${roleText}", "${accLine}", "${memLine}", "${subnet}"):
-            self.assertNotIn(raw, card)
+        row = self._function_body("renderOperationsWorkerRowHtml")
+        for raw in ("${name}", "${id}", "${subtitle}", "${ramText}", "${accText}"):
+            self.assertNotIn(raw, row)
+        for needle in ("esc(name)", "esc(id)", "esc(subtitle)", "esc(ramText)", "esc(accText)"):
+            self.assertIn(needle, row)
+        alloc = self._function_body("workerAllocationCellHtml")
+        for raw in ("${plannedText}", "${actualText}"):
+            self.assertNotIn(raw, alloc)
+        self.assertIn("esc(plannedText)", alloc)
+        self.assertIn("esc(actualText)", alloc)
         alerts = self._function_body("renderOperationalAlerts")
         self.assertNotIn("${message}", alerts)
         self.assertNotIn("${alert.message}", alerts)
         history = self._function_body("renderDeploymentHistory")
         self.assertNotIn("${fullMessage}", history)
         self.assertNotIn("${model}", history)
+        self.assertNotIn("${failureSummary}", history)
+        self.assertIn("esc(failureSummary)", history)
         detail = self._function_body("renderDeploymentHistoryDetailRow")
         self.assertNotIn("${fallbackLogs}", detail)
         self.assertNotIn("${rawJson}", detail)
+        self.assertIn("historyFailureDiagnosticsHtml(failure)", detail)
         drawer = self._function_body("renderWorkerDetailsHtml")
         self.assertNotIn("${rawMetricsText}", drawer)
         self.assertNotIn("${rawDetailsText}", drawer)
         self.assertIn("esc(rawMetricsText)", drawer)
         self.assertIn("esc(rawDetailsText)", drawer)
         self.assertIn("events.map(event=>`<li>${esc(detailValueText(event))}</li>`)", drawer)
+        load_render = self._function_body("renderLoadDiagnostics")
+        for raw in ("${ep.endpoint}", "${ep.connectionState}", "${cls.reason}", "${line}", "${rawText}"):
+            self.assertNotIn(raw, load_render)
+        self.assertIn("esc(ep.endpoint||'Endpoint unavailable')", load_render)
+        self.assertIn("esc(line)", load_render)
+        self.assertIn("esc(rawText)", load_render)
         self.assertIsNone(re.search(r"https?://", self.html))
         self.assertIsNone(re.search(r"<script[^>]+src=", self.html))
         self.assertIsNone(re.search(r"<link[^>]+href=", self.html))
 
-    def test_responsive_css_and_tooltips_for_compact_cards_drawer_history_and_radio(self):
+    def test_responsive_css_and_tooltips_for_worker_rows_drawer_history_and_radio(self):
         css = self._css()
         for token in (
-            "@media(max-width:900px){.worker-cards{grid-template-columns:1fr}",
+            ".worker-table{min-width:900px;table-layout:fixed}",
+            "@media(max-width:900px){.worker-table{min-width:840px}",
             ".details-drawer{width:min(92vw,560px)}",
-            "@media(max-width:550px){.worker-cards{grid-template-columns:1fr}",
+            "@media(max-width:550px){.worker-table{min-width:760px}",
             ".details-drawer{width:100vw;border-left:0}",
             ".allocation-physical-row{grid-template-columns:1fr;gap:5px}",
             ".history-filter input,.history-filter select{max-width:none;width:100%}",
             ".deployment-history-panel .history-scroll{height:360px;min-height:360px;max-height:440px}",
             ".radio-actions .btn{min-width:calc(50% - 4px)}",
             "@media(max-width:550px){.deployment-history-panel .history-scroll{height:360px",
+            ".load-diag-grid{grid-template-columns:1fr 1fr}",
         ):
             self.assertIn(token, css)
-        card = self._function_body("renderCompactWorkerCardHtml")
-        for title in ("Operating system and device type", "Canonical accelerator name and memory usage", "System memory used and total", "Current role and assigned layers"):
-            self.assertIn(f'title="{title}"', card)
+        row = self._function_body("renderOperationsWorkerRowHtml")
+        for title in (
+            "Operating system and device role",
+            "System RAM used / total",
+            "Canonical accelerator and memory usage",
+            "Worker transport badges",
+        ):
+            self.assertIn(f'title="{title}"', row)
         self.assertIn("overflow-wrap:anywhere", css)
-        self.assertIn(".worker-card{display:flex;flex-direction:column;gap:7px;border:2px solid #5e5238;background:#23271a;padding:10px;min-width:0;min-height:206px;height:100%", css)
-
+        self.assertIn(".worker-row-network{display:flex;flex-wrap:wrap;gap:3px", css)
+        self.assertNotIn(".worker-card{", css)
 
 if __name__ == "__main__":
     unittest.main()

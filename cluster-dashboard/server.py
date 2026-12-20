@@ -10907,6 +10907,152 @@ def extract_attachment(name: str, data: bytes) -> str:
     return text
 
 
+def _load_progress_state(state: Mapping | None = None) -> dict:
+    """Return the canonical JSON-safe load progress snapshot without sampling."""
+    if isinstance(state, Mapping):
+        existing = state.get("load_progress")
+        if isinstance(existing, Mapping):
+            return copy.deepcopy(dict(existing))
+    try:
+        snapshot = distributed.load_progress_snapshot()
+    except Exception:  # noqa: BLE001 - telemetry read must never break state
+        snapshot = None
+    if isinstance(snapshot, Mapping):
+        try:
+            progress = copy.deepcopy(dict(snapshot))
+        except Exception:  # noqa: BLE001
+            progress = dict(snapshot)
+    else:
+        progress = {}
+    # If no load monitor is active (for example a mocked server state in a
+    # control-plane test), project the observed job stage without sampling.
+    if (
+        progress
+        and not progress.get("active")
+        and progress.get("status") == "idle"
+        and isinstance(state, Mapping)
+    ):
+        job = state.get("job")
+        if isinstance(job, Mapping) and job.get("running") is True:
+            progress["active"] = True
+            progress["status"] = "running"
+            progress["deployment_id"] = (
+                job.get("request_id") or progress.get("deployment_id")
+            )
+            progress["request_id"] = job.get("request_id") or progress.get("request_id")
+            progress["model"] = job.get("model") or progress.get("model")
+            stage = load_lifecycle.normalize_stage(job.get("stage")) or job.get("stage")
+            progress["stage"] = stage
+            progress["phase"] = progress.get("phase") or stage
+            fraction = (
+                load_lifecycle.stage_progress(stage) if stage else None
+            )
+            if fraction is not None:
+                progress["progress"] = round(float(fraction), 4)
+                progress["progress_pct"] = round(float(fraction) * 100.0, 1)
+                progress["progress_percent"] = progress["progress_pct"]
+                progress["progress_source"] = "stage_estimate"
+            quality = progress.get("diagnostics_quality")
+            if isinstance(quality, Mapping):
+                quality = dict(quality)
+                quality["progress_source"] = progress.get("progress_source")
+                progress["diagnostics_quality"] = quality
+    return progress
+
+
+def _attach_load_progress_to_state(state: Mapping | None) -> dict:
+    result = dict(state) if isinstance(state, Mapping) else {}
+    progress = _load_progress_state(result)
+    result["load_progress"] = progress
+    job = result.get("job")
+    if isinstance(job, Mapping):
+        job_copy = dict(job)
+        job_copy["load_progress"] = copy.deepcopy(progress)
+        result["job"] = job_copy
+    llama = result.get("llama")
+    if isinstance(llama, Mapping):
+        llama_copy = dict(llama)
+        llama_copy.setdefault("load_progress", copy.deepcopy(progress))
+        result["llama"] = llama_copy
+    return result
+
+
+def _load_progress_worker_telemetry(endpoint: str) -> dict | None:
+    """Return cached observed worker telemetry for a RPC endpoint (read-only)."""
+    normalized = _normalized_endpoint(str(endpoint or ""))
+    if not normalized:
+        return None
+    parsed = endpoint_host_port(normalized)
+    host = (parsed[0] if parsed else "").strip("[]").lower()
+    with _lock:
+        cached = _cache.get("state")
+    if not isinstance(cached, Mapping):
+        return None
+    merged: dict = {}
+    matched = False
+
+    def consider(row: Mapping) -> None:
+        nonlocal matched
+        if not isinstance(row, Mapping):
+            return
+        row_endpoint = str(row.get("endpoint") or "").strip()
+        if row_endpoint and _normalized_endpoint(row_endpoint) == normalized:
+            matched = True
+        elif not row_endpoint and host:
+            row_host = str(row.get("ip") or row.get("host") or "").strip().strip("[]").lower()
+            if row_host and row_host == host:
+                matched = True
+            else:
+                return
+        else:
+            return
+        for key, value in row.items():
+            if value is not None:
+                merged[key] = value
+        contract = row.get("memory_contract")
+        if isinstance(contract, Mapping):
+            existing = merged.get("memory_contract")
+            combined = dict(existing) if isinstance(existing, Mapping) else {}
+            combined.update(dict(contract))
+            merged["memory_contract"] = combined
+
+    for key in ("rpc", "workers_status", "worker_ladder"):
+        rows = cached.get(key)
+        if isinstance(rows, list):
+            for row in rows:
+                consider(row)
+    for machine in cached.get("machines") or []:
+        if not isinstance(machine, Mapping):
+            continue
+        consider(machine)
+        for key in ("devices", "layer_parts"):
+            for row in machine.get(key) or []:
+                if isinstance(row, Mapping):
+                    consider(row)
+    machine_rows = cached.get("machines") or []
+    for machine in machine_rows:
+        if not isinstance(machine, Mapping):
+            continue
+        machine_endpoint = _normalized_endpoint(str(machine.get("endpoint") or ""))
+        if machine_endpoint == normalized:
+            consider(machine)
+    if not matched:
+        return None
+    merged.setdefault("endpoint", normalized)
+    return merged
+
+
+def _refresh_job_load_progress() -> None:
+    try:
+        progress = distributed.load_progress_snapshot()
+    except Exception:  # noqa: BLE001
+        progress = None
+    if isinstance(progress, Mapping):
+        with _lock:
+            if isinstance(_job, dict):
+                _job["load_progress"] = copy.deepcopy(dict(progress))
+
+
 def _state_snapshot(state: dict, captured_at: float | None = None) -> dict:
     """Return a state copy annotated with cache freshness metadata.
 
@@ -10939,6 +11085,7 @@ def _state_snapshot(state: dict, captured_at: float | None = None) -> dict:
         "last_refresh_error": result["last_refresh_error"],
         "stale": stale,
     }
+    result = _attach_load_progress_to_state(result)
     try:
         result["lifecycle"] = load_lifecycle.infer_progress(
             result.get("job") if isinstance(result.get("job"), dict) else None,
@@ -11764,6 +11911,13 @@ def _load_diagnostics_for_history(request_id: str | None) -> dict:
     timed_out = bool(last_attempt.get("timed_out")) or any(
         bool(item.get("timed_out")) for item in attempts
     )
+    def _copy_diag(key: str) -> object:
+        value = diagnostics.get(key)
+        if isinstance(value, Mapping):
+            return copy.deepcopy(dict(value))
+        if isinstance(value, list):
+            return copy.deepcopy(list(value))
+        return value
     return {
         "deployment_id": diag_id,
         "model_id": diagnostics.get("model_id"),
@@ -11775,6 +11929,16 @@ def _load_diagnostics_for_history(request_id: str | None) -> dict:
         "cleanup_reason": last_attempt.get("cleanup_reason") or cleanup_map.get("reason"),
         "timed_out": timed_out,
         "recovery": recovery,
+        "stall_diagnostics": _copy_diag("stall_diagnostics"),
+        "failed_endpoint": diagnostics.get("failed_endpoint"),
+        "failure_category": diagnostics.get("failure_category"),
+        "final_failure_category": diagnostics.get("final_failure_category"),
+        "failed_phase": diagnostics.get("failed_phase"),
+        "last_progress": _copy_diag("last_progress"),
+        "retry_result": _copy_diag("retry_result"),
+        "final_placement": _copy_diag("final_placement"),
+        "excluded_endpoints": _copy_diag("excluded_endpoints") or [],
+        "classification": _copy_diag("classification"),
     }
 
 
@@ -12127,6 +12291,7 @@ def run_job(
                 "mobile_canary_runner": mobile_canary.run_mobile_model_canary,
                 "deployment_id": active_request_id,
                 "coordinator_memory": _current_coordinator_memory(),
+                "progress_worker_telemetry_provider": _load_progress_worker_telemetry,
             }
             try:
                 message = load_llama_model(
@@ -12144,6 +12309,7 @@ def run_job(
                     "mobile_canary_runner",
                     "deployment_id",
                     "coordinator_memory",
+                    "progress_worker_telemetry_provider",
                 )
                 if not any(name in str(exc) for name in extra_kwargs):
                     raise
@@ -12235,10 +12401,37 @@ def run_job(
                 for item in success_diag["attempts"]
                 if isinstance(item, Mapping)
             ):
-                success_extra = {
-                    "attempts": success_diag["attempts"],
-                    "deployment_id": active_request_id,
-                }
+                success_extra["attempts"] = success_diag["attempts"]
+                success_extra["deployment_id"] = active_request_id
+            has_stall_recovery = any(
+                success_diag.get(key) is not None
+                for key in (
+                    "stall_diagnostics",
+                    "retry_result",
+                    "failed_endpoint",
+                    "failure_category",
+                    "failed_phase",
+                    "last_progress",
+                    "final_placement",
+                )
+            )
+            if has_stall_recovery:
+                for key in (
+                    "stall_diagnostics",
+                    "failed_endpoint",
+                    "failure_category",
+                    "final_failure_category",
+                    "failed_phase",
+                    "last_progress",
+                    "retry_result",
+                    "final_placement",
+                    "excluded_endpoints",
+                    "classification",
+                ):
+                    success_extra[key] = success_diag.get(key)
+                if success_diag.get("attempts"):
+                    success_extra["attempts"] = success_diag["attempts"]
+                    success_extra["deployment_id"] = active_request_id
             _history_update(
                 active_request_id,
                 stage=load_lifecycle.STAGE_READY,
@@ -12256,6 +12449,7 @@ def run_job(
                 placement_verification=resolved_placement_verification,
                 **({"extra": success_extra} if success_extra else {}),
             )
+            _refresh_job_load_progress()
         elif action == "llama_unload":
             _history_update(
                 active_request_id,
@@ -12280,6 +12474,16 @@ def run_job(
             "exit_reason": cancel_diag.get("exit_reason") or "cancelled",
             "timed_out": bool(cancel_diag.get("timed_out")),
             "model_path": cancel_diag.get("model_path"),
+            "stall_diagnostics": cancel_diag.get("stall_diagnostics"),
+            "failed_endpoint": cancel_diag.get("failed_endpoint"),
+            "failure_category": cancel_diag.get("failure_category") or "cancelled",
+            "final_failure_category": "cancelled",
+            "failed_phase": cancel_diag.get("failed_phase"),
+            "last_progress": cancel_diag.get("last_progress"),
+            "retry_result": cancel_diag.get("retry_result"),
+            "final_placement": cancel_diag.get("final_placement"),
+            "excluded_endpoints": cancel_diag.get("excluded_endpoints") or [],
+            "classification": cancel_diag.get("classification"),
         }
         _history_finish(
             active_request_id,
@@ -12289,6 +12493,7 @@ def run_job(
             hint=cancelled_hint,
             extra=cancel_extra,
         )
+        _refresh_job_load_progress()
         _invalidate_state_cache()
         _schedule_post_job_refresh()
     except Exception as exc:  # noqa: BLE001 - surface the failure in the dashboard
@@ -12296,8 +12501,15 @@ def run_job(
         message = str(exc)
         with _lock:
             current_stage = _job.get("stage") or load_lifecycle.STAGE_VALIDATING_MODEL
-        category = _failure_category_for_error(message)
         failure_diag = _load_diagnostics_for_history(active_request_id)
+        diagnostics_category = (
+            failure_diag.get("final_failure_category")
+            or failure_diag.get("failure_category")
+        )
+        if isinstance(diagnostics_category, str) and diagnostics_category.strip():
+            category = diagnostics_category.strip()
+        else:
+            category = _failure_category_for_error(message)
         recovery_info = getattr(exc, "recovery_result", None)
         if not isinstance(recovery_info, Mapping):
             recovery_info = failure_diag.get("recovery")
@@ -12305,6 +12517,11 @@ def run_job(
             recovery_info = dict(recovery_info)
         else:
             recovery_info = None
+        failed_phase = (
+            failure_diag.get("failed_phase")
+            or failure_diag.get("failed_stage")
+            or current_stage
+        )
         failure_details = {
             "attempts": failure_diag.get("attempts") or [],
             "exit_code": failure_diag.get("exit_code"),
@@ -12315,6 +12532,16 @@ def run_job(
             "model_id": failure_diag.get("model_id"),
             "model_path": failure_diag.get("model_path"),
             "deployment_id": active_request_id,
+            "failed_phase": failed_phase,
+            "failure_category": failure_diag.get("failure_category"),
+            "final_failure_category": failure_diag.get("final_failure_category"),
+            "failed_endpoint": failure_diag.get("failed_endpoint"),
+            "stall_diagnostics": failure_diag.get("stall_diagnostics"),
+            "last_progress": failure_diag.get("last_progress"),
+            "retry_result": failure_diag.get("retry_result"),
+            "final_placement": failure_diag.get("final_placement"),
+            "excluded_endpoints": failure_diag.get("excluded_endpoints") or [],
+            "classification": failure_diag.get("classification"),
             "recovery": recovery_info,
         }
         failure = load_lifecycle.failure_metadata(
@@ -12338,6 +12565,7 @@ def run_job(
             )
         history_extra = {
             "failed_stage": current_stage,
+            "failed_phase": failed_phase,
             "category": category,
             "attempts": failure_diag.get("attempts") or [],
             "exit_code": failure_diag.get("exit_code"),
@@ -12347,6 +12575,15 @@ def run_job(
             "timed_out": bool(failure_diag.get("timed_out")),
             "deployment_id": active_request_id,
             "model_path": failure_diag.get("model_path"),
+            "stall_diagnostics": failure_diag.get("stall_diagnostics"),
+            "failed_endpoint": failure_diag.get("failed_endpoint"),
+            "failure_category": failure_diag.get("failure_category") or category,
+            "final_failure_category": failure_diag.get("final_failure_category") or category,
+            "last_progress": failure_diag.get("last_progress"),
+            "retry_result": failure_diag.get("retry_result"),
+            "final_placement": failure_diag.get("final_placement"),
+            "excluded_endpoints": failure_diag.get("excluded_endpoints") or [],
+            "classification": failure_diag.get("classification"),
         }
         if recovery_info is not None:
             history_extra["recovery"] = recovery_info
@@ -12358,6 +12595,7 @@ def run_job(
             hint=failure.get("hint"),
             extra=history_extra,
         )
+        _refresh_job_load_progress()
         _invalidate_state_cache()
         _schedule_post_job_refresh()
 
@@ -13021,6 +13259,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             try:
                 state = dict(current_state())
+                state = _attach_load_progress_to_state(state)
                 state["backend_info"] = backend_info_payload()
                 state["auth"] = _auth_status(headers, client_ip)
                 state["deployment_history"] = _history_recent(50)

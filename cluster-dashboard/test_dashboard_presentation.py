@@ -265,7 +265,10 @@ class CanonicalAcceleratorTests(unittest.TestCase):
         self.assertIn("used_mib", card["accelerator"])
         summary_text = json.dumps(ops["summary"], sort_keys=True)
         self.assertNotIn("NVIDIA GeForce GTX 960M", summary_text)
-        self.assertEqual(summary_text.lower().count("gtx 960m"), 2)  # card + allocation backend
+        self.assertNotIn("geforce", summary_text.lower())
+        self.assertEqual(card["allocation"]["planned_backends"][0]["accelerator"], "GTX 960M")
+        self.assertEqual(card["allocation"]["actual_backends"][0]["accelerator"], "GTX 960M")
+        self.assertGreaterEqual(summary_text.lower().count("gtx 960m"), 2)
 
 
 class OperationsPresentationTests(unittest.TestCase):
@@ -275,7 +278,19 @@ class OperationsPresentationTests(unittest.TestCase):
 
     def test_summary_compact_worker_card_contract(self):
         summary = self.ops["summary"]
-        self.assertEqual(summary["cluster"], {"online": 1, "workers_up": 1, "total_machines": 1})
+        self.assertEqual(
+            summary["cluster"],
+            {
+                "online": 1,
+                "workers_up": 1,
+                "total_machines": 1,
+                "physical_machine_count": 1,
+                "physical_machines": 1,
+                "rpc_slot_count": 2,
+                "rpc_slots": 2,
+            },
+        )
+        self.assertEqual(summary["machines"], summary["workers"])
         self.assertEqual(summary["active_model"]["name"], "Qwen2.5 14B")
         self.assertEqual(summary["active_model"]["status"], "serving")
         self.assertTrue(summary["active_model"]["serving"])
@@ -286,18 +301,44 @@ class OperationsPresentationTests(unittest.TestCase):
             {
                 "id",
                 "name",
+                "os",
                 "device_type",
                 "unit_title",
                 "role",
+                "subtitle",
+                "detail",
+                "mobile",
                 "state",
+                "state_label",
                 "serving",
+                "excluded",
+                "exclusion_category",
+                "exclusion_label",
+                "exclusion_reason",
                 "assigned_layers",
+                "allocation",
                 "accelerator",
                 "ram",
                 "badges",
+                "network",
                 "has_details",
             },
         )
+        self.assertEqual(card["os"], "linux")
+        self.assertFalse(card["mobile"])
+        self.assertEqual(card["state_label"], "Ready")
+        self.assertFalse(card["excluded"])
+        self.assertIsNone(card["exclusion_category"])
+        self.assertIsNone(card["exclusion_reason"])
+        self.assertIn("Linux", card["subtitle"])
+        self.assertIn("RPC worker", card["subtitle"])
+        self.assertEqual(card["detail"], card["subtitle"])
+        self.assertEqual(
+            card["network"]["lan"]["label"],
+            "LAN offline",
+        )
+        self.assertTrue(card["network"]["tailscale"]["online"])
+        self.assertTrue(card["network"]["rpc"]["ready"])
         self.assertEqual(card["id"], "cluster-server")
         self.assertEqual(card["name"], "cluster-server")
         self.assertEqual(card["device_type"], "Linux")
@@ -475,7 +516,6 @@ class OperationsPresentationTests(unittest.TestCase):
                 "qualification_gates",
                 "gates",
                 "exclusion_code",
-                "exclusion_reason",
                 "freshness",
                 "raw",
             ):

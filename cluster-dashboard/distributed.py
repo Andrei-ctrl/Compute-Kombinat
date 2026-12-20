@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -26,6 +27,8 @@ import mobile_worker_profiles
 import launch_plan as _launch_plan
 from layer_split import schedule_layers
 import load_lifecycle as _load_lifecycle
+import load_progress as _load_progress
+import load_stall
 import memory_admission as _memory_admission
 from model_manager import ModelManager
 import placement_evidence as _placement_evidence
@@ -124,6 +127,12 @@ LLAMA_SERVER_PORT = int(env("LLAMA_SERVER_PORT", "8080") or "8080")
 PLACEMENT_MARGIN_MIB = float(env("PLACEMENT_MARGIN_MIB", "256") or "256")
 SCHEDULE_MODE = (env("SCHEDULE_MODE", "fastest") or "fastest").strip().lower()
 LOAD_RETRIES = max(0, int(env("LOAD_RETRIES", "1") or "1"))
+LOAD_INACTIVITY_TIMEOUT_S = load_stall.load_inactivity_timeout_s()
+STALL_REPLAN_RETRIES = load_stall.stall_replan_retries()
+STALL_RECOVERY_ENABLED = load_stall.stall_recovery_enabled()
+_INITIAL_LOAD_INACTIVITY_TIMEOUT_S = LOAD_INACTIVITY_TIMEOUT_S
+_INITIAL_STALL_REPLAN_RETRIES = STALL_REPLAN_RETRIES
+_INITIAL_STALL_RECOVERY_ENABLED = STALL_RECOVERY_ENABLED
 
 READINESS_RE = re.compile(
     r"listening|HTTP server is listening|server listening|listening on",
@@ -230,6 +239,8 @@ _diag_session: DiagnosticsSessionAnnotation | None = None
 _refresh_rpc_cb: Callable[..., list[dict]] | None = None
 _active_deployment: dict | None = None
 _load_diagnostics: dict | None = None
+_load_progress_monitor: _load_progress.LoadProgressMonitor | None = None
+_active_load_wait_monitor: _load_progress.LoadProgressMonitor | None = None
 
 _model_manager = ModelManager(MODELS_DIR, lambda: KNOWN_MODELS)
 
@@ -1836,18 +1847,37 @@ def freeze_launch_membership(
     profile: LaunchProfileAnnotation | dict | None = None,
     joint_ok: bool = True,
     require_all: bool = True,
+    excluded_endpoints: Iterable[Any] | None = None,
 ) -> dict[str, Any]:
     """Freeze an ordered endpoint/device snapshot for one launch.
 
     Joint probe must succeed for inference membership. Per-peer list-devices
     results are diagnostic only — callers must not pass ``joint_ok=True`` for them.
+    ``excluded_endpoints`` removes stalled/quarantined endpoints from the fresh
+    membership before required-endpoint validation.
     """
     if not joint_ok:
         raise RuntimeError(
             "Joint --list-devices probe failed for the launch endpoint list. "
             "Per-peer answers are diagnostic only and cannot define inference membership."
         )
+    excluded_norm = {
+        normalize_endpoint(str(ep))
+        for ep in (excluded_endpoints or ())
+        if str(ep or "").strip()
+    }
     profile_name, endpoints = _profile_name_and_endpoints(profile)
+    if excluded_norm and endpoints:
+        endpoints = [
+            ep
+            for ep in endpoints
+            if normalize_endpoint(str(ep)) not in excluded_norm
+        ]
+        if not endpoints:
+            raise RuntimeError(
+                "No RPC launch endpoints remain after excluding failed endpoint(s): "
+                + ", ".join(sorted(excluded_norm))
+            )
 
     if profile_name == CORE_PROFILE_NAME and filter_to_core_devices is not None:
         scoped = filter_to_core_devices(devices, endpoints or None)
@@ -1864,6 +1894,22 @@ def freeze_launch_membership(
         # device identity (never probe RPCn order) and derive the endpoint list
         # from the qualified devices actually present.
         scoped = sorted(scoped, key=_launch_plan.canonical_device_sort_key)
+    else:
+        scoped = [dict(d) for d in devices]
+
+    if excluded_norm:
+        scoped = [
+            row
+            for row in scoped
+            if normalize_endpoint(str(row.get("endpoint") or "")) not in excluded_norm
+        ]
+        if not scoped:
+            raise RuntimeError(
+                "No RPC devices remain after excluding failed endpoint(s): "
+                + ", ".join(sorted(excluded_norm))
+            )
+
+    if profile_name == COLLECTIVE_PROFILE_NAME and filter_to_collective_devices is not None:
         derived: list[str] = []
         for row in scoped:
             ep = normalize_endpoint(str(row.get("endpoint") or ""))
@@ -1887,8 +1933,6 @@ def freeze_launch_membership(
                 "No qualified devices in collective launch membership "
                 "(candidate/unqualified phones are excluded)."
             )
-    else:
-        scoped = [dict(d) for d in devices]
 
     if not mobile_rpc_policy.mobile_rpc_enabled() and scoped:
         scoped = [
@@ -3103,11 +3147,69 @@ def _finalize_diag_session(
     _diag_session = None
 
 
+def _coordinator_observation() -> dict[str, Any]:
+    """Non-blocking snapshot of the owned coordinator child for stall telemetry."""
+    with _lock:
+        proc = _proc
+        ready = bool(_ready)
+        error = _error
+        active = dict(_active_deployment) if isinstance(_active_deployment, dict) else None
+    pid: int | None = None
+    alive: bool | None = None
+    running: bool | None = None
+    state = "unknown"
+    exit_code: int | None = None
+    if proc is not None:
+        raw_pid = getattr(proc, "pid", None)
+        if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 0:
+            pid = raw_pid
+        try:
+            code = proc.poll()
+        except Exception:  # noqa: BLE001 - poll failures are unknown state
+            code = None
+            state = "unknown"
+        else:
+            if code is None:
+                alive = True
+                running = True
+                state = "running"
+            else:
+                alive = False
+                running = False
+                state = "exited"
+                if isinstance(code, int) and not isinstance(code, bool):
+                    exit_code = int(code)
+    else:
+        alive = False
+        running = False
+        state = "missing"
+    return {
+        "alive": alive,
+        "running": running,
+        "state": state,
+        "pid": pid,
+        "exit_code": exit_code,
+        "ready": ready,
+        "error": error,
+        "observed": True,
+        "source": "live_process",
+        "deployment_id": (active or {}).get("deployment_id"),
+        "process_started_at": (active or {}).get("started_at"),
+    }
+
+
 def _append_log(line: str) -> None:
     global _ready, _actual_allocation
     stripped = line.rstrip()
     if not stripped:
         return
+    monitor = _load_progress_monitor
+    if monitor is not None:
+        try:
+            if monitor.active:
+                monitor.record_log_line(stripped)
+        except Exception:  # noqa: BLE001 - telemetry must never break log tail
+            pass
     diag = _diag_session
     if diag is not None:
         try:
@@ -3157,27 +3259,100 @@ def _poll_health(
     cancel_check: Callable[[], bool] | None = None,
 ) -> bool:
     global _ready
-    deadline = time.monotonic() + timeout
+    monitor = _active_load_wait_monitor
+    wait_clock = monitor.wait_clock if monitor is not None else time.monotonic
+    sleep_fn = monitor.sleep if monitor is not None else time.sleep
+    deadline = wait_clock() + timeout
     url = f"{llama_base_url()}/health"
-    while time.monotonic() < deadline:
+    def _wait_coordinator_state() -> dict[str, Any]:
+        if monitor is None:
+            return _coordinator_observation()
+        provider = getattr(monitor, "_coordinator_provider", None) or _coordinator_observation
+        try:
+            value = provider()
+            if isinstance(value, Mapping):
+                return dict(value)
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "provider_error": f"{type(exc).__name__}: {exc}"[:200],
+                "source": "provider_error",
+            }
+        return _coordinator_observation()
+
+    while wait_clock() < deadline:
         if cancel_check is not None and cancel_check():
+            if monitor is not None:
+                try:
+                    monitor.note_cancel_requested()
+                except Exception:  # noqa: BLE001
+                    pass
             return False
         with _lock:
             if _ready:
+                if monitor is not None:
+                    try:
+                        monitor.observe_health(status_code=200, detail="ready")
+                        monitor.set_stage(_load_lifecycle.STAGE_READY, "Model is ready.")
+                    except Exception:  # noqa: BLE001
+                        pass
                 return True
+        health_status: int | None = None
+        probe_error: str | None = None
         try:
             with urllib.request.urlopen(url, timeout=2) as resp:
-                if resp.status == 200:
+                health_status = getattr(resp, "status", None)
+                if health_status == 200:
                     with _lock:
                         _ready = True
+                    if monitor is not None:
+                        try:
+                            monitor.observe_health(status_code=200, detail="healthy")
+                            monitor.set_stage(_load_lifecycle.STAGE_READY, "Model is ready.")
+                        except Exception:  # noqa: BLE001
+                            pass
                     return True
-        except (urllib.error.URLError, TimeoutError, OSError):
-            pass
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            probe_error = f"{type(exc).__name__}: {exc}"[:200]
         with _lock:
             proc = _proc
-            if proc is None or proc.poll() is not None:
-                return False
-        time.sleep(0.4)
+            proc_gone = proc is None or proc.poll() is not None
+        if proc_gone:
+            if monitor is not None:
+                try:
+                    if proc is not None:
+                        monitor.sample(
+                            coordinator_state=_wait_coordinator_state()
+                        )
+                except Exception:  # noqa: BLE001
+                    pass
+            return False
+        if monitor is not None:
+            try:
+                if health_status is not None:
+                    try:
+                        monitor.observe_health(
+                            status_code=int(health_status), detail=None
+                        )
+                    except (TypeError, ValueError):
+                        pass
+                elif probe_error is not None:
+                    monitor.observe_health(
+                        state=_load_progress.HEALTH_UNREACHABLE,
+                        detail=probe_error,
+                    )
+                outcome = monitor.on_wait_tick(
+                    coordinator_state=_wait_coordinator_state()
+                )
+                if outcome == "stalled":
+                    return False
+            except Exception:  # noqa: BLE001 - telemetry must not break readiness wait
+                pass
+        sleep_fn(monitor.poll_interval_s if monitor is not None else 0.4)
+    if monitor is not None:
+        try:
+            monitor.sample(coordinator_state=_wait_coordinator_state())
+        except Exception:  # noqa: BLE001
+            pass
     return False
 
 
@@ -3192,11 +3367,14 @@ def server_healthy() -> bool:
 def reset_deployment_for_tests() -> None:
     global _inference_active, _last_exit_noted, _joint_list_devices_cb
     global _admission_evidence, _canary_evidence, _active_deployment, _load_diagnostics
+    global _load_progress_monitor, _active_load_wait_monitor
     with _lock:
         _admission_evidence = None
         _canary_evidence = None
         _active_deployment = None
         _load_diagnostics = None
+        _load_progress_monitor = None
+        _active_load_wait_monitor = None
     with _deployment_lock:
         _deployment.clear()
         _deployment.update(
@@ -3691,6 +3869,7 @@ def _cleanup_incomplete_process() -> dict[str, Any]:
         "reason": "no_process",
         "exit_code": None,
         "was_ready": ready_was,
+        "process_gone": True,
     }
     if proc is not None:
         exit_code: int | None = None
@@ -3711,6 +3890,10 @@ def _cleanup_incomplete_process() -> dict[str, Any]:
         except OSError:
             cleanup["reason"] = "cleanup_error"
         cleanup["exit_code"] = exit_code
+        try:
+            cleanup["process_gone"] = proc.poll() is not None
+        except Exception:  # noqa: BLE001 - verification poll failure is not gone
+            cleanup["process_gone"] = False
         _finalize_diag_session(exit_code, reason="cleanup")
         if _log_thread and _log_thread.is_alive():
             _log_thread.join(timeout=2)
@@ -4113,16 +4296,47 @@ def prepare_launch_plan(
     profile: LaunchProfileAnnotation | dict | None = None,
     coordinator_memory: Mapping[str, Any] | None = None,
     load_mtp: bool = False,
+    excluded_endpoints: Iterable[Any] | None = None,
 ) -> dict[str, Any]:
     """Validate core membership + placement without touching a running server.
 
     Uses a joint probe on the frozen endpoint list for inference membership.
-    ``refresh_rpc`` / per-peer listings remain diagnostic only.
+    ``refresh_rpc`` / per-peer listings remain diagnostic only.  Explicit
+    ``excluded_endpoints`` and quarantined ``worker_states`` endpoints are
+    removed from the fresh plan before probing/placement.
     """
     profile_obj: LaunchProfileAnnotation | dict | None = profile
     if profile_obj is None and get_core_profile is not None:
         profile_obj = get_core_profile()
     profile_name, endpoints = _profile_name_and_endpoints(profile_obj)
+    excluded_norm: set[str] = set()
+    for raw_excluded in excluded_endpoints or ():
+        normalized = normalize_endpoint(str(raw_excluded or ""))
+        if normalized:
+            excluded_norm.add(normalized)
+    try:
+        import worker_states
+
+        for row in worker_states.snapshot():
+            if str(row.get("state") or "") != worker_states.QUARANTINED:
+                continue
+            normalized = normalize_endpoint(str(row.get("endpoint") or ""))
+            if normalized:
+                excluded_norm.add(normalized)
+    except Exception:  # noqa: BLE001 - optional worker state store
+        pass
+    if excluded_norm and endpoints:
+        endpoints = [
+            ep
+            for ep in endpoints
+            if normalize_endpoint(str(ep)) not in excluded_norm
+        ]
+        if not endpoints:
+            raise RuntimeError(
+                "Insufficient capacity: no RPC launch endpoints remain after "
+                "excluding failed/stalled endpoint(s): "
+                + ", ".join(sorted(excluded_norm))
+            )
 
     # Diagnostic refresh is allowed for side caches; it never certifies membership.
     try:
@@ -4139,9 +4353,24 @@ def prepare_launch_plan(
                 if not isinstance(row, Mapping):
                     continue
                 ep = normalize_endpoint(str(row.get("endpoint") or ""))
-                if ep and ep not in live_eps:
+                if ep and ep not in live_eps and ep not in excluded_norm:
                     live_eps.append(ep)
             rpc = ",".join(live_eps)
+        if excluded_norm and rpc:
+            rpc_parts = [part.strip() for part in rpc.split(",") if part.strip()]
+            rpc_kept = [
+                part
+                for part in rpc_parts
+                if normalize_endpoint(part) not in excluded_norm
+            ]
+            if len(rpc_kept) != len(rpc_parts):
+                rpc = ",".join(rpc_kept)
+            if not rpc and rpc_parts:
+                raise RuntimeError(
+                    "Insufficient capacity: no RPC launch targets remain after "
+                    "excluding failed/stalled endpoint(s): "
+                    + ", ".join(sorted(excluded_norm))
+                )
         if not rpc:
             raise RuntimeError(
                 "Collective profile has no RPC targets configured or discoverable."
@@ -4207,6 +4436,7 @@ def prepare_launch_plan(
         profile=profile_obj,
         joint_ok=True,
         require_all=True,
+        excluded_endpoints=excluded_norm or None,
     )
     devices = list(membership["devices"])
     online_eps = {
@@ -4522,6 +4752,341 @@ def _admit_mobile_preflight(
     )
 
 
+def load_progress_snapshot(now: float | None = None) -> dict[str, Any]:
+    """Return the current/final JSON-safe load progress snapshot (no sampling)."""
+    monitor = _load_progress_monitor
+    if monitor is not None:
+        try:
+            snapshot = monitor.diagnostic_snapshot(now=now)
+            if isinstance(snapshot, Mapping):
+                return dict(snapshot)
+        except Exception:  # noqa: BLE001 - state reads must never fail
+            pass
+    return _load_progress.empty_load_progress_snapshot(now)
+
+
+def _plan_endpoints(plan: Mapping[str, Any] | None) -> list[str]:
+    if not isinstance(plan, Mapping):
+        return []
+    placement = plan.get("placement") if isinstance(plan.get("placement"), Mapping) else {}
+    rows = list(
+        placement.get("predicted_devices")
+        or placement.get("devices")
+        or plan.get("devices")
+        or []
+    )
+    endpoints: list[str] = []
+    for row in rows:
+        if isinstance(row, Mapping) and row.get("endpoint"):
+            endpoint = normalize_endpoint(str(row.get("endpoint")))
+            if endpoint and endpoint not in endpoints:
+                endpoints.append(endpoint)
+    if not endpoints:
+        for raw in placement.get("rpc_endpoints") or []:
+            endpoint = normalize_endpoint(str(raw or ""))
+            if endpoint and endpoint not in endpoints:
+                endpoints.append(endpoint)
+    if not endpoints:
+        membership = plan.get("membership") if isinstance(plan.get("membership"), Mapping) else {}
+        for raw in membership.get("endpoints") or []:
+            endpoint = normalize_endpoint(str(raw or ""))
+            if endpoint and endpoint not in endpoints:
+                endpoints.append(endpoint)
+    if not endpoints:
+        rpc_text = str(plan.get("rpc") or (plan.get("membership") or {}).get("rpc") or "")
+        for part in rpc_text.split(","):
+            endpoint = normalize_endpoint(part.strip())
+            if endpoint and endpoint not in endpoints:
+                endpoints.append(endpoint)
+    return endpoints
+
+
+def _plan_device_rows(plan: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    if not isinstance(plan, Mapping):
+        return []
+    placement = plan.get("placement") if isinstance(plan.get("placement"), Mapping) else {}
+    rows = (
+        placement.get("predicted_devices")
+        or placement.get("devices")
+        or plan.get("devices")
+        or []
+    )
+    return [dict(row) for row in rows if isinstance(row, Mapping)]
+
+
+def _placement_summary(
+    placement: Mapping[str, Any] | None,
+    *,
+    plan: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    if not isinstance(placement, Mapping):
+        return None
+    rows = list(
+        placement.get("predicted_devices")
+        or placement.get("devices")
+        or []
+    )
+    devices: list[dict[str, Any]] = []
+    endpoints: list[str] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        endpoint = normalize_endpoint(str(row.get("endpoint") or "")) if row.get("endpoint") else None
+        if endpoint and endpoint not in endpoints:
+            endpoints.append(endpoint)
+        devices.append(
+            {
+                "id": row.get("id"),
+                "runtime_device_id": row.get("runtime_device_id") or row.get("id"),
+                "device_key": row.get("device_key") or row.get("backend_id"),
+                "endpoint": endpoint,
+                "kind": row.get("kind"),
+                "layers": row.get("layers"),
+                "layer_range": list(row.get("layer_range") or [])
+                if isinstance(row.get("layer_range"), (list, tuple))
+                else row.get("layer_range"),
+                "split": row.get("split"),
+                "placement_index": row.get("placement_index"),
+                "mobile": bool(row.get("mobile") or row.get("phone")),
+            }
+        )
+    if not endpoints:
+        for raw in placement.get("rpc_endpoints") or []:
+            endpoint = normalize_endpoint(str(raw or ""))
+            if endpoint and endpoint not in endpoints:
+                endpoints.append(endpoint)
+    membership = (
+        plan.get("membership")
+        if isinstance(plan, Mapping) and isinstance(plan.get("membership"), Mapping)
+        else {}
+    )
+    profile = (
+        plan.get("profile") if isinstance(plan, Mapping) else None
+    ) or membership.get("profile") or placement.get("profile")
+    return load_stall._json_safe(
+        {
+            "profile": profile,
+            "mode": placement.get("mode")
+            or (plan.get("mode") if isinstance(plan, Mapping) else None),
+            "tensor_split": placement.get("tensor_split")
+            or (plan.get("tensor_split") if isinstance(plan, Mapping) else None),
+            "n_layers": placement.get("n_layers"),
+            "endpoints": endpoints,
+            "rpc_endpoints": list(placement.get("rpc_endpoints") or endpoints),
+            "devices": devices,
+            "estimated_time_ms": placement.get("estimated_time_ms"),
+            "weight_mib": placement.get("weight_mib"),
+            "source": placement.get("mode") or placement.get("source"),
+        }
+    )
+
+
+def _last_progress_summary_from_snapshot(
+    snapshot: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    if not isinstance(snapshot, Mapping):
+        return None
+    value = snapshot.get("last_progress")
+    if isinstance(value, Mapping):
+        return load_stall._json_safe(dict(value))
+    if snapshot.get("last_progress_at") is not None:
+        return load_stall._json_safe(
+            {
+                "at": snapshot.get("last_progress_at"),
+                "age_s": snapshot.get("last_progress_age_s"),
+                "phase": snapshot.get("last_progress_phase")
+                or snapshot.get("phase")
+                or snapshot.get("stage"),
+                "source": snapshot.get("progress_source"),
+                "log_phase": snapshot.get("log_phase"),
+            }
+        )
+    return None
+
+
+def _fallback_failure_category(message: Any) -> str:
+    lower = str(message or "").lower()
+    if any(
+        token in lower
+        for token in (
+            "timed out",
+            "timeout",
+            "time limit",
+            "deadline exceeded",
+            "no progress",
+            "stalled",
+        )
+    ):
+        return "timeout"
+    if any(
+        token in lower
+        for token in (
+            "memory",
+            "admission",
+            "allocat",
+            "capacity",
+            "deficit",
+            "does not fit",
+            "out of memory",
+        )
+    ):
+        return "resources"
+    if "allocation plan" in lower or any(
+        token in lower for token in ("placement", "split", "plan")
+    ):
+        return "allocation_plan"
+    if any(token in lower for token in ("worker", "handshake", "rpc", "connect")):
+        return "worker_connection"
+    return "load_failed"
+
+
+def _final_failure_classification(
+    category: str,
+    reason: str,
+    *,
+    at: float | None = None,
+    base: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    timestamp = float(at if at is not None else time.time())
+    resolved = str(category or "load_failed")
+    base_map = base if isinstance(base, Mapping) else {}
+    evidence = (
+        dict(base_map.get("evidence"))
+        if isinstance(base_map.get("evidence"), Mapping)
+        else {}
+    )
+    evidence.setdefault("final_failure", True)
+    return load_stall._json_safe(
+        {
+            "category": resolved,
+            "label": load_stall.CATEGORY_LABELS.get(resolved, resolved),
+            "reason": str(reason or resolved),
+            "stalled_endpoint": None,
+            "evidence": evidence,
+            "at": timestamp,
+        }
+    )
+
+
+def _quarantine_stalled_endpoint(
+    endpoint: Any,
+    *,
+    category: str,
+    reason: str,
+    phase: str,
+    placement: Mapping[str, Any] | None = None,
+    device_rows: Iterable[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Quarantine only the failed RPC endpoint and report prior state evidence."""
+    normalized = normalize_endpoint(str(endpoint or ""))
+    result: dict[str, Any] = {
+        "endpoint": normalized or str(endpoint or ""),
+        "mobile": False,
+        "code": str(category or "stalled_rpc_endpoint"),
+        "reason": str(reason),
+        "phase": str(phase or "load"),
+        "already_quarantined": False,
+        "worker_state": None,
+        "monitor_state": None,
+    }
+    if not normalized:
+        result["error"] = "invalid endpoint"
+        return load_stall._json_safe(result)
+    try:
+        mobile_items = (
+            mobile_runtime.placement_mobile_endpoints(placement)
+            if isinstance(placement, Mapping)
+            else []
+        )
+    except Exception:  # noqa: BLE001
+        mobile_items = []
+    mobile_item: dict[str, Any] | None = None
+    for item in mobile_items:
+        if normalize_endpoint(str(item.get("endpoint") or "")) == normalized:
+            mobile_item = dict(item)
+            break
+    if mobile_item is None:
+        for row in device_rows or ():
+            if not isinstance(row, Mapping):
+                continue
+            if normalize_endpoint(str(row.get("endpoint") or "")) != normalized:
+                continue
+            kind = str(row.get("kind") or "").strip().lower()
+            if row.get("mobile") or row.get("phone") or kind in {"phone", "unified"}:
+                mobile_item = {
+                    "endpoint": normalized,
+                    "device_id": row.get("device_id")
+                    or row.get("device_key")
+                    or row.get("id")
+                    or normalized,
+                }
+                break
+    is_mobile = mobile_item is not None
+    result["mobile"] = is_mobile
+    try:
+        import worker_states
+
+        existing = worker_states.get_worker(normalized)
+        name = (
+            (existing or {}).get("name")
+            or (mobile_item or {}).get("device_id")
+            or normalized
+        )
+        already = bool(worker_states.is_quarantined(normalized))
+        result["already_quarantined"] = already
+        result["prior_worker_state"] = (existing or {}).get("state")
+        if not already:
+            try:
+                updated = worker_states.quarantine(
+                    normalized,
+                    reason=str(reason),
+                    name=name,
+                    code=str(category or "stalled_rpc_endpoint"),
+                    phase=str(phase or "load"),
+                )
+            except TypeError:
+                updated = worker_states.quarantine(
+                    normalized, reason=str(reason), name=name
+                )
+        else:
+            updated = existing or worker_states.get_worker(normalized)
+        result["worker_state"] = (updated or {}).get("state")
+        result["quarantine_reason"] = (updated or {}).get("quarantine_reason")
+        result["worker_code"] = (updated or {}).get("quarantine_code")
+        result["worker_phase"] = (updated or {}).get("quarantine_phase")
+    except Exception as exc:  # noqa: BLE001 - monitor state may still update
+        result["worker_error"] = f"{type(exc).__name__}: {exc}"[:200]
+    if is_mobile:
+        try:
+            existing_monitor = mobile_runtime.monitor_exclusion_info(normalized)
+            if existing_monitor is not None:
+                if existing_monitor.get("quarantined"):
+                    result["already_quarantined"] = True
+                result["monitor_state"] = existing_monitor.get("state")
+                result["monitor_code"] = existing_monitor.get("code")
+                result["monitor_reason"] = existing_monitor.get("reason")
+            elif result.get("prior_worker_state") == worker_states.QUARANTINED:
+                # Already quarantined by the shared worker-state mechanism.
+                result["already_quarantined"] = True
+            else:
+                entry = mobile_runtime.mark_failed(
+                    normalized,
+                    reason=str(reason),
+                    code=str(category or "stalled_rpc_endpoint"),
+                    phase=str(phase or "load"),
+                    device_id=(mobile_item or {}).get("device_id"),
+                    temporarily=True,
+                    quarantine=True,
+                )
+                if isinstance(entry, Mapping):
+                    result["monitor_state"] = entry.get("state")
+                    result["monitor_code"] = entry.get("code")
+                    result["monitor_reason"] = entry.get("reason")
+        except Exception as exc:  # noqa: BLE001
+            result["monitor_error"] = f"{type(exc).__name__}: {exc}"[:200]
+    return load_stall._json_safe(result)
+
+
 def load_model(
     spec: str,
     ctx: int,
@@ -4545,6 +5110,19 @@ def load_model(
     coordinator_memory: Mapping[str, Any] | None = None,
     load_mtp: bool = False,
     _allow_recovery: bool = True,
+    inactivity_timeout_s: float | None = None,
+    stall_replan_retries: int | None = None,
+    stall_recovery_enabled: bool | None = None,
+    progress_clock: Callable[[], float] | None = None,
+    progress_process_sampler: Callable[..., Any] | None = None,
+    progress_socket_sampler: Callable[..., Any] | None = None,
+    progress_sleep: Callable[[float], None] | None = None,
+    progress_sample_interval_s: float | None = None,
+    progress_poll_interval_s: float | None = None,
+    progress_coordinator_provider: Callable[[], Any] | None = None,
+    progress_worker_telemetry_provider: Callable[..., Any] | None = None,
+    progress_dashboard_provider: Callable[[], Any] | None = None,
+    progress_threshold_mib: float | None = None,
 ) -> str:
     """Load a GGUF on llama-server with Adaptive Layer Scheduler placement.
 
@@ -4560,6 +5138,7 @@ def load_model(
     last_known_good = _capture_last_known_good()
     global _refresh_rpc_cb, _joint_list_devices_cb, _error, _actual_allocation
     global _canary_evidence, _load_diagnostics, _active_deployment
+    global _load_progress_monitor, _active_load_wait_monitor
     _refresh_rpc_cb = refresh_rpc
     _joint_list_devices_cb = joint_list_devices
 
@@ -4569,6 +5148,76 @@ def load_model(
     model_name = str(meta.get("name") or path.name)
     load_started_at = time.time()
     current_stage = _load_lifecycle.STAGE_VALIDATING_MODEL
+    if inactivity_timeout_s is None:
+        if LOAD_INACTIVITY_TIMEOUT_S != _INITIAL_LOAD_INACTIVITY_TIMEOUT_S:
+            raw_inactivity_timeout = LOAD_INACTIVITY_TIMEOUT_S
+        else:
+            raw_inactivity_timeout = load_stall.load_inactivity_timeout_s()
+    else:
+        raw_inactivity_timeout = inactivity_timeout_s
+    try:
+        resolved_inactivity_timeout = float(raw_inactivity_timeout)
+    except (TypeError, ValueError):
+        resolved_inactivity_timeout = load_stall.DEFAULT_LOAD_INACTIVITY_TIMEOUT_S
+    if not math.isfinite(resolved_inactivity_timeout) or resolved_inactivity_timeout <= 0:
+        resolved_inactivity_timeout = load_stall.DEFAULT_LOAD_INACTIVITY_TIMEOUT_S
+    if stall_replan_retries is None:
+        if STALL_REPLAN_RETRIES != _INITIAL_STALL_REPLAN_RETRIES:
+            raw_stall_retries = STALL_REPLAN_RETRIES
+        else:
+            raw_stall_retries = load_stall.stall_replan_retries()
+    else:
+        raw_stall_retries = stall_replan_retries
+    try:
+        resolved_stall_replan_retries = max(0, int(raw_stall_retries))
+    except (TypeError, ValueError):
+        resolved_stall_replan_retries = load_stall.DEFAULT_STALL_REPLAN_RETRIES
+    if stall_recovery_enabled is None:
+        if STALL_RECOVERY_ENABLED != _INITIAL_STALL_RECOVERY_ENABLED:
+            resolved_stall_recovery_enabled = bool(STALL_RECOVERY_ENABLED)
+        else:
+            resolved_stall_recovery_enabled = load_stall.stall_recovery_enabled()
+    else:
+        resolved_stall_recovery_enabled = bool(stall_recovery_enabled)
+    if progress_threshold_mib is None:
+        try:
+            progress_threshold_mib = float(
+                mobile_policy.policy_settings().get("mobile_runtime_pressure_mib")
+            )
+            if not math.isfinite(progress_threshold_mib) or progress_threshold_mib <= 0:
+                progress_threshold_mib = None
+        except Exception:  # noqa: BLE001 - optional telemetry threshold
+            progress_threshold_mib = None
+    progress_config = {
+        "inactivity_timeout_s": resolved_inactivity_timeout,
+        "stall_replan_retries": resolved_stall_replan_retries,
+        "stall_recovery_enabled": resolved_stall_recovery_enabled,
+    }
+    progress_monitor = _load_progress.LoadProgressMonitor(
+        clock=progress_clock or time.time,
+        process_sampler=progress_process_sampler,
+        socket_sampler=progress_socket_sampler,
+        wait_clock=progress_clock or time.monotonic,
+        sleep=progress_sleep or time.sleep,
+        config=progress_config,
+        dashboard_provider=progress_dashboard_provider,
+    )
+    progress_monitor.configure_wait(
+        coordinator_provider=progress_coordinator_provider or _coordinator_observation,
+        worker_telemetry_provider=progress_worker_telemetry_provider,
+        poll_interval_s=progress_poll_interval_s,
+        sample_interval_s=progress_sample_interval_s,
+        config=progress_config,
+    )
+    progress_monitor.begin_load(
+        deployment_id=resolved_deployment_id,
+        request_id=resolved_deployment_id,
+        model=model_name,
+        model_path=str(path),
+        started_at=progress_monitor._now(),
+        stage=current_stage,
+        config=progress_config,
+    )
     attempts: list[dict[str, Any]] = []
     load_diag: dict[str, Any] = {
         "deployment_id": resolved_deployment_id,
@@ -4584,6 +5233,35 @@ def load_model(
         "status": "running",
         "final_error": None,
         "recovery": None,
+        "stall_diagnostics": None,
+        "failed_endpoint": None,
+        "failure_category": None,
+        "failed_phase": None,
+        "last_progress": None,
+        "retry_result": None,
+        "final_placement": None,
+        "final_failure_category": None,
+        "excluded_endpoints": [],
+        "classification": None,
+        "stall_recovery": {
+            "enabled": resolved_stall_recovery_enabled,
+            "inactivity_timeout_s": resolved_inactivity_timeout,
+            "stall_replan_retries": resolved_stall_replan_retries,
+        },
+    }
+    stall_state: dict[str, Any] = {
+        "replans_used": 0,
+        "excluded_endpoints": [],
+        "pending_retry_context": None,
+        "current_retry_context": None,
+        "stall_diagnostics": None,
+        "failed_endpoint": None,
+        "failure_category": None,
+        "failed_phase": None,
+        "last_progress": None,
+        "retry_result": None,
+        "final_placement": None,
+        "failure_message": None,
     }
 
     def _remember_active_deployment(*, attempt: int, stage: str) -> None:
@@ -4634,10 +5312,16 @@ def load_model(
     with _lock:
         _canary_evidence = None
         _load_diagnostics = load_diag
+        _load_progress_monitor = progress_monitor
+        _active_load_wait_monitor = None
 
     def _emit_stage(stage: str, message: str | None = None) -> None:
         nonlocal current_stage
         current_stage = stage
+        try:
+            progress_monitor.set_stage(stage, message)
+        except Exception:  # noqa: BLE001 - telemetry must never break a load
+            pass
         if stage_observer is None:
             return
         try:
@@ -4650,6 +5334,10 @@ def load_model(
 
     def _raise_if_cancelled() -> None:
         if _is_cancelled():
+            try:
+                progress_monitor.finish_cancelled(reason="Load cancelled by operator.")
+            except Exception:  # noqa: BLE001
+                pass
             raise LoadCancelled("Load cancelled by operator.")
 
     def _new_attempt(stage: str) -> dict[str, Any]:
@@ -4668,8 +5356,26 @@ def load_model(
             "timed_out": False,
             "exit_code": None,
             "cleanup": None,
+            "failure_category": None,
+            "failed_phase": None,
+            "stall_diagnostics": None,
+            "excluded_endpoint": None,
+            "retry": None,
+            "final_placement": None,
         }
         attempts.append(record)
+        try:
+            progress_monitor.begin_attempt(
+                attempt=record["attempt"],
+                started_at=progress_monitor._now(),
+                deployment_id=resolved_deployment_id,
+                request_id=resolved_deployment_id,
+                model=model_name,
+                model_path=str(path),
+                stage=stage,
+            )
+        except Exception:  # noqa: BLE001
+            pass
         _sync_diagnostics(status="running", attempts=attempts)
         return record
 
@@ -4697,6 +5403,12 @@ def load_model(
         canary: Mapping[str, Any] | None = None,
         cancelled: bool = False,
         process: Mapping[str, Any] | None = None,
+        failure_category: str | None = None,
+        failed_phase: str | None = None,
+        stall_diagnostics: Mapping[str, Any] | None = None,
+        excluded_endpoint: str | None = None,
+        retry: Mapping[str, Any] | None = None,
+        final_placement: Mapping[str, Any] | None = None,
     ) -> None:
         record["finished_at"] = time.time()
         try:
@@ -4734,11 +5446,55 @@ def load_model(
                     record["exit_code"] = int(exit_code)
         if canary is not None:
             record["canary"] = deepcopy(dict(canary))
+        if failure_category is not None:
+            record["failure_category"] = str(failure_category)
+        if failed_phase is not None:
+            record["failed_phase"] = str(failed_phase)
+        if stall_diagnostics is not None:
+            record["stall_diagnostics"] = load_stall._json_safe(
+                deepcopy(dict(stall_diagnostics))
+            )
+        if excluded_endpoint is not None:
+            record["excluded_endpoint"] = str(excluded_endpoint)
+        if retry is not None:
+            record["retry"] = load_stall._json_safe(deepcopy(dict(retry)))
+        if final_placement is not None:
+            record["final_placement"] = load_stall._json_safe(
+                deepcopy(dict(final_placement))
+            )
         _sync_diagnostics(
             status="cancelled" if cancelled else "failed",
             final_error=str(error) if error is not None else None,
             attempts=attempts,
         )
+
+    def _finalize_early_monitor_failure(
+        category: str,
+        message: str,
+        *,
+        failed_endpoint: str | None = None,
+    ) -> None:
+        try:
+            snapshot = progress_monitor.diagnostic_snapshot()
+            base = (
+                snapshot.get("classification")
+                if isinstance(snapshot, Mapping)
+                else None
+            )
+            classification = _final_failure_classification(
+                category,
+                message,
+                base=base if isinstance(base, Mapping) else None,
+            )
+            progress_monitor.finish_failure(
+                classification=classification,
+                failure_reason=message,
+                failed_endpoint=failed_endpoint,
+                failed_phase=current_stage,
+                last_progress=_last_progress_summary_from_snapshot(snapshot),
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
     def _record_failed_admission(exc: _memory_admission.AdmissionError) -> None:
         global _error
@@ -4787,10 +5543,11 @@ def load_model(
         raise :class:`LoadRecoveryError` containing both errors.  Placement is
         only reported from the restored deployment's own runtime evidence.
         """
-        global _load_diagnostics
+        global _load_diagnostics, _load_progress_monitor, _active_load_wait_monitor
         nonlocal current_stage
         if not _allow_recovery or snapshot is None:
             return None
+        outer_progress_monitor = _load_progress_monitor
         restore_id = f"{resolved_deployment_id}-restore"
         restore_profile: Any = snapshot.profile
         if LaunchProfile is not None and isinstance(snapshot.profile, dict):
@@ -4885,6 +5642,9 @@ def load_model(
             with _lock:
                 load_diag["attempts"] = attempts
                 _load_diagnostics = load_diag
+                if outer_progress_monitor is not None:
+                    _load_progress_monitor = outer_progress_monitor
+                _active_load_wait_monitor = None
 
     _emit_stage(
         _load_lifecycle.STAGE_VALIDATING_MODEL,
@@ -4917,11 +5677,44 @@ def load_model(
         # structured error instead of waiting on health or worker recovery.
         record = _new_attempt(current_stage)
         _record_failed_admission(exc)
-        _finish_attempt(record, reason="admission_rejected", error=str(exc))
+        _finish_attempt(
+            record,
+            reason="admission_rejected",
+            error=str(exc),
+            failure_category="resources",
+            failed_phase=current_stage,
+        )
+        _finalize_early_monitor_failure("resources", str(exc))
+        _sync_diagnostics(
+            status="failed",
+            final_error=str(exc),
+            attempts=attempts,
+            failure_category="resources",
+            final_failure_category="resources",
+            failed_phase=current_stage,
+            classification=progress_monitor.classification(),
+        )
         raise
     except Exception as exc:
         record = _new_attempt(current_stage)
-        _finish_attempt(record, reason="planning_failed", error=str(exc))
+        _finish_attempt(
+            record,
+            reason="planning_failed",
+            error=str(exc),
+            failure_category="allocation_plan",
+            failed_phase=current_stage,
+        )
+        planning_category = _fallback_failure_category(str(exc))
+        _finalize_early_monitor_failure(planning_category, str(exc))
+        _sync_diagnostics(
+            status="failed",
+            final_error=str(exc),
+            attempts=attempts,
+            failure_category=planning_category,
+            final_failure_category=planning_category,
+            failed_phase=current_stage,
+            classification=progress_monitor.classification(),
+        )
         # Preserve the working server when the new candidate cannot be validated.
         recovery_error = _attempt_load_time_recovery(
             load_error=str(exc),
@@ -4941,7 +5734,23 @@ def load_model(
         _admit_plan(plan)
     except _memory_admission.AdmissionError as exc:
         record = _new_attempt(current_stage)
-        _finish_attempt(record, reason="admission_rejected", error=str(exc))
+        _finish_attempt(
+            record,
+            reason="admission_rejected",
+            error=str(exc),
+            failure_category="resources",
+            failed_phase=current_stage,
+        )
+        _finalize_early_monitor_failure("resources", str(exc))
+        _sync_diagnostics(
+            status="failed",
+            final_error=str(exc),
+            attempts=attempts,
+            failure_category="resources",
+            final_failure_category="resources",
+            failed_phase=current_stage,
+            classification=progress_monitor.classification(),
+        )
         raise
     _emit_stage(
         _load_lifecycle.STAGE_CONNECTING_WORKERS,
@@ -4963,8 +5772,16 @@ def load_model(
         {**candidate, "actual_placement": actual_placement_fingerprint(actual_snap)},
         ready=ready,
     ):
+        try:
+            progress_monitor.finish_success()
+        except Exception:  # noqa: BLE001
+            pass
         return f"{meta.get('name') or path.name} is already loaded on {llama_base_url()}."
     if running and model_reuse_compatible(loaded_snap, candidate, ready=ready):
+        try:
+            progress_monitor.finish_success()
+        except Exception:  # noqa: BLE001
+            pass
         return f"{meta.get('name') or path.name} is already loaded on {llama_base_url()}."
 
     displaced_last_good: LastKnownGoodSnapshot | None = None
@@ -4979,9 +5796,112 @@ def load_model(
     )
     fallback_attempts_remaining = 0
     attempt = 0
-    while attempt <= retries + fallback_attempts_remaining:
+    while attempt <= retries + fallback_attempts_remaining + resolved_stall_replan_retries:
         if attempt > 0:
             record = _new_attempt(_load_lifecycle.STAGE_PLANNING_ALLOCATION)
+            current_retry_context = stall_state.get("pending_retry_context")
+            stall_state["pending_retry_context"] = None
+            stall_state["current_retry_context"] = current_retry_context
+            if isinstance(current_retry_context, Mapping):
+                record["excluded_endpoint"] = current_retry_context.get(
+                    "excluded_endpoint"
+                )
+                record["excluded_endpoints"] = list(stall_state["excluded_endpoints"])
+                retry_map = current_retry_context.get("retry")
+                if isinstance(retry_map, Mapping):
+                    record["retry"] = deepcopy(dict(retry_map))
+
+            def _finish_stall_plan_failure(
+                exc: Exception,
+                *,
+                reason_code: str,
+                failure_category: str,
+                message: str,
+            ) -> None:
+                cleanup = _safe_cleanup()
+                excluded_list = list(stall_state["excluded_endpoints"])
+                retry_record = {
+                    **dict(record.get("retry") or {}),
+                    "outcome": "failed",
+                    "succeeded": False,
+                    "reason": reason_code,
+                    "error": str(message),
+                    "final_attempt": record.get("attempt"),
+                }
+                record["retry"] = retry_record
+                for prev in attempts:
+                    if prev is record or prev.get("stall_diagnostics") is None:
+                        continue
+                    prev_retry = dict(prev.get("retry") or {})
+                    prev_retry.update(
+                        {
+                            "outcome": "failed",
+                            "succeeded": False,
+                            "reason": reason_code,
+                            "error": str(message),
+                            "final_attempt": record.get("attempt"),
+                            "final_placement": None,
+                        }
+                    )
+                    prev["retry"] = prev_retry
+                retry_result = {
+                    "attempted": True,
+                    "count": int(stall_state["replans_used"]),
+                    "limit": resolved_stall_replan_retries,
+                    "succeeded": False,
+                    "failed": True,
+                    "outcome": "failed",
+                    "reason": reason_code,
+                    "error": str(message),
+                    "failed_endpoint": stall_state.get("failed_endpoint"),
+                    "excluded_endpoint": stall_state.get("failed_endpoint"),
+                    "excluded_endpoints": excluded_list,
+                    "failure_category": failure_category,
+                    "final_attempt": record.get("attempt"),
+                    "final_placement": None,
+                }
+                stall_state["retry_result"] = retry_result
+                stall_state["final_failure_category"] = failure_category
+                stall_state["final_failure_message"] = str(message)
+                _finish_attempt(
+                    record,
+                    reason=reason_code,
+                    error=str(message),
+                    cleanup=cleanup,
+                    failure_category=failure_category,
+                    failed_phase=record.get("stage") or current_stage,
+                    excluded_endpoint=stall_state.get("failed_endpoint"),
+                    retry=retry_record,
+                    final_placement=None,
+                )
+                try:
+                    progress_monitor.record_retry_result(
+                        retry_result,
+                        excluded_endpoint=stall_state.get("failed_endpoint"),
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                _sync_diagnostics(
+                    status="failed",
+                    final_error=str(message),
+                    attempts=attempts,
+                    stall_diagnostics=stall_state.get("stall_diagnostics"),
+                    failed_endpoint=stall_state.get("failed_endpoint"),
+                    failure_category=stall_state.get("failure_category"),
+                    final_failure_category=failure_category,
+                    failed_phase=stall_state.get("failed_phase"),
+                    last_progress=stall_state.get("last_progress"),
+                    retry_result=retry_result,
+                    final_placement=None,
+                    excluded_endpoints=excluded_list,
+                    classification=load_progress_snapshot().get("classification"),
+                )
+
+            excluded_kwargs: dict[str, Any] = {}
+            if stall_state["excluded_endpoints"]:
+                excluded_kwargs["excluded_endpoints"] = list(
+                    stall_state["excluded_endpoints"]
+                )
             try:
                 plan = prepare_launch_plan(
                     path,
@@ -4995,20 +5915,111 @@ def load_model(
                     profile=profile,
                     coordinator_memory=coordinator_memory,
                     load_mtp=load_mtp,
+                    **excluded_kwargs,
                 )
             except _memory_admission.AdmissionError as exc:
+                if current_retry_context:
+                    _record_failed_admission(exc)
+                    excluded_list = list(stall_state["excluded_endpoints"])
+                    message = (
+                        "Insufficient capacity after excluding stalled endpoint(s) "
+                        f"{', '.join(excluded_list)}: {exc}"
+                    )
+                    last_error = message
+                    _finish_stall_plan_failure(
+                        exc,
+                        reason_code="stall_replan_capacity_insufficient",
+                        failure_category="resources",
+                        message=message,
+                    )
+                    break
                 _record_failed_admission(exc)
                 _finish_attempt(record, reason="admission_rejected", error=str(exc))
                 raise
             except Exception as exc:  # noqa: BLE001
+                if current_retry_context:
+                    excluded_list = list(stall_state["excluded_endpoints"])
+                    raw_message = str(exc)
+                    lower = raw_message.lower()
+                    capacity_failure = any(
+                        token in lower
+                        for token in (
+                            "does not fit",
+                            "capacity",
+                            "insufficient",
+                            "memory",
+                            "admission",
+                            "deficit",
+                            "no rpc devices",
+                            "no qualified devices",
+                            "no launch endpoints",
+                        )
+                    )
+                    failure_category = (
+                        "resources" if capacity_failure else "allocation_plan"
+                    )
+                    reason_code = (
+                        "stall_replan_capacity_insufficient"
+                        if capacity_failure
+                        else "stall_replan_planning_failed"
+                    )
+                    message = (
+                        ("Insufficient capacity" if capacity_failure else "Fresh placement plan failed")
+                        + f" after excluding stalled endpoint(s) {', '.join(excluded_list)}: "
+                        + raw_message
+                    )
+                    last_error = message
+                    _finish_stall_plan_failure(
+                        exc,
+                        reason_code=reason_code,
+                        failure_category=failure_category,
+                        message=message,
+                    )
+                    break
                 last_error = str(exc)
                 _finish_attempt(record, reason="planning_failed", error=last_error)
                 break
             try:
                 _admit_plan(plan)
             except _memory_admission.AdmissionError as exc:
+                if current_retry_context:
+                    excluded_list = list(stall_state["excluded_endpoints"])
+                    message = (
+                        "Insufficient capacity after excluding stalled endpoint(s) "
+                        f"{', '.join(excluded_list)}: {exc}"
+                    )
+                    last_error = message
+                    _finish_stall_plan_failure(
+                        exc,
+                        reason_code="stall_replan_capacity_insufficient",
+                        failure_category="resources",
+                        message=message,
+                    )
+                    break
                 _finish_attempt(record, reason="admission_rejected", error=str(exc))
                 raise
+            if current_retry_context and stall_state["excluded_endpoints"]:
+                excluded_norm = {
+                    normalize_endpoint(ep)
+                    for ep in stall_state["excluded_endpoints"]
+                }
+                planned_eps = {
+                    normalize_endpoint(ep) for ep in _plan_endpoints(plan)
+                }
+                overlap = sorted(excluded_norm & planned_eps)
+                if overlap:
+                    message = (
+                        "Fresh placement plan still includes excluded stalled "
+                        f"endpoint(s) {', '.join(overlap)}; refusing same-placement retry."
+                    )
+                    last_error = message
+                    _finish_stall_plan_failure(
+                        RuntimeError(message),
+                        reason_code="stall_replan_includes_excluded_endpoint",
+                        failure_category="allocation_plan",
+                        message=message,
+                    )
+                    break
 
         membership = plan["membership"]
         placement = plan["placement"]
@@ -5177,12 +6188,85 @@ def load_model(
             _load_lifecycle.STAGE_ALLOCATING_BUFFERS,
             "Allocating RPC buffers and transferring model weights…",
         )
+        try:
+            progress_monitor.configure_wait(
+                coordinator_provider=progress_coordinator_provider
+                or _coordinator_observation,
+                worker_telemetry_provider=progress_worker_telemetry_provider,
+                poll_interval_s=progress_poll_interval_s,
+                sample_interval_s=progress_sample_interval_s,
+                config=progress_config,
+            )
+            progress_monitor.update_endpoints(
+                _plan_endpoints(plan),
+                _plan_device_rows(plan),
+                worker_telemetry_provider=progress_worker_telemetry_provider,
+                threshold_mib=progress_threshold_mib,
+            )
+            coordinator_pid = None
+            with _lock:
+                proc_now = _proc
+                if proc_now is not None and proc_now.poll() is None:
+                    raw_pid = getattr(proc_now, "pid", None)
+                    if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 0:
+                        coordinator_pid = raw_pid
+            if coordinator_pid is not None:
+                progress_monitor.set_pid(coordinator_pid)
+                record["pid"] = record.get("pid") or coordinator_pid
+        except Exception:  # noqa: BLE001 - telemetry must never break a load
+            pass
+
+        # Capture an immediate live sample before the first health poll so state
+        # requests and mocked wait tests see endpoint/coordinator telemetry.
+        try:
+            progress_monitor.sample(now=progress_monitor._now())
+        except Exception:  # noqa: BLE001 - telemetry must never break a load
+            pass
 
         # Give logs a moment; health poll also watches readiness regex.
         per_attempt_timeout = (
             wait_timeout if retries == 0 else min(wait_timeout, max(30.0, wait_timeout / (retries + 1)))
         )
-        if _poll_health(per_attempt_timeout, cancel_check):
+        _active_load_wait_monitor = progress_monitor
+        try:
+            poll_ready = _poll_health(per_attempt_timeout, cancel_check)
+        finally:
+            _active_load_wait_monitor = None
+        stall_trigger = (
+            progress_monitor.consume_stall_trigger() if not poll_ready else None
+        )
+        if (
+            stall_trigger is None
+            and not poll_ready
+            and not _is_cancelled()
+            and resolved_stall_recovery_enabled
+        ):
+            try:
+                evaluated = progress_monitor.classification()
+                evaluated_category = str(evaluated.get("category") or "")
+                evaluated_evidence = (
+                    evaluated.get("evidence")
+                    if isinstance(evaluated.get("evidence"), Mapping)
+                    else {}
+                )
+                if (
+                    evaluated_category
+                    in {
+                        load_stall.CATEGORY_STALLED_RPC_ENDPOINT,
+                        load_stall.CATEGORY_STALLED_UNATTRIBUTED,
+                        load_stall.CATEGORY_MEMORY_PRESSURE,
+                        load_stall.CATEGORY_DISK_IO_BOTTLENECK,
+                    }
+                    and evaluated_evidence.get("inactivity_window_exceeded")
+                ):
+                    stall_trigger = {
+                        "classification": evaluated,
+                        "diagnostics": progress_monitor.diagnostic_snapshot(),
+                        "at": evaluated.get("at"),
+                    }
+            except Exception:  # noqa: BLE001
+                stall_trigger = None
+        if poll_ready:
             _emit_stage(
                 _load_lifecycle.STAGE_TRANSFERRING_WEIGHTS,
                 "Model weights loaded; initializing inference context…",
@@ -5392,6 +6476,71 @@ def load_model(
                     pass
             if mobile_runtime.placement_mobile_endpoints(placement):
                 mobile_runtime.note_serving(placement)
+            final_placement = _placement_summary(placement, plan=plan)
+            retry_context = stall_state.get("current_retry_context")
+            stalled_attempt_records = [
+                prev
+                for prev in attempts
+                if prev is not record and prev.get("stall_diagnostics") is not None
+            ]
+            if stall_state["replans_used"] > 0:
+                for prev in stalled_attempt_records:
+                    prev["final_placement"] = deepcopy(final_placement) if final_placement else None
+                    prev_retry = dict(prev.get("retry") or {})
+                    prev_retry.update(
+                        {
+                            "outcome": "succeeded",
+                            "succeeded": True,
+                            "retry_attempt": record["attempt"],
+                            "final_attempt": record["attempt"],
+                            "final_placement": deepcopy(final_placement)
+                            if final_placement
+                            else None,
+                        }
+                    )
+                    prev["retry"] = prev_retry
+                if isinstance(retry_context, Mapping):
+                    record_retry = dict(record.get("retry") or {})
+                    record_retry.update(
+                        {
+                            "outcome": "succeeded",
+                            "succeeded": True,
+                            "final_attempt": record["attempt"],
+                            "final_placement": deepcopy(final_placement)
+                            if final_placement
+                            else None,
+                        }
+                    )
+                    record["retry"] = record_retry
+                retry_result = {
+                    "attempted": True,
+                    "count": int(stall_state["replans_used"]),
+                    "retry_count": int(stall_state["replans_used"]),
+                    "limit": resolved_stall_replan_retries,
+                    "succeeded": True,
+                    "failed": False,
+                    "outcome": "succeeded",
+                    "reason": None,
+                    "error": None,
+                    "failed_endpoint": stall_state.get("failed_endpoint"),
+                    "excluded_endpoint": stall_state.get("failed_endpoint"),
+                    "excluded_endpoints": list(stall_state["excluded_endpoints"]),
+                    "failure_category": stall_state.get("failure_category"),
+                    "final_attempt": record["attempt"],
+                    "final_placement": deepcopy(final_placement)
+                    if final_placement
+                    else None,
+                }
+                stall_state["retry_result"] = retry_result
+                stall_state["final_placement"] = final_placement
+                stall_state["final_failure_category"] = None
+                stall_state["final_failure_message"] = None
+            else:
+                retry_result = None
+                stall_state["final_placement"] = final_placement
+            record["final_placement"] = (
+                deepcopy(final_placement) if final_placement else None
+            )
             _emit_stage(_load_lifecycle.STAGE_READY, "Model is ready.")
             with _lock:
                 if isinstance(_active_deployment, dict):
@@ -5401,28 +6550,455 @@ def load_model(
             record["duration_s"] = round(
                 max(0.0, record["finished_at"] - float(record["started_at"])), 3
             )
+            try:
+                monitor_snapshot = progress_monitor.finish_success(
+                    final_placement=final_placement,
+                    retry_result=retry_result,
+                    excluded_endpoints=list(stall_state["excluded_endpoints"]),
+                )
+            except Exception:  # noqa: BLE001
+                monitor_snapshot = None
+            classification_value = (
+                (monitor_snapshot or {}).get("classification")
+                if isinstance(monitor_snapshot, Mapping)
+                else None
+            ) or load_progress_snapshot().get("classification")
             _sync_diagnostics(
                 status="succeeded",
                 final_error=None,
                 finished_at=time.time(),
                 attempts=attempts,
+                stall_diagnostics=stall_state.get("stall_diagnostics"),
+                failed_endpoint=stall_state.get("failed_endpoint"),
+                failure_category=stall_state.get("failure_category"),
+                final_failure_category=None,
+                failed_phase=stall_state.get("failed_phase"),
+                last_progress=stall_state.get("last_progress")
+                or _last_progress_summary_from_snapshot(monitor_snapshot),
+                retry_result=stall_state.get("retry_result"),
+                final_placement=final_placement,
+                excluded_endpoints=list(stall_state["excluded_endpoints"]),
+                classification=classification_value,
             )
             return (
                 f"{meta.get('name') or path.name} is served at {llama_base_url()} "
                 f"(RPC layer split, mode={mode}, profile={membership.get('profile')})."
             )
 
+        if stall_trigger is not None and not _is_cancelled():
+            trigger_classification = (
+                dict(stall_trigger.get("classification") or {})
+                if isinstance(stall_trigger, Mapping)
+                and isinstance(stall_trigger.get("classification"), Mapping)
+                else {}
+            )
+            if not trigger_classification:
+                snapshot_for_classification = progress_monitor.diagnostic_snapshot()
+                trigger_classification = (
+                    dict(snapshot_for_classification.get("classification") or {})
+                    if isinstance(snapshot_for_classification, Mapping)
+                    else {}
+                )
+            stall_snapshot = (
+                dict(stall_trigger.get("diagnostics") or {})
+                if isinstance(stall_trigger, Mapping)
+                and isinstance(stall_trigger.get("diagnostics"), Mapping)
+                else progress_monitor.capture_stall_diagnostics()
+            )
+            try:
+                stall_snapshot["classification"] = load_stall._json_safe(
+                    trigger_classification
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            category = str(
+                trigger_classification.get("category")
+                or load_stall.CATEGORY_STALLED_UNATTRIBUTED
+            )
+            stalled_endpoint = trigger_classification.get("stalled_endpoint")
+            failed_endpoint = (
+                str(stalled_endpoint)
+                if isinstance(stalled_endpoint, str) and stalled_endpoint.strip()
+                else None
+            )
+            failed_phase = current_stage
+            last_progress_summary = _last_progress_summary_from_snapshot(
+                stall_snapshot
+            )
+            inactivity_s = None
+            classification_evidence = (
+                trigger_classification.get("evidence")
+                if isinstance(trigger_classification.get("evidence"), Mapping)
+                else {}
+            )
+            if isinstance(classification_evidence.get("inactivity_s"), (int, float)):
+                inactivity_s = float(classification_evidence.get("inactivity_s"))
+            stall_error_base = f"Load stalled ({category})"
+            if inactivity_s is not None:
+                stall_error_base += (
+                    f" after {inactivity_s:g}s without observed progress"
+                )
+            stall_error_base += ": " + str(
+                trigger_classification.get("reason")
+                or "no observed load progress within inactivity window"
+            )
+            if failed_endpoint:
+                stall_error_base += f" [endpoint {failed_endpoint}]"
+
+            cleanup = _safe_cleanup()
+            cleanup_note = ""
+            if isinstance(cleanup, Mapping):
+                cleanup_note = (
+                    f" Cleanup {cleanup.get('reason')} "
+                    f"exit code {cleanup.get('exit_code')}."
+                )
+                if cleanup.get("process_gone") is False:
+                    cleanup_note += (
+                        " Coordinator process was not verified gone after cleanup."
+                    )
+            elif cleanup is None:
+                cleanup_note = " Cleanup result unavailable."
+
+            quarantine_info: dict[str, Any] | None = None
+            if failed_endpoint:
+                quarantine_info = _quarantine_stalled_endpoint(
+                    failed_endpoint,
+                    category=category,
+                    reason=f"{category}: {trigger_classification.get('reason') or 'load stall'}",
+                    phase=failed_phase,
+                    placement=placement if isinstance(placement, Mapping) else None,
+                    device_rows=devices,
+                )
+
+            retry_planned = False
+            retry_reason: str | None = None
+            excluded_norms = {
+                normalize_endpoint(str(ep))
+                for ep in stall_state["excluded_endpoints"]
+            }
+            if not resolved_stall_recovery_enabled:
+                retry_reason = "stall_recovery_disabled"
+            elif not failed_endpoint:
+                retry_reason = "no_endpoint_attributed"
+            elif normalize_endpoint(failed_endpoint) in excluded_norms:
+                retry_reason = "endpoint_already_excluded"
+            elif stall_state["replans_used"] >= resolved_stall_replan_retries:
+                retry_reason = "stall_replan_limit_reached"
+            else:
+                retry_planned = True
+
+            stall_state["stall_diagnostics"] = load_stall._json_safe(
+                deepcopy(stall_snapshot)
+            )
+            stall_state["failed_endpoint"] = failed_endpoint
+            stall_state["failure_category"] = category
+            stall_state["failed_phase"] = failed_phase
+            stall_state["last_progress"] = load_stall._json_safe(
+                deepcopy(last_progress_summary)
+                if isinstance(last_progress_summary, Mapping)
+                else None
+            )
+            try:
+                progress_monitor.note_stall_attempt(
+                    stall_diagnostics=stall_snapshot,
+                    failed_endpoint=failed_endpoint,
+                    failure_category=category,
+                    failed_phase=failed_phase,
+                    last_progress=last_progress_summary,
+                    excluded_endpoint=failed_endpoint,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+            if retry_planned:
+                stall_state["replans_used"] += 1
+                if (
+                    failed_endpoint
+                    and failed_endpoint not in stall_state["excluded_endpoints"]
+                ):
+                    stall_state["excluded_endpoints"].append(failed_endpoint)
+                retry_index = int(stall_state["replans_used"])
+                retry_record = {
+                    "is_retry": True,
+                    "kind": "stall_replan",
+                    "planned": True,
+                    "stall_replan_index": retry_index,
+                    "retry_index": retry_index,
+                    "retry_of_attempt": record["attempt"],
+                    "retry_attempt": record["attempt"] + 1,
+                    "excluded_endpoint": failed_endpoint,
+                    "excluded_endpoints": list(stall_state["excluded_endpoints"]),
+                    "outcome": "pending",
+                    "succeeded": None,
+                    "reason": "stall_detected",
+                }
+                retry_result_pending = {
+                    "attempted": True,
+                    "count": retry_index,
+                    "retry_count": retry_index,
+                    "limit": resolved_stall_replan_retries,
+                    "succeeded": None,
+                    "failed": None,
+                    "outcome": "pending",
+                    "reason": "stall_detected",
+                    "error": None,
+                    "failed_endpoint": failed_endpoint,
+                    "excluded_endpoint": failed_endpoint,
+                    "excluded_endpoints": list(stall_state["excluded_endpoints"]),
+                    "failure_category": category,
+                    "final_attempt": None,
+                    "final_placement": None,
+                }
+                stall_state["retry_result"] = retry_result_pending
+                stall_state["pending_retry_context"] = {
+                    "kind": "stall_replan",
+                    "from_attempt": record["attempt"],
+                    "retry_index": retry_index,
+                    "excluded_endpoint": failed_endpoint,
+                    "previous_failure_category": category,
+                    "retry": deepcopy(retry_record),
+                }
+                record["retry"] = retry_record
+                record["quarantine"] = quarantine_info
+                stall_error = (
+                    stall_error_base
+                    + cleanup_note
+                    + f" Retrying on remaining verified workers with "
+                    f"stalled endpoint(s) excluded: {', '.join(stall_state['excluded_endpoints'])}."
+                )
+                _finish_attempt(
+                    record,
+                    reason="stalled_load",
+                    error=stall_error,
+                    cleanup=cleanup,
+                    cancelled=False,
+                    failure_category=category,
+                    failed_phase=failed_phase,
+                    stall_diagnostics=stall_snapshot,
+                    excluded_endpoint=failed_endpoint,
+                    retry=retry_record,
+                    final_placement=None,
+                )
+                try:
+                    progress_monitor.record_retry_result(
+                        retry_result_pending,
+                        excluded_endpoint=failed_endpoint,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                _sync_diagnostics(
+                    status="running",
+                    final_error=None,
+                    attempts=attempts,
+                    stall_diagnostics=stall_state["stall_diagnostics"],
+                    failed_endpoint=failed_endpoint,
+                    failure_category=category,
+                    failed_phase=failed_phase,
+                    last_progress=stall_state["last_progress"],
+                    retry_result=retry_result_pending,
+                    final_placement=None,
+                    excluded_endpoints=list(stall_state["excluded_endpoints"]),
+                    classification=trigger_classification,
+                )
+                last_error = stall_error
+                attempt += 1
+                continue
+
+            retry_result_final = {
+                "attempted": bool(stall_state["replans_used"] > 0),
+                "count": int(stall_state["replans_used"]),
+                "retry_count": int(stall_state["replans_used"]),
+                "limit": resolved_stall_replan_retries,
+                "succeeded": False,
+                "failed": True,
+                "outcome": "failed" if stall_state["replans_used"] else "not_attempted",
+                "reason": retry_reason,
+                "error": None,
+                "failed_endpoint": failed_endpoint,
+                "excluded_endpoint": failed_endpoint,
+                "excluded_endpoints": list(stall_state["excluded_endpoints"]),
+                "failure_category": category,
+                "final_attempt": record["attempt"],
+                "final_placement": None,
+            }
+            stall_state["retry_result"] = retry_result_final
+            stall_state["final_failure_category"] = category
+            stall_state["final_failure_message"] = stall_error_base + cleanup_note
+            retry_record = {
+                "is_retry": False,
+                "kind": "stall_replan",
+                "planned": False,
+                "reason": retry_reason,
+                "excluded_endpoint": failed_endpoint,
+                "excluded_endpoints": list(stall_state["excluded_endpoints"]),
+                "outcome": "not_attempted",
+                "succeeded": False,
+                "retry_of_attempt": record["attempt"],
+                "final_attempt": record["attempt"],
+                "final_placement": None,
+            }
+            for prev in attempts:
+                if prev is record or prev.get("stall_diagnostics") is None:
+                    continue
+                prev_retry = dict(prev.get("retry") or {})
+                prev_retry.update(
+                    {
+                        "outcome": "failed",
+                        "succeeded": False,
+                        "reason": retry_reason or category,
+                        "final_attempt": record["attempt"],
+                        "final_placement": None,
+                    }
+                )
+                prev["retry"] = prev_retry
+            record["retry"] = retry_record
+            record["quarantine"] = quarantine_info
+            stall_error = (
+                stall_error_base
+                + cleanup_note
+                + (
+                    f" Automatic stall replan not attempted: {retry_reason}."
+                    if retry_reason
+                    else " Automatic stall replan unavailable."
+                )
+            )
+            _finish_attempt(
+                record,
+                reason="stalled_load",
+                error=stall_error,
+                cleanup=cleanup,
+                cancelled=False,
+                failure_category=category,
+                failed_phase=failed_phase,
+                stall_diagnostics=stall_snapshot,
+                excluded_endpoint=failed_endpoint,
+                retry=retry_record,
+                final_placement=None,
+            )
+            try:
+                progress_monitor.record_retry_result(
+                    retry_result_final,
+                    excluded_endpoint=failed_endpoint,
+                )
+                progress_monitor.finish_failure(
+                    classification=trigger_classification,
+                    stall_diagnostics=stall_snapshot,
+                    failed_endpoint=failed_endpoint,
+                    failed_phase=failed_phase,
+                    last_progress=last_progress_summary,
+                    retry_result=retry_result_final,
+                    final_placement=None,
+                    excluded_endpoints=list(stall_state["excluded_endpoints"]),
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            _sync_diagnostics(
+                status="failed",
+                final_error=stall_error,
+                attempts=attempts,
+                stall_diagnostics=stall_state["stall_diagnostics"],
+                failed_endpoint=failed_endpoint,
+                failure_category=category,
+                final_failure_category=category,
+                failed_phase=failed_phase,
+                last_progress=stall_state["last_progress"],
+                retry_result=retry_result_final,
+                final_placement=None,
+                excluded_endpoints=list(stall_state["excluded_endpoints"]),
+                classification=trigger_classification,
+            )
+            last_error = stall_error
+            break
+
         if _is_cancelled():
             cleanup = _safe_cleanup()
+            pending_retry = stall_state.get("retry_result")
+            if isinstance(pending_retry, Mapping) and pending_retry.get("outcome") == "pending":
+                cancelled_retry = dict(pending_retry)
+                cancelled_retry.update(
+                    {
+                        "outcome": "cancelled",
+                        "succeeded": False,
+                        "failed": False,
+                        "reason": "cancelled_by_operator",
+                    }
+                )
+                stall_state["retry_result"] = cancelled_retry
+                for prev in attempts:
+                    if prev is record or prev.get("stall_diagnostics") is None:
+                        continue
+                    prev_retry = dict(prev.get("retry") or {})
+                    prev_retry.update(
+                        {
+                            "outcome": "cancelled",
+                            "succeeded": False,
+                            "reason": "cancelled_by_operator",
+                        }
+                    )
+                    prev["retry"] = prev_retry
+            cancel_snapshot = None
+            try:
+                cancel_snapshot = progress_monitor.finish_cancelled(
+                    reason="Load cancelled by operator."
+                )
+            except Exception:  # noqa: BLE001
+                cancel_snapshot = None
+            cancel_classification = (
+                (cancel_snapshot or {}).get("classification")
+                if isinstance(cancel_snapshot, Mapping)
+                else None
+            ) or load_stall.default_classification(
+                category=load_stall.CATEGORY_CANCELLED,
+                reason="Load cancelled by operator.",
+            )
+            cancel_retry_record = {
+                "is_retry": False,
+                "planned": False,
+                "reason": "cancelled_by_operator",
+                "outcome": "not_attempted",
+                "succeeded": False,
+            }
+            if isinstance(record.get("retry"), Mapping):
+                cancel_retry_record = dict(record.get("retry"))
+                cancel_retry_record.update(
+                    {
+                        "outcome": "cancelled",
+                        "succeeded": False,
+                        "reason": "cancelled_by_operator",
+                        "final_attempt": record.get("attempt"),
+                        "final_placement": None,
+                    }
+                )
             _finish_attempt(
                 record,
                 reason="cancelled",
                 error="Load cancelled by operator.",
                 cleanup=cleanup,
                 cancelled=True,
+                failure_category="cancelled",
+                failed_phase=current_stage,
+                retry=cancel_retry_record,
+            )
+            _sync_diagnostics(
+                status="cancelled",
+                final_error=None,
+                finished_at=time.time(),
+                attempts=attempts,
+                stall_diagnostics=stall_state.get("stall_diagnostics"),
+                failed_endpoint=stall_state.get("failed_endpoint"),
+                failure_category="cancelled",
+                final_failure_category="cancelled",
+                failed_phase=stall_state.get("failed_phase") or current_stage,
+                last_progress=stall_state.get("last_progress")
+                or _last_progress_summary_from_snapshot(cancel_snapshot),
+                retry_result=stall_state.get("retry_result"),
+                final_placement=stall_state.get("final_placement"),
+                excluded_endpoints=list(stall_state["excluded_endpoints"]),
+                classification=cancel_classification,
             )
             raise LoadCancelled("Load cancelled by operator.")
         tail = log_tail(12)
+        current_retry_context = stall_state.get("current_retry_context")
         with _lock:
             proc_now = _proc
             code = proc_now.poll() if proc_now else None
@@ -5445,6 +7021,59 @@ def load_model(
             )
         detail = "\n".join(tail)
         last_error = last_error + (f"\n{detail}" if detail else "")
+        snapshot_before_failure = None
+        try:
+            snapshot_before_failure = progress_monitor.diagnostic_snapshot()
+        except Exception:  # noqa: BLE001
+            snapshot_before_failure = None
+        base_classification = (
+            snapshot_before_failure.get("classification")
+            if isinstance(snapshot_before_failure, Mapping)
+            else None
+        )
+        if timed_out:
+            final_failure_category = "timeout"
+            base_category = (
+                str(base_classification.get("category") or "")
+                if isinstance(base_classification, Mapping)
+                else ""
+            )
+            if base_category in {
+                load_stall.CATEGORY_STALLED_RPC_ENDPOINT,
+                load_stall.CATEGORY_STALLED_UNATTRIBUTED,
+                load_stall.CATEGORY_MEMORY_PRESSURE,
+                load_stall.CATEGORY_DISK_IO_BOTTLENECK,
+            }:
+                final_classification = load_stall._json_safe(
+                    dict(base_classification)
+                )
+            else:
+                final_classification = _final_failure_classification(
+                    final_failure_category,
+                    last_error,
+                    base=base_classification
+                    if isinstance(base_classification, Mapping)
+                    else None,
+                )
+        else:
+            final_failure_category = load_stall.CATEGORY_COORDINATOR_FAILURE
+            base_category = (
+                str(base_classification.get("category") or "")
+                if isinstance(base_classification, Mapping)
+                else ""
+            )
+            if base_category == load_stall.CATEGORY_COORDINATOR_FAILURE:
+                final_classification = load_stall._json_safe(
+                    dict(base_classification)
+                )
+            else:
+                final_classification = _final_failure_classification(
+                    final_failure_category,
+                    last_error,
+                    base=base_classification
+                    if isinstance(base_classification, Mapping)
+                    else None,
+                )
         failed_mobile = _mark_mobile_placement_failed(
             placement,
             reason=last_error,
@@ -5458,6 +7087,72 @@ def load_model(
                 f"{[item.get('endpoint') for item in failed_mobile]} failed and "
                 "automatic_fallback is disabled — refusing to silently drop them"
             )
+        retry_record = None
+        if isinstance(current_retry_context, Mapping):
+            retry_record = dict(record.get("retry") or {})
+            retry_record.update(
+                {
+                    "outcome": "failed",
+                    "succeeded": False,
+                    "reason": failure_reason,
+                    "error": last_error,
+                    "final_attempt": record["attempt"],
+                    "final_placement": None,
+                }
+            )
+            record["retry"] = retry_record
+            retry_result_failed = {
+                "attempted": True,
+                "count": int(stall_state["replans_used"]),
+                "retry_count": int(stall_state["replans_used"]),
+                "limit": resolved_stall_replan_retries,
+                "succeeded": False,
+                "failed": True,
+                "outcome": "failed",
+                "reason": failure_reason,
+                "error": last_error,
+                "failed_endpoint": stall_state.get("failed_endpoint"),
+                "excluded_endpoint": stall_state.get("failed_endpoint"),
+                "excluded_endpoints": list(stall_state["excluded_endpoints"]),
+                "failure_category": final_failure_category,
+                "final_attempt": record["attempt"],
+                "final_placement": None,
+            }
+            stall_state["retry_result"] = retry_result_failed
+            for prev in attempts:
+                if prev is record or prev.get("stall_diagnostics") is None:
+                    continue
+                prev_retry = dict(prev.get("retry") or {})
+                prev_retry.update(
+                    {
+                        "outcome": "failed",
+                        "succeeded": False,
+                        "reason": failure_reason,
+                        "error": last_error,
+                        "final_attempt": record["attempt"],
+                        "final_placement": None,
+                    }
+                )
+                prev["retry"] = prev_retry
+        stall_state["final_failure_category"] = final_failure_category
+        stall_state["final_failure_message"] = last_error
+        try:
+            progress_monitor.finish_failure(
+                classification=final_classification,
+                failure_reason=last_error,
+                stall_diagnostics=stall_state.get("stall_diagnostics"),
+                failed_endpoint=stall_state.get("failed_endpoint"),
+                failed_phase=stall_state.get("failed_phase") or current_stage,
+                last_progress=_last_progress_summary_from_snapshot(
+                    snapshot_before_failure
+                )
+                or stall_state.get("last_progress"),
+                retry_result=stall_state.get("retry_result"),
+                final_placement=stall_state.get("final_placement"),
+                excluded_endpoints=list(stall_state["excluded_endpoints"]),
+            )
+        except Exception:  # noqa: BLE001
+            pass
         _finish_attempt(
             record,
             reason=failure_reason,
@@ -5474,6 +7169,33 @@ def load_model(
                 ),
                 "exited_before_cleanup": code is not None,
             },
+            failure_category=final_failure_category,
+            failed_phase=current_stage,
+            stall_diagnostics=record.get("stall_diagnostics"),
+            excluded_endpoint=(
+                current_retry_context.get("excluded_endpoint")
+                if isinstance(current_retry_context, Mapping)
+                else record.get("excluded_endpoint")
+            ),
+            retry=retry_record,
+            final_placement=None,
+        )
+        _sync_diagnostics(
+            final_error=last_error,
+            attempts=attempts,
+            stall_diagnostics=stall_state.get("stall_diagnostics"),
+            failed_endpoint=stall_state.get("failed_endpoint"),
+            failure_category=(
+                stall_state.get("failure_category") or final_failure_category
+            ),
+            final_failure_category=final_failure_category,
+            failed_phase=stall_state.get("failed_phase") or current_stage,
+            last_progress=stall_state.get("last_progress")
+            or _last_progress_summary_from_snapshot(snapshot_before_failure),
+            retry_result=stall_state.get("retry_result"),
+            final_placement=stall_state.get("final_placement"),
+            excluded_endpoints=list(stall_state["excluded_endpoints"]),
+            classification=final_classification,
         )
         # Bounded retry with a fresh plan; no Ollama fallback / quant change.
         if failed_mobile and automatic_fallback_enabled:
@@ -5494,7 +7216,70 @@ def load_model(
 
     with _lock:
         _error = last_error
-    _sync_diagnostics(status="failed", final_error=last_error, attempts=attempts)
+    final_category_fallback = (
+        stall_state.get("final_failure_category")
+        or stall_state.get("failure_category")
+        or _fallback_failure_category(last_error)
+    )
+    stall_state["final_failure_category"] = final_category_fallback
+    monitor_snapshot_after_loop = None
+    try:
+        if progress_monitor.active:
+            snapshot_after_loop = progress_monitor.diagnostic_snapshot()
+            base_after_loop = (
+                snapshot_after_loop.get("classification")
+                if isinstance(snapshot_after_loop, Mapping)
+                else None
+            )
+            classification_after_loop = _final_failure_classification(
+                final_category_fallback,
+                last_error,
+                base=base_after_loop if isinstance(base_after_loop, Mapping) else None,
+            )
+            monitor_snapshot_after_loop = progress_monitor.finish_failure(
+                classification=classification_after_loop,
+                failure_reason=last_error,
+                stall_diagnostics=stall_state.get("stall_diagnostics"),
+                failed_endpoint=stall_state.get("failed_endpoint"),
+                failed_phase=stall_state.get("failed_phase") or current_stage,
+                last_progress=stall_state.get("last_progress")
+                or _last_progress_summary_from_snapshot(snapshot_after_loop),
+                retry_result=stall_state.get("retry_result"),
+                final_placement=stall_state.get("final_placement"),
+                excluded_endpoints=list(stall_state["excluded_endpoints"]),
+            )
+        else:
+            monitor_snapshot_after_loop = progress_monitor.diagnostic_snapshot()
+    except Exception:  # noqa: BLE001
+        monitor_snapshot_after_loop = None
+    classification_after_loop_value = (
+        (monitor_snapshot_after_loop or {}).get("classification")
+        if isinstance(monitor_snapshot_after_loop, Mapping)
+        else None
+    )
+    if classification_after_loop_value is None:
+        try:
+            classification_after_loop_value = progress_monitor.classification()
+        except Exception:  # noqa: BLE001
+            classification_after_loop_value = None
+    _sync_diagnostics(
+        status="failed",
+        final_error=last_error,
+        attempts=attempts,
+        stall_diagnostics=stall_state.get("stall_diagnostics"),
+        failed_endpoint=stall_state.get("failed_endpoint"),
+        failure_category=(
+            stall_state.get("failure_category") or final_category_fallback
+        ),
+        final_failure_category=final_category_fallback,
+        failed_phase=stall_state.get("failed_phase") or current_stage,
+        last_progress=stall_state.get("last_progress")
+        or _last_progress_summary_from_snapshot(monitor_snapshot_after_loop),
+        retry_result=stall_state.get("retry_result"),
+        final_placement=stall_state.get("final_placement"),
+        excluded_endpoints=list(stall_state["excluded_endpoints"]),
+        classification=classification_after_loop_value,
+    )
     recovery_error = _attempt_load_time_recovery(
         load_error=last_error,
         observer=load_failure_observer,
@@ -5797,6 +7582,7 @@ def status_dict() -> dict:
         "canary": canary,
         "load_diagnostics": diagnostics,
         "last_load_failure": diagnostics,
+        "load_progress": load_progress_snapshot(),
         "error": error,
         "log_tail": load_tail,
         "allocation_log": allocation_log,

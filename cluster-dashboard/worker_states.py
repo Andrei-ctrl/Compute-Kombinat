@@ -423,6 +423,8 @@ def quarantine(
     *,
     reason: str = "peer failure",
     name: str | None = None,
+    code: str | None = None,
+    phase: str | None = None,
 ) -> dict[str, Any]:
     """Any failure → Quarantined until requalification. Idempotent."""
     ep = (endpoint or "").strip()
@@ -436,6 +438,10 @@ def quarantine(
     row["state"] = QUARANTINED
     row["detail"] = reason
     row["quarantine_reason"] = reason
+    if code is not None:
+        row["quarantine_code"] = str(code)
+    if phase is not None:
+        row["quarantine_phase"] = str(phase)
     row["last_ok_at"] = None
     return _store(ep, row)
 
@@ -532,6 +538,8 @@ def requalify(
     row["detail"] = detail
     row["quarantine_reason"] = None
     row["quarantined_at"] = None
+    row.pop("quarantine_code", None)
+    row.pop("quarantine_phase", None)
     row["recovery_attempts"] = 0
     row["last_ok_at"] = None
     return _store(ep, row)

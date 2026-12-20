@@ -143,6 +143,36 @@ FAILURE_HINTS: dict[str, str] = {
     ),
     "cancelled": "The load was cancelled. Retry when the cluster is ready.",
     "load_failed": "Inspect the dispatch log and retry the load.",
+    "active_slow_transfer": (
+        "Loader activity is still observed within the inactivity window; allow "
+        "the slow transfer to continue."
+    ),
+    "stalled_rpc_endpoint": (
+        "The RPC endpoint stopped making progress during the load. It was "
+        "quarantined and the load was re-planned on the remaining verified workers."
+    ),
+    "stalled_unattributed": (
+        "The load stopped making progress but no single RPC endpoint could be "
+        "attributed from observed evidence. Inspect coordinator logs and endpoint "
+        "sockets before retrying."
+    ),
+    "memory_pressure": (
+        "Observed memory pressure (worker/coordinator threshold, OOM/lmkd or "
+        "allocation error) during the load. Free memory or reduce model/context "
+        "before retrying."
+    ),
+    "disk_io_bottleneck": (
+        "Observed disk IO stall during the load. Check worker disk health and "
+        "model storage throughput before retrying."
+    ),
+    "stale_dashboard_progress": (
+        "Dashboard progress metadata is stale relative to underlying loader "
+        "activity; refresh state before taking action."
+    ),
+    "coordinator_failure": (
+        "The coordinator llama-server child exited or became unreachable during "
+        "the load. Inspect runtime logs before retrying."
+    ),
 }
 
 FAILURE_CATEGORY_BY_STAGE: dict[str, str] = {
