@@ -38,6 +38,14 @@ The dashboard is the coordination boundary: it turns worker observations into sa
   device-level timing maps for the scheduler.
 - `worker_states.py` keeps advisory platform, capability, resource and qualification
   metadata separate from inference membership.
+- Worker identity is physical-device based: one Operations row represents one
+  machine, while endpoint/backend pairs remain nested RPC slots for placement.
+- `memory_accounting.py` owns the admission contract. Explicit allocatable telemetry
+  carries provenance and an `allocatable_includes_worker_overhead` marker so the
+  historical mobile overhead is not subtracted twice.
+- `distributed.py` owns the fingerprinted placement plan. Predicted slot rows,
+  physical-machine summaries and runtime actual evidence are separate projections;
+  a stale fingerprint is rejected at deploy time.
 - `tools/windows_worker_agent.py` is an opt-in Windows registration and telemetry
   client. It does not start or stop llama.cpp.
 - `worker_registry.py` provides stable device registration, token-protected
@@ -57,6 +65,10 @@ The dashboard is the coordination boundary: it turns worker observations into sa
   binds. Browser sessions are issued through the login endpoint.
 - `mobile_worker.py` classifies Android and iOS lifecycle/resource telemetry
   without promoting a device into inference membership.
+- Mobile telemetry prefers `memory_allocatable_mib` for admission while retaining
+  raw available memory for diagnostics. `distributed.py` refuses a mobile
+  placement above `MOBILE_MAX_CTX` (default 4096) to prevent unbounded KV-cache
+  allocation on phones.
 - Recovery and diagnostics are separate modules consumed by the server.
 - Dashboard-owned llama.cpp loads use a bounded timeout from
   `COMPUTE_KOMBINAT_LOAD_TIMEOUT` and clean up an unready coordinator before
@@ -122,18 +134,19 @@ The dashboard is the coordination boundary: it turns worker observations into sa
   PC endpoints so CPU/GPU pool kinds stay consistent between preview,
   accounting, and launch admission.
 
-Citations: `README.md:65`, `cluster-dashboard/server.py:1600`, `cluster-dashboard/distributed.py:2139`
+Citations: `README.md:65`, `cluster-dashboard/server.py:1600`, `cluster-dashboard/distributed.py:2139`, `cluster-dashboard/memory_accounting.py:1`
 
 ## Connected to
 
 - **owns:** operator API and cluster state presentation
 - **owned-by:** RPC workers and runtime observations
-- **joins:** native runtimes and inference validation
+- **joins:** worker identity, memory admission, placement plans, native runtimes and inference validation
 - **looks-like-but-is-not:** the simulated GitHub Pages demo
 
 ## If you change this
 
 - **Hits:** dashboard API tests, runtime evidence gates and operator workflows.
+- **Hits:** physical-row deduplication, mobile memory admission and stale-plan deployment gates.
 - **Does not hit:** Flutter rendering unless a public API schema changes.
 
 ## Surfaces

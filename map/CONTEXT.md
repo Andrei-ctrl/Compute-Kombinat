@@ -13,7 +13,7 @@ The map describes the live repository tree. Product files stay in the repository
 | Cluster | Cards |
 |---|---|
 | Application | `objects/flutter-app.md`, `objects/platform-targets.md` |
-| Cluster | `objects/cluster-dashboard.md`, `objects/native-runtimes.md` |
+| Cluster | `objects/cluster-dashboard.md`, `objects/worker-identity.md`, `objects/memory-admission.md`, `objects/placement-plan.md`, `objects/native-runtimes.md` |
 | Validation | `objects/inference-validation.md`, `objects/placement-evidence.md` |
 | Public surface | `objects/github-demo.md` |
 

@@ -20,13 +20,15 @@ Separating discovery, allocation and verification prevents a plausible device li
 
 ## Steps
 
-1. Read worker and model state in `../../cluster-dashboard/distributed.py:1684`.
-2. Build the placement plan in `../../cluster-dashboard/distributed.py:2067`.
-3. Verify allocation state before reporting it in `../../cluster-dashboard/distributed.py:2241`.
+1. Read and normalize physical workers plus RPC slots in `../../cluster-dashboard/server.py:1213`.
+2. Build memory admission from current telemetry and model requirements in `../../cluster-dashboard/distributed.py:619`.
+3. Build the fingerprinted placement plan in `../../cluster-dashboard/distributed.py:2067`.
+4. Refresh the plan when its inputs change; reject deployment when the fingerprint is stale.
+5. Verify runtime allocation separately in `../../cluster-dashboard/distributed.py:2241` and never present predicted layers as actual evidence.
 
 ## If you change this
 
-- **Hits:** coordinator API, runtime evidence and benchmark qualification.
+- **Hits:** coordinator API, memory admission, worker identity, stale-plan rejection, runtime evidence and benchmark qualification.
 - **Does not hit:** public demo-only state.
 
 ## Surfaces
