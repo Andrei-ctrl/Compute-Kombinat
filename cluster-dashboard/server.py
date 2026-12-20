@@ -6212,22 +6212,22 @@ def build_state(*, refresh_scope: str = "all") -> dict:
     )
 
     def candidate_list_devices(endpoint: str) -> list[dict]:
-        # A TCP-open mobile PrivateLM port is not a llama.cpp RPC endpoint.
-        # Do not spend the full list-devices timeout on discovery-only phones.
         parsed = endpoint_host_port(endpoint)
-        if parsed and parsed[0] in phone_hosts:
-            return []
+        is_phone = bool(parsed and parsed[0] in phone_hosts)
         endpoint_norm = _normalized_endpoint(endpoint)
         if active_ctx.get("active"):
             if endpoint_norm in active_endpoint_norms:
                 return []
-            # Never start blocking llama-cli compatibility discovery while
-            # verified inference is active; reuse already-probed rows only.
-            return [
-                row
-                for row in by_endpoint_norm.get(endpoint_norm, [])
-                if row.get("observation_source") == "rpc_probe"
-            ]
+            # Active core endpoints share one occupied RPC session; reuse
+            # cached probe rows instead of blocking a second handshake. Phones
+            # are independent RPC servers and can still be probed directly so
+            # explicit qualification evidence is not quarantined by a refresh.
+            if not is_phone:
+                return [
+                    row
+                    for row in by_endpoint_norm.get(endpoint_norm, [])
+                    if row.get("observation_source") == "rpc_probe"
+                ]
         return _list_rpc_devices(endpoint, timeout=8)
 
     workers_status = build_workers_status(
