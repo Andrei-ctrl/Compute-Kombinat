@@ -58,7 +58,7 @@ class UiP0DashboardContractTests(unittest.TestCase):
         preview_ready = self._function_body("previewDeployReady")
         sync = self._function_body("syncFactoryButtons")
         refresh = self._function_body("refresh")
-        deploy = self._handler_body("$('deploy').onclick=")
+        deploy = self._function_body("deployAcrossCluster")
 
         self.assertIn("fetch('/api/backend_info'", fetch_info)
         self.assertIn("credentials:'same-origin'", fetch_info)
