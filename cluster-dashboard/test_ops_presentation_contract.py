@@ -1417,5 +1417,162 @@ class HistoryFailureFieldsTests(unittest.TestCase):
             history.close()
 
 
+class IdleExclusionRegressionTests(unittest.TestCase):
+    def test_idle_legacy_watchdog_and_qualification_prose_do_not_exclude_machines(self):
+        state = _add_phone_machines(_qwen35_preview_state())
+        # No active preview/plan/accounting exclusion rows while idle.
+        state["placement_preview"] = None
+        state["schedule_plan"] = None
+        state["excluded_devices"] = []
+        state.setdefault("memory_accounting", {})
+        state["memory_accounting"].update(
+            excluded=[], endpoints=[], mobile_candidates=[]
+        )
+        state["workers_status"] = [
+            {
+                "name": "cluster-server",
+                "endpoint": "127.0.0.1:50053",
+                "state": "READY",
+                "lifecycle_stage": "Memory verified",
+                "participation": "Excluded",
+                "qualified": False,
+                "excluded": True,
+                "exclusion_code": None,
+                "exclusion_reason": "Memory not verified",
+            },
+            {
+                "name": "cluster-pc",
+                "endpoint": "192.168.250.3:50052",
+                "state": "READY",
+                "lifecycle_stage": "Memory verified",
+                "participation": "Excluded",
+                "qualified": False,
+                "excluded": True,
+                "exclusion_code": None,
+                "exclusion_reason": "Memory not verified",
+            },
+            {
+                "name": "galaxy-s10",
+                "endpoint": "192.168.250.17:50052",
+                "state": "READY",
+                "lifecycle_stage": "Standby",
+                "participation": "Standby",
+                "qualified": True,
+                "excluded": False,
+                "exclusion_code": None,
+                "exclusion_reason": "",
+                "mobile": True,
+            },
+        ]
+        for machine in state["machines"]:
+            machine["excluded"] = False
+            machine["exclusion_code"] = None
+            machine["exclusion_reason"] = ""
+            machine["serving"] = False
+            machine["planned_layers"] = 0
+            machine["actual_layers"] = None
+            machine["layer_parts"] = []
+            machine["layer_actual_parts"] = []
+            if "device_state" in machine:
+                machine["device_state"].update(
+                    {
+                        "excluded": None,
+                        "exclusion_code": "",
+                        "exclusion_reason": "",
+                        "serving": False,
+                        "state": "standby" if not machine.get("mobile") else "candidate",
+                    }
+                )
+            if machine.get("name") == "cluster-server":
+                machine["qualified"] = True
+                machine["standby"] = True
+                machine["candidate"] = False
+                machine["qualification"] = {
+                    "state": "unqualified",
+                    "reason": "qualification required",
+                }
+            elif machine.get("name") == "cluster-pc":
+                machine["qualified"] = True
+                machine["standby"] = True
+                machine["candidate"] = False
+            else:
+                machine["qualified"] = True
+                machine["candidate"] = True
+                machine["standby"] = False
+                machine["qualification"] = {
+                    "state": "InferenceQualified",
+                    "reason": "explicit operator RPC qualification",
+                    "qualified": True,
+                }
+            if isinstance(machine.get("lifecycle"), dict):
+                machine["lifecycle"].update(
+                    {
+                        "qualified": True,
+                        "participation": "Standby",
+                        "excluded": False,
+                        "exclusion_code": "",
+                        "exclusion_reason": "",
+                        "reason": "",
+                    }
+                )
+            for device in machine.get("devices") or []:
+                if isinstance(device, dict):
+                    device["excluded"] = False
+                    device["excluded_reason"] = ""
+                    device["exclusion_code"] = ""
+                    device["exclusion_reason"] = ""
+                    device["not_selected"] = False
+                    device["selected"] = False
+                    device["selection_state"] = ""
+                    device["planned_layers"] = 0
+                    device["layers"] = 0
+        for row in state.get("rpc") or []:
+            if isinstance(row, dict):
+                row.update(
+                    {
+                        "planned_layers": 0,
+                        "layers": 0,
+                        "actual_layers": None,
+                        "selected": False,
+                        "excluded": False,
+                        "not_selected": False,
+                        "selection_state": "",
+                        "exclusion_code": "",
+                        "exclusion_reason": "",
+                        "layer_range": None,
+                    }
+                )
+        state["llama"] = {"running": False, "ready": False, "healthy": False}
+        ops = dp.build_operations(state)
+        summary = ops["summary"]
+        self.assertEqual(summary["cluster"]["physical_machine_count"], 5)
+        rows = {row["id"]: row for row in summary["workers"]}
+        for machine_id in ("cluster-server", "cluster-pc"):
+            row = rows[machine_id]
+            self.assertFalse(row["excluded"], row)
+            self.assertNotEqual(row["state"], "excluded")
+            self.assertIsNone(row["allocation"]["planned_layers"])
+            self.assertEqual(row["allocation"]["planned_backends"], [])
+        for mobile_id in ("galaxy-s10", "galaxy-s23"):
+            row = rows[mobile_id]
+            self.assertFalse(row["excluded"], row)
+            self.assertNotEqual(row["state"], "excluded")
+            self.assertIsNone(row["allocation"]["planned_layers"])
+        # With global mobile policy disabled, only phones become excluded with
+        # the explicit mobile-placement-disabled reason.
+        state["mobile_policy"] = {"settings": {"allow_mobile_placement": False}}
+        ops_disabled = dp.build_operations(state)
+        disabled_rows = {row["id"]: row for row in ops_disabled["summary"]["workers"]}
+        for mobile_id in ("galaxy-s10", "galaxy-s23", "iphone-15"):
+            row = disabled_rows[mobile_id]
+            self.assertTrue(row["excluded"])
+            self.assertEqual(row["state"], "excluded")
+            self.assertEqual(row["exclusion_category"], "mobile_placement_disabled")
+            self.assertIsNone(row["allocation"]["planned_layers"])
+        self.assertFalse(disabled_rows["cluster-server"]["excluded"])
+        self.assertFalse(disabled_rows["cluster-pc"]["excluded"])
+
+
+
 if __name__ == "__main__":
     unittest.main()

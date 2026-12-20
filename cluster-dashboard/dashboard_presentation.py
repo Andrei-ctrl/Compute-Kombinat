@@ -2546,7 +2546,7 @@ def _row_has_exclusion_signal(row: Mapping[str, Any]) -> bool:
     if code and code not in {"none", "ok", "ready", "available", "selected", "admitted", "eligible"}:
         return True
     participation = str(row.get("participation") or "").strip().lower()
-    if participation in {"excluded", "standby"}:
+    if participation == "excluded":
         return True
     state = str(row.get("state") or "").strip().upper()
     if state in {"HANDSHAKE_FAILED", "FAILED", "DEGRADED"}:
@@ -2558,6 +2558,97 @@ def _row_has_exclusion_signal(row: Mapping[str, Any]) -> bool:
         or row.get("not_selected") is True
     ):
         return True
+    return False
+
+
+def _row_has_direct_exclusion_signal(row: Mapping[str, Any]) -> bool:
+    """Whether a direct machine/device/qualification row explicitly excludes.
+
+    Legacy idle machine rows can carry generic qualification prose (for example
+    "explicit operator RPC qualification") or nested lifecycle reasons while
+    ``excluded`` is false and the device is standby/qualified. Only explicit
+    exclusion fields, explicit exclusion codes, explicit failure flags or a
+    false qualification flag count as direct placement exclusion evidence.
+    External excluded_devices/preview/accounting rows are handled separately.
+    """
+    if not isinstance(row, Mapping):
+        return False
+    for key in ("excluded", "unavailable", "is_excluded", "disabled"):
+        if row.get(key) is True:
+            return True
+    if row.get("qualified") is False or row.get("quarantined") is True or row.get("drained") is True:
+        return True
+    state = str(row.get("state") or "").strip().upper()
+    if state in {"HANDSHAKE_FAILED", "FAILED", "DEGRADED", "QUARANTINED", "DRAINED"}:
+        return True
+    sources: list[Mapping[str, Any]] = [row]
+    for key in ("device_state", "lifecycle", "qualification", "qualification_result", "result"):
+        nested = row.get(key)
+        if isinstance(nested, Mapping):
+            sources.append(nested)
+    explicit_keys = (
+        "exclusion_code",
+        "excluded_code",
+        "exclusion_reason",
+        "excluded_reason",
+        "disabled_code",
+        "disabled_reason",
+    )
+    for source in sources:
+        for key in explicit_keys:
+            value = source.get(key)
+            if isinstance(value, str) and value.strip():
+                normalized = _normalize_exclusion_code(value)
+                if normalized not in {"", "none", "ok", "ready", "available", "selected", "admitted", "eligible"}:
+                    return True
+            elif key in {"exclusion_code", "excluded_code"} and isinstance(value, Mapping):
+                code = _normalize_exclusion_code(value)
+                if code not in {"", "none", "ok", "ready", "available", "selected", "admitted", "eligible"}:
+                    return True
+        for key in ("excluded", "unavailable", "is_excluded", "disabled"):
+            if source.get(key) is True:
+                return True
+        if source.get("qualified") is False:
+            return True
+    return False
+
+
+def _worker_row_has_exclusion_signal(row: Mapping[str, Any]) -> bool:
+    """Only hard worker failures/explicit codes count for legacy worker rows.
+
+    Idle watchdog rows legitimately report "Memory not verified" while a
+    worker has no active model; that is not a placement exclusion when the
+    physical machine itself is standby and qualified. Explicit placement
+    exclusions come from preview/plan/accounting/monitor rows instead.
+    """
+    if not isinstance(row, Mapping):
+        return False
+    state = str(row.get("state") or "").strip().upper()
+    if state in {"HANDSHAKE_FAILED", "FAILED", "DEGRADED", "QUARANTINED", "DRAINED"}:
+        return True
+    if row.get("quarantined") is True or row.get("drained") is True:
+        return True
+    code_raw, reason_raw = _row_exclusion_code_reason(row)
+    code = _normalize_exclusion_code(code_raw)
+    if code and code not in {
+        "none",
+        "ok",
+        "ready",
+        "available",
+        "selected",
+        "admitted",
+        "eligible",
+        "memory_not_verified",
+    }:
+        return True
+    if code == "memory_not_verified":
+        return False
+    if reason_raw and row.get("excluded") is True:
+        # Ignore the legacy idle watchdog wording; explicit reason prose alone
+        # is not a placement exclusion unless it names a recognized category.
+        classified = _classify_exclusion("", reason_raw)
+        if classified.get("category") not in {None, "unavailable_telemetry"}:
+            return True
     return False
 
 
@@ -2801,7 +2892,7 @@ def _collect_context_exclusions(
 
         # Direct machine/worker/device evidence.
         machine = context.machine
-        if _row_has_exclusion_signal(machine):
+        if _row_has_direct_exclusion_signal(machine):
             consume_row(machine, "machine", direct_machine=True)
         for key, source in (
             ("device_state", "machine_device_state"),
@@ -2809,17 +2900,17 @@ def _collect_context_exclusions(
             ("qualification", "machine_qualification"),
         ):
             nested = machine.get(key)
-            if isinstance(nested, Mapping) and _row_has_exclusion_signal(nested):
+            if isinstance(nested, Mapping) and _row_has_direct_exclusion_signal(nested):
                 consume_row(nested, source)
         for row in _device_inventory_rows(machine):
-            if _row_has_exclusion_signal(row):
+            if _row_has_direct_exclusion_signal(row):
                 consume_row(row, "machine_device")
         for key, source in (("layer_parts", "layer_part"), ("layer_actual_parts", "layer_actual_part")):
             for row in _list(machine.get(key)):
-                if isinstance(row, Mapping) and _row_has_exclusion_signal(row):
+                if isinstance(row, Mapping) and _row_has_direct_exclusion_signal(row):
                     consume_row(row, source)
         for row in context.work_rows:
-            if _row_has_exclusion_signal(row):
+            if _worker_row_has_exclusion_signal(row):
                 consume_row(row, "worker_row")
 
         # Global mobile placement policy applies to every mobile machine.
