@@ -4776,12 +4776,21 @@ def describe_worker_lifecycle(
         obs["reachable"] = True
     else:
         obs["reachable"] = bool(item.get("active_placement"))
+    active_evidence_before_failure = bool(
+        item.get("active_placement")
+        or item.get("active_member")
+        or item.get("serving")
+    )
     if isinstance(failure, Mapping):
-        if resolved_protocol.get("fresh") is True and str(resolved_protocol.get("protocol_source") or "") == "probe_output":
+        if (
+            not active_evidence_before_failure
+            and resolved_protocol.get("fresh") is True
+            and str(resolved_protocol.get("protocol_source") or "") == "probe_output"
+        ):
             _attach_probe_failure_observation(obs, dict(failure))
     else:
         detail = str(item.get("detail") or "")
-        if detail:
+        if detail and not active_evidence_before_failure:
             obs["probe_error"] = detail
     if item.get("membership"):
         obs["membership"] = item.get("membership")
@@ -8862,6 +8871,17 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         host_memory_samples,
         phone_hosts=phone_hosts,
     )
+    if active_ctx.get("active"):
+        active_failure_endpoints = [
+            str(endpoint)
+            for endpoint in (
+                list(active_ctx.get("raw_endpoints") or [])
+                + list(active_ctx.get("endpoints") or [])
+            )
+            if str(endpoint or "").strip()
+        ]
+        if active_failure_endpoints:
+            _clear_rpc_probe_failures(active_failure_endpoints)
     rpc_probe_failures = _rpc_probe_failures_snapshot()
     rpc = _annotate_rpc_device_qualification(
         rpc,
