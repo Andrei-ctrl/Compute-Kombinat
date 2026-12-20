@@ -275,7 +275,7 @@ class UiProductionFactoryContractTests(unittest.TestCase):
         self.assertIn("showFactoryError('Optimize failed: '+message,'warn')", optimize)
         self.assertIn("notice(message,'good',{force:true})", optimize)
 
-        deploy = self._handler_body("$('deploy').onclick=")
+        deploy = self._function_body("deployAcrossCluster")
         self.assertIn("clearFactoryError()", deploy)
         self.assertIn("expected_preview_fingerprint:previewState.fingerprint||''", deploy)
         self.assertIn("notice(`Deploying ${selection.model}...`,'good',{force:true})", deploy)
