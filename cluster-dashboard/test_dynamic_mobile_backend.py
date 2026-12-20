@@ -707,6 +707,48 @@ class CanaryMonitorAndFallbackTests(unittest.TestCase):
             "qualified_at": now_iso,
         }
 
+    def test_preflight_ignores_excluded_phone_rows(self):
+        endpoint = "10.0.1.9:50052"
+        excluded_phone = {
+            "endpoint": endpoint,
+            "kind": "phone",
+            "mobile": True,
+            "reason": "insufficient_allocatable_memory",
+        }
+        desktop = _desktop()
+        placement = {
+            "predicted_devices": [desktop],
+            "devices": [desktop],
+            "excluded": [excluded_phone],
+        }
+        self.assertEqual(mobile_runtime.placement_mobile_endpoints(placement), [])
+        result = mobile_canary.preflight_mobile_placement(
+            placement,
+            live_endpoints={endpoint},
+            now=time.time(),
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertFalse(result["required"])
+        self.assertEqual(result["endpoints"], [])
+
+        selected = _phone(endpoint=endpoint, allocatable=3451, observed_at=time.time())
+        planned = {
+            "predicted_devices": [selected],
+            "devices": [selected],
+            "excluded": [selected],
+        }
+        self.assertEqual(
+            [row["endpoint"] for row in mobile_runtime.placement_mobile_endpoints(planned)],
+            [endpoint],
+        )
+        checked = mobile_canary.preflight_mobile_placement(
+            planned,
+            live_endpoints={endpoint},
+            now=time.time(),
+        )
+        self.assertFalse(checked["ok"])
+        self.assertTrue(checked["required"])
+
     def test_canary_preflight_fresh_gates_and_fail_closed_reasons(self):
         endpoint = "10.0.1.1:50052"
         now = time.time()

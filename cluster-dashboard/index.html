@@ -4955,10 +4955,9 @@ function previewCollectDevices(preview,plan,data){
   addList(data&&data.memory_accounting&&data.memory_accounting.endpoints,false);
   addList(data&&data.memory_accounting&&data.memory_accounting.mobile_candidates,false);
   addList(data&&data.memory_accounting&&data.memory_accounting.excluded,true);
-  // `data&&data.machines` is the physical-device inventory.  Placement rows above
-  // already contain the RPC slots, so adding the inventory here creates a
-  // second set of alias rows (127.0.0.1:50053 + cluster-server, etc.).  Keep
-  // physical machines in Operations only; the preview is strictly slot-level.
+  // The physical-device inventory is rendered by Operations, not placement.
+  // Placement rows above already contain the RPC slots, so adding inventory
+  // here would duplicate every slot (127.0.0.1:50053 + cluster-server, etc.).
   addList(data&&data.excluded_devices,true);
   return entries;
 }

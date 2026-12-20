@@ -587,7 +587,11 @@ class MobileRuntimeMonitor:
 def _placement_mobile_endpoints(placement_or_endpoints: Any) -> list[dict[str, str]]:
     rows: list[Any] = []
     if isinstance(placement_or_endpoints, Mapping):
-        for key in ("predicted_devices", "devices", "selected_devices", "excluded"):
+        # Only selected/launch devices belong to the mobile placement set.
+        # ``excluded`` rows are intentionally not selected (for example phones
+        # excluded for memory/capability reasons); treating them as planned
+        # made preflight fail and quarantine devices that were never chosen.
+        for key in ("predicted_devices", "devices", "selected_devices"):
             value = placement_or_endpoints.get(key)
             if isinstance(value, (list, tuple)):
                 rows.extend(value)
