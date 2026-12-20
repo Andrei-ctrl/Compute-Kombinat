@@ -90,6 +90,28 @@
 .ops-strip .btn{min-height:36px;padding:8px 12px}
 .view{display:none}
 .view.active{display:block}
+.view#view-radio{width:100%;max-width:none}
+body.radio-mode .view:not(#view-radio){display:none!important}
+.worker-detail{margin:6px 0 0;padding:5px 6px;border:1px solid #4f4a32;background:#1b1f15;display:flex;flex-direction:column;gap:2px}
+.worker-detail-row{display:flex;flex-wrap:wrap;gap:3px 5px;font-size:9px;line-height:1.35;color:var(--muted);min-width:0}
+.worker-detail-row b{color:var(--gold);font-weight:bold;text-transform:uppercase;letter-spacing:.3px;flex:none}
+.worker-detail-row span{color:#dfd2aa;overflow-wrap:anywhere;min-width:0}
+.worker-detail-row.warn span{color:#e8b383}
+.worker-detail-row.bad span{color:#e39a80}
+.lifecycle-failure{margin-top:6px;font-size:10px;font-weight:bold;color:#e8b383;letter-spacing:.3px;min-height:0}
+.lifecycle-failure:empty{display:none}
+.lifecycle-logs{margin-top:7px;max-height:104px;overflow:auto;background:#141910;border:1px solid #4c5234;padding:6px 7px;font-size:9px;line-height:1.45;color:#b3c18c;white-space:pre-wrap;overflow-wrap:anywhere}
+.lifecycle-logs .runtime-log-line{padding:1px 0}
+.lifecycle-logs .detail{display:block}
+.placement-status{display:inline-block;padding:1px 4px;border:1px solid #615338;background:#292e20;color:#e6b85e;font-size:9px;text-transform:uppercase;letter-spacing:.3px}
+.placement-status.not-compatible,.placement-status.memory-limited,.placement-status.excluded{color:#e39a80;border-color:#7a4b3c;background:#30201a}
+.placement-status.not-qualified{color:#e8b383;border-color:#80653a;background:#2c2718}
+.placement-status.not-selected{color:#c9bd96;border-color:#5c5740;background:#24261b}
+.placement-status.planned,.placement-status.serving{color:#c4d894;border-color:#6a7e45;background:#243018}
+.benchmark-evidence{display:inline-block;padding:1px 4px;border:1px solid #615338;font-size:9px;letter-spacing:.3px}
+.benchmark-evidence.certified{color:#c4d894;border-color:#6a7e45;background:#243018}
+.benchmark-evidence.diagnostic{color:#e6b85e;border-color:#80653a;background:#2c2718}
+.benchmark-evidence.uncertified{color:#e39a80;border-color:#7a4b3c;background:#30201a}
 .bench-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .bench-col{border:1px solid #5e5238;background:#22261a;padding:11px}
 .bench-col h3{margin:0 0 8px;font-size:11px;color:var(--gold);letter-spacing:.8px;text-transform:uppercase}
@@ -306,7 +328,7 @@ body.radio-mode .radio-room{flex:1;min-height:0;height:auto;display:flex;flex-di
 </section>
 
 <section class="view" id="view-factory" data-view-panel="factory">
-<div class="main" style="grid-template-columns:1fr"><section class="panel"><div class="panel-title"><h2><span data-icon="star"></span><span data-pixel="MODEL FACTORY">MODEL FACTORY</span></h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="deploy-head"><span data-icon="server"></span><div><b>llama.cpp RPC cluster</b><small id="serveLabel">PORT 8080 / STANDBY</small></div></div><div class="factory-stage-row"><span>DEPLOYMENT STAGE · <b id="factoryDeployStage">IDLE</b></span><span class="status wait" id="factoryDeployStatus">STANDBY</span></div><section class="factory-card" id="modelCard"><h3>01 / MODEL</h3><label class="field-label" for="model">SELECT MODEL</label><select class="select" id="model"><option value="14">Qwen2.5 14B Instruct · Q4_K_M</option></select><div class="factory-kv" id="modelMetadata" style="margin-top:9px"><div><small>ARCHITECTURE</small><b id="modelArchitecture">—</b></div><div><small>QUANT</small><b id="modelQuant">—</b></div><div><small>MODEL FILE SIZE</small><b id="modelFileSize">—</b></div><div><small>FILE STATUS</small><b id="modelFileStatus">UNKNOWN</b></div><div><small>TRANSFORMER BLOCKS</small><b id="modelTransformerBlocks">—</b></div><div><small>PREDICTION BLOCKS</small><b id="modelPredictionBlocks">—</b></div><div><small>GGUF BLOCKS</small><b id="modelGgufBlocks">—</b></div><div><small>CONTEXT LENGTH</small><b id="modelContextLength">—</b></div><div><small>MOE</small><b id="modelMoe">—</b></div><div><small>MODEL FILE ESTIMATE</small><b id="modelSize">—</b></div></div><p class="preview-meta" id="modelMetadataNote"></p></section><div class="layer-indicators" aria-label="Layer accounting"><div class="layer-indicator"><small>MODEL LAYERS</small><b id="modelLayers">—</b><span id="modelLayersNote">GGUF metadata</span><div id="modelLayersBar"></div></div><div class="layer-indicator"><small>PLANNED LAYERS</small><b id="plannedLayers">—</b><span id="plannedLayersNote">placement preview plan</span><div id="plannedLayersBar"></div></div><div class="layer-indicator"><small>LOADED LAYERS</small><b id="loadedLayers">UNVERIFIED</b><span id="loadedLayersNote">verified runtime allocation</span><div id="loadedLayersBar"></div></div></div><div class="scheduler"><span class="field-label">02 / ADAPTIVE LAYER SCHEDULER</span><div class="schedule-row"><label><input id="auto" type="checkbox" checked> Auto-distribute</label><select id="strategy" aria-label="Scheduling strategy"><option value="fastest">Fastest</option><option value="balanced">Balanced</option><option value="max_capacity">Max capacity</option><option value="all_workers">All workers</option></select><select id="ctx" aria-label="Context length"><option value="2048" selected>Ctx 2048</option><option value="4096">Ctx 4096</option><option value="8192">Ctx 8192</option><option value="16384">Ctx 16384</option><option value="32768">Ctx 32768</option><option value="65536">Ctx 65536</option></select><button id="optimize" class="btn small" disabled>Optimize</button></div></div><div class="factory-grid"><section class="factory-card" id="capacityCard"><h3>03 / CLUSTER CAPACITY</h3><div class="factory-kv"><div><small>DISCOVERED DEVICES</small><b id="capDiscovered">Calculating...</b></div><div><small>RPC ELIGIBLE DEVICES</small><b id="capRpcEligible">Calculating...</b></div><div><small>CANDIDATE DEVICES</small><b id="capCandidates">Calculating...</b></div><div><small>AVAILABLE / ALLOCATABLE</small><b id="capAllocatable">Calculating...</b></div><div><small>REQUIRED WEIGHTS</small><b id="capWeights">Calculating...</b></div><div><small>KV CACHE</small><b id="capKv">Calculating...</b></div><div><small>COMPUTE BUFFERS</small><b id="capComputeBuffers">Calculating...</b></div><div><small>SAFETY RESERVE</small><b id="capSafetyReserve">Calculating...</b></div><div><small>DEFICIT</small><b id="capDeficit">Calculating...</b></div><div><small>CAPACITY STATUS</small><b id="capStatus">Calculating...</b></div></div><p class="preview-meta" id="capacityMessage"></p></section><section class="factory-card" id="previewCard"><h3>04 / PLACEMENT PREVIEW</h3><div class="factory-table-wrap"><table class="factory-table" id="placementPreview"><thead><tr><th>DEVICE</th><th>KIND</th><th>LAYERS</th><th>LAYER RANGE</th><th>WEIGHT</th><th>REMAINING</th><th>STATUS</th></tr></thead><tbody id="placementPreviewBody"><tr><td colspan="7" class="history-empty">Calculating...</td></tr></tbody></table></div><div id="placementExcluded" class="preview-meta" aria-live="polite"></div><div class="notice warn" id="placementWarnings" hidden></div><p class="preview-meta" id="placementPreviewMeta"></p></section></div><div class="workers" id="chips"></div><div class="actions"><button id="deploy" class="btn red" disabled>▴ DEPLOY ACROSS CLUSTER</button><button id="unload" class="btn gold" disabled>■ UNLOAD</button><button id="check" class="btn">CHECK DEVICES</button><button id="scan" class="btn">SCAN TAILNET</button></div><div class="notice" id="notice" role="status" aria-live="polite">Standby. Choose a model and optimize distribution.</div><div class="notice warn factory-alert" id="deploymentError" role="alert" hidden><span id="deploymentErrorText"></span><button id="dismissDeploymentError" class="btn small" type="button">DISMISS</button></div><div class="lifecycle-box" id="lifecycleBox"><div class="subline"><span>LOAD LIFECYCLE</span><span class="status wait" id="lifecycleStage">IDLE</span></div><div class="lifecycle-meta"><span>Model · <b id="lifecycleModel">—</b></span><span>Elapsed · <b id="lifecycleElapsed">—</b></span><span>Updated · <b id="lifecycleUpdated">—</b></span></div><div id="lifecycleBar" class="lifecycle-bar" aria-hidden="true"></div><div class="notice warn" id="lifecycleError" role="alert" hidden></div><button class="btn red" id="cancelLoad" type="button" disabled>▴ CANCEL LOAD</button></div></div></section></div>
+<div class="main" style="grid-template-columns:1fr"><section class="panel"><div class="panel-title"><h2><span data-icon="star"></span><span data-pixel="MODEL FACTORY">MODEL FACTORY</span></h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="deploy-head"><span data-icon="server"></span><div><b>llama.cpp RPC cluster</b><small id="serveLabel">PORT 8080 / STANDBY</small></div></div><div class="factory-stage-row"><span>DEPLOYMENT STAGE · <b id="factoryDeployStage">IDLE</b></span><span class="status wait" id="factoryDeployStatus">STANDBY</span></div><section class="factory-card" id="modelCard"><h3>01 / MODEL</h3><label class="field-label" for="model">SELECT MODEL</label><select class="select" id="model"><option value="14">Qwen2.5 14B Instruct · Q4_K_M</option></select><div class="factory-kv" id="modelMetadata" style="margin-top:9px"><div><small>ARCHITECTURE</small><b id="modelArchitecture">—</b></div><div><small>QUANT</small><b id="modelQuant">—</b></div><div><small>MODEL FILE SIZE</small><b id="modelFileSize">—</b></div><div><small>FILE STATUS</small><b id="modelFileStatus">UNKNOWN</b></div><div><small>TRANSFORMER BLOCKS</small><b id="modelTransformerBlocks">—</b></div><div><small>PREDICTION BLOCKS</small><b id="modelPredictionBlocks">—</b></div><div><small>GGUF BLOCKS</small><b id="modelGgufBlocks">—</b></div><div><small>CONTEXT LENGTH</small><b id="modelContextLength">—</b></div><div><small>MOE</small><b id="modelMoe">—</b></div><div><small>MODEL FILE ESTIMATE</small><b id="modelSize">—</b></div></div><p class="preview-meta" id="modelMetadataNote"></p></section><div class="layer-indicators" aria-label="Layer accounting"><div class="layer-indicator"><small>MODEL LAYERS</small><b id="modelLayers">—</b><span id="modelLayersNote">GGUF metadata</span><div id="modelLayersBar"></div></div><div class="layer-indicator"><small>PLANNED LAYERS</small><b id="plannedLayers">—</b><span id="plannedLayersNote">placement preview plan</span><div id="plannedLayersBar"></div></div><div class="layer-indicator"><small>LOADED LAYERS</small><b id="loadedLayers">UNVERIFIED</b><span id="loadedLayersNote">verified runtime allocation</span><div id="loadedLayersBar"></div></div></div><div class="scheduler"><span class="field-label">02 / ADAPTIVE LAYER SCHEDULER</span><div class="schedule-row"><label><input id="auto" type="checkbox" checked> Auto-distribute</label><select id="strategy" aria-label="Scheduling strategy"><option value="fastest">Fastest</option><option value="balanced">Balanced</option><option value="max_capacity">Max capacity</option><option value="all_workers">All workers</option></select><select id="ctx" aria-label="Context length"><option value="2048" selected>Ctx 2048</option><option value="4096">Ctx 4096</option><option value="8192">Ctx 8192</option><option value="16384">Ctx 16384</option><option value="32768">Ctx 32768</option><option value="65536">Ctx 65536</option></select><button id="optimize" class="btn small" disabled>Optimize</button></div></div><div class="factory-grid"><section class="factory-card" id="capacityCard"><h3>03 / CLUSTER CAPACITY</h3><div class="factory-kv"><div><small>DISCOVERED DEVICES</small><b id="capDiscovered">Calculating...</b></div><div><small>RPC ELIGIBLE DEVICES</small><b id="capRpcEligible">Calculating...</b></div><div><small>CANDIDATE DEVICES</small><b id="capCandidates">Calculating...</b></div><div><small>AVAILABLE / ALLOCATABLE</small><b id="capAllocatable">Calculating...</b></div><div><small>REQUIRED WEIGHTS</small><b id="capWeights">Calculating...</b></div><div><small>KV CACHE</small><b id="capKv">Calculating...</b></div><div><small>COMPUTE BUFFERS</small><b id="capComputeBuffers">Calculating...</b></div><div><small>SAFETY RESERVE</small><b id="capSafetyReserve">Calculating...</b></div><div><small>DEFICIT</small><b id="capDeficit">Calculating...</b></div><div><small>CAPACITY STATUS</small><b id="capStatus">Calculating...</b></div></div><p class="preview-meta" id="capacityMessage"></p></section><section class="factory-card" id="previewCard"><h3>04 / PLACEMENT PREVIEW</h3><div class="factory-table-wrap"><table class="factory-table" id="placementPreview"><thead><tr><th>DEVICE</th><th>KIND</th><th>PREDICTED SPLIT</th><th>ACTUAL SPLIT</th><th>LAYER RANGE</th><th>WEIGHT</th><th>REMAINING</th><th>MODEL %</th><th>STATUS / REASON</th></tr></thead><tbody id="placementPreviewBody"><tr><td colspan="9" class="history-empty">Calculating...</td></tr></tbody></table></div><div id="placementExcluded" class="preview-meta" aria-live="polite"></div><div class="notice warn" id="placementWarnings" hidden></div><p class="preview-meta" id="placementPreviewMeta"></p><p class="preview-meta" id="placementSplitSummary" aria-live="polite"></p><p class="preview-meta" id="placementMobilePolicy"></p></section></div><div class="workers" id="chips"></div><div class="actions"><button id="deploy" class="btn red" disabled>▴ DEPLOY ACROSS CLUSTER</button><button id="unload" class="btn gold" disabled>■ UNLOAD</button><button id="check" class="btn">CHECK DEVICES</button><button id="scan" class="btn">SCAN TAILNET</button></div><div class="notice" id="notice" role="status" aria-live="polite">Standby. Choose a model and optimize distribution.</div><div class="notice warn factory-alert" id="deploymentError" role="alert" hidden><span id="deploymentErrorText"></span><button id="dismissDeploymentError" class="btn small" type="button">DISMISS</button></div><div class="lifecycle-box" id="lifecycleBox"><div class="subline"><span>LOAD LIFECYCLE</span><span class="status wait" id="lifecycleStage">IDLE</span></div><div class="lifecycle-meta"><span>Model · <b id="lifecycleModel">—</b></span><span>Elapsed · <b id="lifecycleElapsed">—</b></span><span>Progress · <b id="lifecycleProgress">—</b></span><span>Updated · <b id="lifecycleUpdated">—</b></span></div><div id="lifecycleBar" class="lifecycle-bar" aria-hidden="true"></div><div class="notice warn" id="lifecycleError" role="alert" hidden></div><div class="lifecycle-failure" id="lifecycleFailure" role="status"></div><div class="lifecycle-logs" id="lifecycleLogs" aria-label="Recent runtime logs"></div><button class="btn red" id="cancelLoad" type="button" disabled>▴ CANCEL LOAD</button></div></div></section></div>
 <section class="panel" style="margin-top:13px" id="deploymentHistoryPanel"><div class="panel-title"><h2><span data-icon="terminal"></span><span data-pixel="DEPLOYMENT HISTORY">DEPLOYMENT HISTORY</span></h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="subline"><span>RECENT LOADS · NEWEST FIRST</span><span id="deploymentHistoryCount">—</span></div><div class="history-wrap"><table class="history-table" id="deploymentHistoryTable"><thead><tr><th>Time</th><th>Model</th><th>Mode / Ctx</th><th>Status / Stage</th><th>Request</th><th>Placement</th><th>Message / Error</th></tr></thead><tbody id="deploymentHistory"><tr><td colspan="7" class="history-empty">No deployment history reported.</td></tr></tbody></table></div></div></section>
 </section>
 
@@ -332,7 +354,7 @@ body.radio-mode .radio-room{flex:1;min-height:0;height:auto;display:flex;flex-di
 <div class="subline" style="margin-top:14px"><span>LAYER / WEIGHT SHARE</span><span id="benchAllocNote">—</span></div>
 <div id="loads"></div>
 </div></section>
-<section class="panel" style="margin-top:13px"><div class="panel-title"><h2>BENCHMARK HISTORY</h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="subline"><span>REPORTED TTFT · PREFILL · DECODE · END-TO-END</span><span id="benchmarkHistoryCount">History unavailable</span></div><div class="history-wrap"><table class="history-table"><thead><tr><th>Created</th><th>Configuration</th><th>TTFT ms</th><th>Prefill tok/s</th><th>Decode tok/s</th><th>E2E s</th></tr></thead><tbody id="benchmarkHistory"><tr><td colspan="6" class="history-empty">No benchmark history reported.</td></tr></tbody></table></div></div></section>
+<section class="panel" style="margin-top:13px"><div class="panel-title"><h2>BENCHMARK HISTORY</h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="subline"><span>REPORTED TTFT · PREFILL · DECODE · END-TO-END</span><span id="benchmarkHistoryCount">History unavailable</span></div><div class="history-wrap"><table class="history-table"><thead><tr><th>Created</th><th>Configuration</th><th>TTFT ms</th><th>Prefill tok/s</th><th>Decode tok/s</th><th>E2E s</th><th>Evidence</th><th>Ranking</th></tr></thead><tbody id="benchmarkHistory"><tr><td colspan="8" class="history-empty">No benchmark history reported.</td></tr></tbody></table></div></div></section>
 </section>
 
 <section class="view" id="view-radio" data-view-panel="radio">
@@ -463,6 +485,12 @@ let pendingAuthAction=null;
 let deploymentHistoryCache=null;
 let deploymentHistoryTimer=null;
 let deploymentHistoryFetching=false;
+let backendReleaseState={status:'pending',ok:false,info:null,reasons:[]};
+const BACKEND_IDENTITY_FIELDS={
+  commit:['git_commit','git_revision','commit','backend_commit','release_commit','source_commit'],
+  release:['release_version','backend_version','version','release_id'],
+  build:['source_build_timestamp','build_timestamp','source_timestamp','build_time'],
+};
 
 function log(msg,kind=''){
   const e=document.createElement('div');
@@ -917,6 +945,485 @@ function hardwareBreakdownHtml(m, data, role, entries){
   }).join('')+'</ul>';
 }
 
+function firstPresentValue(values){
+  for(const value of values||[]){
+    if(value===undefined||value===null||value==='') continue;
+    return value;
+  }
+  return null;
+}
+function firstTextField(values){
+  for(const value of values||[]){
+    if(value===undefined||value===null||value==='') continue;
+    if(typeof value==='object') continue;
+    const text=String(value).trim();
+    if(text) return text;
+  }
+  return '';
+}
+function firstBooleanValue(values){
+  for(const value of values||[]){
+    const flag=hardwareBoolean(value);
+    if(flag!==null) return flag;
+  }
+  return null;
+}
+function parseTimestampMs(value){
+  if(value===undefined||value===null||value==='') return null;
+  if(typeof value==='number'&&Number.isFinite(value)){
+    if(value<=0) return null;
+    if(value>1e12) return value;
+    if(value>1e9) return value*1000;
+    return null;
+  }
+  const text=String(value).trim();
+  if(!text) return null;
+  const numeric=Number(text);
+  if(Number.isFinite(numeric)&&numeric>0) return parseTimestampMs(numeric);
+  const parsed=Date.parse(text);
+  return Number.isFinite(parsed)?parsed:null;
+}
+function formatAgeSeconds(seconds){
+  if(seconds===undefined||seconds===null) return '';
+  const value=Number(seconds);
+  if(!Number.isFinite(value)||value<0) return '';
+  if(value<1) return 'just now';
+  if(value<120) return `${Math.round(value)}s ago`;
+  if(value<7200) return `${(value/60).toFixed(1)}m ago`;
+  if(value<172800) return `${(value/3600).toFixed(1)}h ago`;
+  return `${(value/86400).toFixed(1)}d ago`;
+}
+function formatFreshnessAge(label,value){
+  if(value===undefined||value===null||value==='') return '';
+  const ms=parseTimestampMs(value);
+  if(ms!==null){
+    const age=Math.max(0,(Date.now()-ms)/1000);
+    return `${label} ${String(value)} (${formatAgeSeconds(age)})`;
+  }
+  const numeric=Number(value);
+  if(Number.isFinite(numeric)&&numeric>=0) return `${label} ${formatAgeSeconds(numeric)}`;
+  return `${label} ${String(value)}`;
+}
+function DEFAULT_RPC_REQUIRED_PROTOCOL(){return '12.0.0';}
+function normalizeRpcProtocolLabel(value){
+  if(value===undefined||value===null||typeof value==='boolean') return '';
+  let text=String(value).trim().toLowerCase();
+  if(!text) return '';
+  if(text.startsWith('rpc')) text=text.slice(3).trim();
+  if(text.startsWith('v')) text=text.slice(1).trim();
+  if(!/^\d+(?:\.\d+){0,2}$/.test(text)) return '';
+  const parts=text.split('.').map(part=>String(Number(part)));
+  while(parts.length<3) parts.push('0');
+  return parts.slice(0,3).join('.');
+}
+function rpcProtocolMajor(value){
+  const normalized=normalizeRpcProtocolLabel(value);
+  return normalized?String(Number(normalized.split('.')[0])):'';
+}
+function rpcProtocolDisplay(value){
+  const major=rpcProtocolMajor(value);
+  return major?'RPC '+major:'';
+}
+function rpcProtocolCompatible(detected,required){
+  const worker=normalizeRpcProtocolLabel(detected);
+  const expected=normalizeRpcProtocolLabel(required||DEFAULT_RPC_REQUIRED_PROTOCOL());
+  if(!worker||!expected) return null;
+  const w=worker.split('.').map(Number);
+  const e=expected.split('.').map(Number);
+  while(w.length<3) w.push(0);
+  while(e.length<3) e.push(0);
+  return w[0]===e[0]&&w[1]<=e[1];
+}
+function rpcMismatchReason(detected,required,provided){
+  // Real mismatch example: RPC 7 detected · RPC 12 required
+  const d=rpcProtocolMajor(detected);
+  const r=rpcProtocolMajor(required||DEFAULT_RPC_REQUIRED_PROTOCOL());
+  if(d&&r) return `RPC ${d} detected · RPC ${r} required`;
+  if(d) return `RPC ${d} detected · protocol handshake failed`;
+  const text=String(provided||'').trim();
+  return text||'RPC protocol mismatch';
+}
+function protocolFreshnessFlag(obj,container){
+  for(const candidate of [obj&&obj.stale,obj&&obj.protocol_stale,container&&container.stale,container&&container.protocol_stale]){
+    const flag=hardwareBoolean(candidate);
+    if(flag!==null) return flag;
+  }
+  for(const candidate of [obj&&obj.fresh,obj&&obj.protocol_fresh,container&&container.fresh,container&&container.protocol_fresh]){
+    const flag=hardwareBoolean(candidate);
+    if(flag!==null) return !flag;
+  }
+  for(const candidate of [obj&&obj.freshness,obj&&obj.protocol_freshness,container&&container.freshness,container&&container.protocol_freshness]){
+    const text=String(candidate||'').trim().toLowerCase();
+    if(!text) continue;
+    if(/stale|expired|old|cache/.test(text)) return true;
+    if(/fresh|live|current|ok/.test(text)) return false;
+  }
+  return null;
+}
+function protocolCandidate(source,fallbackSource,container){
+  if(!source||typeof source!=='object') return null;
+  const proto=source.protocol&&typeof source.protocol==='object'?source.protocol:{};
+  const rawDetected=firstPresentValue([proto.detected,proto.worker_protocol,proto.detected_protocol,proto.rpc_protocol,source.rpc_protocol,source.worker_protocol,source.detected_protocol]);
+  let detected=normalizeRpcProtocolLabel(rawDetected);
+  if(!detected){
+    for(const key of ['version','v']){
+      const raw=firstPresentValue([proto[key],source[key]]);
+      if(raw===null) continue;
+      const text=String(raw).trim().toLowerCase();
+      if(text.startsWith('rpc')||/^\d+(?:\.\d+){0,2}$/.test(text)){
+        detected=normalizeRpcProtocolLabel(raw);
+        if(detected) break;
+      }
+    }
+  }
+  const required=normalizeRpcProtocolLabel(firstPresentValue([proto.required,proto.expected_protocol,proto.required_protocol,source.expected_protocol,source.required_protocol]));
+  const statusRaw=firstTextField([proto.status,proto.protocol_status,source.protocol_status,source.rpc_protocol_status]);
+  const statusText=statusRaw.toLowerCase();
+  const compatFlag=firstBooleanValue([proto.compatible,proto.protocol_compatible,source.rpc_compatible,source.protocol_compatible,source.protocol_ok]);
+  const mismatchFlag=firstBooleanValue([proto.mismatch,proto.protocol_mismatch,source.protocol_mismatch,source.rpc_protocol_mismatch])===true||/mismatch|incompatible|failed/.test(statusText);
+  const providedReason=firstTextField([proto.reason,proto.detail,proto.message,source.protocol_reason,source.rpc_protocol_reason,source.probe_error,source.protocol_error,source.handshake_error]);
+  if(!detected&&!required&&!statusRaw&&compatFlag===null&&!mismatchFlag&&!providedReason) return null;
+  const stale=protocolFreshnessFlag(proto,container!==undefined&&container!==null?container:source);
+  const sourceName=firstTextField([proto.protocol_source,proto.source,source.protocol_source,source.protocol_meta_source,fallbackSource]);
+  let compatible=compatFlag;
+  if(mismatchFlag) compatible=false;
+  if(compatible===null&&detected){
+    compatible=rpcProtocolCompatible(detected,required||DEFAULT_RPC_REQUIRED_PROTOCOL());
+  }
+  if(compatible===true&&mismatchFlag) compatible=false;
+  const effectiveRequired=required||(detected&&compatible!==null?normalizeRpcProtocolLabel(DEFAULT_RPC_REQUIRED_PROTOCOL()):'');
+  const reason=compatible===false?rpcMismatchReason(detected,effectiveRequired,providedReason):(providedReason||'');
+  let observedRaw='';
+  let observedMs=0;
+  for(const key of ['observed_at','last_seen','updated_at','probe_observed_at','protocol_observed_at','checked_at','verified_at']){
+    const value=firstPresentValue([proto[key],source[key]]);
+    if(value===null) continue;
+    if(!observedRaw) observedRaw=value;
+    const ms=parseTimestampMs(value);
+    if(ms!==null&&ms>observedMs) observedMs=ms;
+  }
+  const ageRaw=firstPresentValue([proto.age_s,proto.age_seconds,source.protocol_age_s,source.age_s]);
+  let ageText='';
+  if(observedRaw!=='') ageText=formatFreshnessAge('observed_at',observedRaw);
+  else if(ageRaw!==null) ageText=formatFreshnessAge('age',ageRaw);
+  const lowerSource=sourceName.toLowerCase();
+  let priority=sourceName?60:25;
+  if(/mdns/.test(lowerSource)){
+    priority=stale===true||/stale|old|cache/.test(lowerSource)?8:(stale===false?120:95);
+  }else if(/probe|qualif|registry|worker|handshake|live/.test(lowerSource)){
+    priority=stale===true?15:100;
+  }else if(/cache|legacy|snapshot/.test(lowerSource)){
+    priority=stale===true?5:35;
+  }
+  if(stale===true) priority=Math.min(priority,10);
+  if(!sourceName) priority=Math.min(priority,25);
+  if(String(fallbackSource||'').toLowerCase().includes('legacy')) priority=Math.min(priority,20);
+  return {
+    detected,
+    required:effectiveRequired,
+    statusText,
+    compatible,
+    mismatch:compatible===false,
+    reason,
+    source:sourceName||fallbackSource||'Unknown',
+    stale,
+    freshness:stale===true?'stale':stale===false?'fresh':'freshness unknown',
+    observedText:ageText,
+    priority,
+    observedMs,
+  };
+}
+function machineProtocolInfo(m,data,watch,ladder){
+  const machine=m&&typeof m==='object'?m:{};
+  const candidates=[];
+  const add=(source,fallback,container,bonus)=>{
+    const candidate=protocolCandidate(source,fallback,container);
+    if(!candidate) return;
+    if(bonus&&candidate.stale!==true) candidate.priority+=bonus;
+    candidates.push(candidate);
+  };
+  const mdns=machine.mdns&&typeof machine.mdns==='object'?machine.mdns:null;
+  if(mdns){
+    add(mdns,'mdns',mdns,35);
+    if(mdns.txt&&typeof mdns.txt==='object') add(mdns.txt,'mdns',mdns,25);
+    if(mdns.protocol&&typeof mdns.protocol==='object') add(mdns.protocol,'mdns',mdns,25);
+    if(mdns.registry&&typeof mdns.registry==='object'){
+      add(mdns.registry,'worker_registry',mdns.registry,25);
+      if(mdns.registry.metrics&&typeof mdns.registry.metrics==='object') add(mdns.registry.metrics,'worker_registry',mdns.registry,25);
+    }
+  }
+  for(const key of ['registry','worker_registry','worker_registry_row']){
+    if(machine[key]&&typeof machine[key]==='object') add(machine[key],'worker_registry',machine[key]);
+  }
+  if(machine.protocol_meta&&typeof machine.protocol_meta==='object') add(machine.protocol_meta,machine.protocol_meta.protocol_source||'machine_protocol',machine.protocol_meta);
+  if(machine.protocol&&typeof machine.protocol==='object') add(machine.protocol,firstTextField([machine.protocol_source])||'machine_protocol',machine);
+  const qualification=machine.qualification&&typeof machine.qualification==='object'?machine.qualification:null;
+  if(qualification){
+    if(qualification.protocol&&typeof qualification.protocol==='object') add(qualification.protocol,'qualification',qualification);
+    add(qualification,'qualification',qualification);
+  }
+  if(watch&&typeof watch==='object'){
+    if(watch.protocol&&typeof watch.protocol==='object') add(watch.protocol,watch.protocol_source||'worker',watch);
+    if(watch.probe_failure&&typeof watch.probe_failure==='object') add(watch.probe_failure,watch.probe_failure.source||'probe_output',watch.probe_failure);
+    add(watch,watch.protocol_source||'worker',watch);
+  }
+  if(ladder&&typeof ladder==='object'){
+    if(ladder.protocol&&typeof ladder.protocol==='object') add(ladder.protocol,ladder.protocol_source||'qualification',ladder);
+    add(ladder,ladder.protocol_source||'qualification',ladder);
+  }
+  add(machine,'machine_legacy',machine);
+  let best=null;
+  for(const candidate of candidates){
+    if(!best){best=candidate;continue;}
+    if(candidate.priority>best.priority) best=candidate;
+    else if(candidate.priority===best.priority){
+      if((candidate.observedMs||0)>(best.observedMs||0)) best=candidate;
+      else if((candidate.observedMs||0)===(best.observedMs||0)&&best.mismatch===true&&candidate.compatible===true) best=candidate;
+    }
+  }
+  if(!best){
+    return {status:'UNKNOWN',label:'UNKNOWN',detail:'RPC protocol not reported',source:'Unknown',freshness:'unknown',stale:null,ageText:'',detected:'',required:'',detectedText:'',requiredText:'',compatible:null,mismatch:false,reason:''};
+  }
+  let statusLabel='UNKNOWN';
+  let detail='';
+  if(best.mismatch===true){
+    statusLabel='MISMATCH';
+    detail=best.reason||rpcMismatchReason(best.detected,best.required);
+  }else if(best.compatible===true){
+    statusLabel='COMPATIBLE';
+    detail=best.detected?`${rpcProtocolDisplay(best.detected)} compatible`:(best.statusText||'protocol compatible');
+  }else if(best.compatible===false){
+    statusLabel='NOT COMPATIBLE';
+    detail=best.reason||rpcMismatchReason(best.detected,best.required);
+  }else if(best.detected||best.required){
+    statusLabel='UNKNOWN';
+    detail=[rpcProtocolDisplay(best.detected),best.required?`${rpcProtocolDisplay(best.required)} required`:''].filter(Boolean).join(' · ')||'compatibility unknown';
+  }else if(best.statusText){
+    statusLabel=best.statusText.toUpperCase();
+    detail=best.reason||'';
+  }
+  return {
+    status:statusLabel,
+    label:statusLabel,
+    detail,
+    detected:best.detected,
+    required:best.required,
+    detectedText:rpcProtocolDisplay(best.detected),
+    requiredText:rpcProtocolDisplay(best.required),
+    compatible:best.compatible,
+    mismatch:best.mismatch,
+    source:best.source||'Unknown',
+    freshness:best.freshness,
+    stale:best.stale,
+    observedText:best.observedText,
+    ageText:best.observedText,
+    reason:best.reason||'',
+  };
+}
+function explicitAllocatableMib(obj){
+  if(!obj||typeof obj!=='object') return {value:null,source:''};
+  const containers=[obj,obj.mdns,obj.registry,obj.worker_registry,obj.qualification,obj.memory,obj.resources,obj.metrics,obj.device_memory];
+  for(const container of containers){
+    if(!container||typeof container!=='object') continue;
+    for(const key of ['allocatable_mib','memory_allocatable_mib','allocatable_memory_mib','allocatable_mb']){
+      const value=nonNegativeHardwareNumber(container[key]);
+      if(value!==null){
+        const source=firstTextField([container.allocatable_mib_source,container.allocatable_source,container.memory_source,obj.memory_source]);
+        return {value,source};
+      }
+    }
+  }
+  return {value:null,source:''};
+}
+function machineMemoryInfo(m,watch,ladder){
+  const machine=m&&typeof m==='object'?m:{};
+  const mdns=machine.mdns&&typeof machine.mdns==='object'?machine.mdns:null;
+  const mdnsRegistry=mdns&&mdns.registry&&typeof mdns.registry==='object'?mdns.registry:null;
+  const allocatable=explicitAllocatableMib(machine);
+  const rawTotalBytes=positiveHardwareNumber(machine.ram_total);
+  const rawFreeBytes=nonNegativeHardwareNumber(machine.ram_free);
+  const rawTotalMib=positiveHardwareNumber(firstPresentValue([machine.ram_total_mib,machine.memory_total_mib,machine.total_mib,machine.physical_total_mib]));
+  const rawFreeMib=nonNegativeHardwareNumber(firstPresentValue([machine.ram_free_mib,machine.memory_available_mib,machine.free_mib,machine.available_mib,machine.reported_free_mib]));
+  const rawParts=[];
+  if(rawTotalBytes!==null||rawFreeBytes!==null){
+    if(rawFreeBytes!==null&&rawTotalBytes!==null) rawParts.push(`${gb(rawFreeBytes)} free / ${gb(rawTotalBytes)} total`);
+    else if(rawFreeBytes!==null) rawParts.push(`${gb(rawFreeBytes)} free`);
+    else rawParts.push(`${gb(rawTotalBytes)} total`);
+  }else if(rawTotalMib!==null||rawFreeMib!==null){
+    if(rawFreeMib!==null&&rawTotalMib!==null) rawParts.push(`${mib(rawFreeMib)} free / ${mib(rawTotalMib)} total`);
+    else if(rawFreeMib!==null) rawParts.push(`${mib(rawFreeMib)} free`);
+    else rawParts.push(`${mib(rawTotalMib)} total`);
+  }
+  const memorySource=firstTextField([
+    machine.memory_source,machine.ram_free_source,machine.ram_total_source,
+    mdnsRegistry&&mdnsRegistry.metrics&&mdnsRegistry.metrics.memory_source,
+    mdns&&mdns.memory_source,mdnsRegistry&&mdnsRegistry.memory_source,
+    allocatable.source,watch&&watch.memory_source,watch&&watch.metrics&&watch.metrics.memory_source,
+    ladder&&ladder.memory_source,
+  ]);
+  const observed=firstPresentValue([
+    machine.observed_at,machine.resource_observed_at,machine.memory_observed_at,
+    machine.freshness&&machine.freshness.memory_observed_at,
+    mdns&&mdns.observed_at,mdnsRegistry&&mdnsRegistry.observed_at,
+    watch&&watch.observed_at,watch&&watch.last_ok,ladder&&ladder.observed_at,ladder&&ladder.last_ok_at,
+  ]);
+  const lastSeen=firstPresentValue([
+    machine.last_seen,machine.telemetry_last_seen,mdns&&mdns.last_seen,mdns&&mdns.age_s,
+    mdnsRegistry&&mdnsRegistry.last_seen,watch&&watch.last_seen,watch&&watch.last_ok,ladder&&ladder.last_seen,ladder&&ladder.last_ok_at,
+  ]);
+  const memoryFreshFlag=hardwareBoolean(machine.memory_fresh);
+  const freshnessMemoryFresh=hardwareBoolean(machine.freshness&&machine.freshness.memory_fresh);
+  const stale=firstBooleanValue([
+    machine.memory_stale,machine.telemetry_stale,machine.stale,
+    memoryFreshFlag===null?null:!memoryFreshFlag,
+    freshnessMemoryFresh===null?null:!freshnessMemoryFresh,
+    mdns&&mdns.stale,mdnsRegistry&&mdnsRegistry.stale,
+    watch&&watch.metrics_stale,watch&&watch.stale,ladder&&ladder.stale,
+  ]);
+  const effectiveStale=stale!==null?stale:(/stale|expired/.test(memorySource.toLowerCase())?true:null);
+  const observedText=formatFreshnessAge('observed_at',observed);
+  const lastSeenText=formatFreshnessAge('last_seen',lastSeen);
+  return {
+    rawText:rawParts.join(' · ')||'Not measured',
+    allocatableMib:allocatable.value,
+    allocatableText:allocatable.value!==null?mib(allocatable.value):'Not measured',
+    allocatableSource:allocatable.source,
+    memorySource:memorySource||'Unknown',
+    observed,
+    observedText,
+    lastSeen,
+    lastSeenText,
+    stale:effectiveStale,
+    staleText:effectiveStale===true?'STALE':effectiveStale===false?'fresh':'freshness unknown',
+  };
+}
+function machineRuntimeLabel(m,watch,ladder){
+  const machine=m&&typeof m==='object'?m:{};
+  const nested=[machine.worker,machine.runtime,machine.engine,watch&&watch.runtime,ladder&&ladder.runtime].filter(item=>item&&typeof item==='object');
+  const values=[];
+  for(const container of [machine,watch||{},ladder||{},...nested]){
+    values.push(container.runtime_version,container.engine_version,container.engine,container.llama_runtime_version,container.runtimeVersion);
+  }
+  const label=firstTextField(values);
+  return label||'Unknown';
+}
+function machineQualificationInfo(m,watch,ladder){
+  const machine=m&&typeof m==='object'?m:{};
+  const qualification=machine.qualification&&typeof machine.qualification==='object'?machine.qualification:{};
+  const watchQual=watch&&watch.qualification&&typeof watch.qualification==='object'?watch.qualification:{};
+  const ladderQual=ladder&&ladder.qualification&&typeof ladder.qualification==='object'?ladder.qualification:{};
+  const lifecycle=machine.lifecycle&&typeof machine.lifecycle==='object'?machine.lifecycle:{};
+  const deviceState=machine.device_state&&typeof machine.device_state==='object'?machine.device_state:{};
+  const stage=firstTextField([
+    machine.lifecycle_stage,machine.qualification_stage,deviceState.lifecycle_stage,
+    machine.qualification&&machine.qualification.lifecycle_stage,qualification.stage,qualification.lifecycle_stage,
+    lifecycle.lifecycle_stage,machine.membership_state,
+    watch&&watch.lifecycle_stage,watchQual.stage,ladder&&ladder.lifecycle_stage,ladderQual.stage,
+    ladder&&ladder.state,watch&&watch.state,
+  ]);
+  const qualified=firstBooleanValue([
+    machine.qualified,machine.rpc_qualified,machine.inference_qualified,
+    qualification.qualified,qualification.rpc_qualified,qualification.inference_qualified,
+    deviceState.qualified,watch&&watch.qualified,ladder&&ladder.qualified,
+  ]);
+  const gatesRaw=firstPresentValue([
+    machine.qualification_gates,machine.gates,machine.gate_results,
+    qualification.gates,qualification.qualification_gates,
+    lifecycle.gates,lifecycle.stages,machine.lifecycle_stages,
+    watch&&watch.gates,ladder&&ladder.gates,
+  ]);
+  let gatesText='';
+  if(Array.isArray(gatesRaw)){
+    gatesText=gatesRaw.map(item=>{
+      if(item&&typeof item==='object'){
+        const name=firstTextField([item.name,item.label,item.gate,item.id,item.stage]);
+        const state=firstTextField([item.state,item.status,item.result]);
+        const passed=firstBooleanValue([item.passed,item.ok,item.verified]);
+        return name?name+': '+(state||(passed===true?'pass':passed===false?'fail':'unknown')):state;
+      }
+      return String(item==null?'':item);
+    }).filter(Boolean).join(' · ');
+  }else if(gatesRaw&&typeof gatesRaw==='object'){
+    gatesText=Object.entries(gatesRaw).map(([key,value])=>{
+      if(value&&typeof value==='object'){
+        const state=firstTextField([value.state,value.status,value.result]);
+        const passed=firstBooleanValue([value.passed,value.ok,value.verified]);
+        return key+': '+(state||(passed===true?'pass':passed===false?'fail':'unknown'));
+      }
+      return key+': '+(value===true?'pass':value===false?'fail':String(value==null?'unknown':value));
+    }).join(' · ');
+  }else if(typeof gatesRaw==='string'&&gatesRaw.trim()){
+    gatesText=gatesRaw.trim();
+  }
+  const exclusionCode=firstTextField([
+    machine.exclusion_code,deviceState.exclusion_code,lifecycle.exclusion_code,
+    qualification.exclusion_code,watch&&watch.exclusion_code,ladder&&ladder.exclusion_code,
+    machine.probe_failure&&machine.probe_failure.code,
+  ]);
+  const exclusionReason=firstTextField([
+    machine.exclusion_reason,machine.excluded_reason,deviceState.exclusion_reason,
+    lifecycle.exclusion_reason,lifecycle.reason,qualification.exclusion_reason,
+    qualification.reason,qualification.detail,
+    watch&&(watch.exclusion_reason||watch.reason||watch.detail),
+    ladder&&(ladder.exclusion_reason||ladder.reason||ladder.detail),
+    machine.probe_failure&&(machine.probe_failure.reason||machine.probe_failure.detail||machine.probe_failure.message),
+    machine.worker_diagnostic&&machine.worker_diagnostic.detail,
+  ]);
+  const excluded=firstBooleanValue([
+    machine.excluded,deviceState.excluded,lifecycle.excluded,
+    qualification.excluded,watch&&watch.excluded,ladder&&ladder.excluded,
+  ]);
+  return {stage:stage||'Unknown',qualified,gatesText:gatesText||'Not reported',exclusionCode,exclusionReason,excluded};
+}
+function transportStateText(value){
+  const flag=hardwareBoolean(value);
+  return flag===true?'ONLINE':flag===false?'OFFLINE':'UNKNOWN';
+}
+function workerTelemetryHtml(m,data,role){
+  const watch=findWatch(data,m)||{};
+  const ladder=findLadder(data,m)||{};
+  const protocol=machineProtocolInfo(m,data,watch,ladder);
+  const memory=machineMemoryInfo(m,watch,ladder);
+  const runtime=machineRuntimeLabel(m,watch,ladder);
+  const qualification=machineQualificationInfo(m,watch,ladder);
+  const transportMode=firstTextField([backendReleaseState&&backendReleaseState.info&&backendReleaseState.info.transport_mode,m&&m.transport_mode,data&&data.backend_info&&data.backend_info.transport_mode]);
+  const lanState=transportStateText(m&&m.lan_online);
+  const tailscaleState=transportStateText(m&&m.tailscale_online);
+  const protocolText=protocol.mismatch
+    ? `${protocol.status} · ${protocol.detail} · ${protocol.detectedText||'RPC unknown'}${protocol.requiredText?' · '+protocol.requiredText+' required':''} · source ${protocol.source} · ${protocol.freshness}${protocol.observedText?' · '+protocol.observedText:''}`
+    : `${protocol.status}${protocol.detail?' · '+protocol.detail:''}${protocol.detectedText?' · '+protocol.detectedText:''} · source ${protocol.source} · ${protocol.freshness}${protocol.observedText?' · '+protocol.observedText:''}`;
+  const memoryBits=[];
+  memoryBits.push('source '+memory.memorySource);
+  memoryBits.push(memory.staleText);
+  if(memory.observedText) memoryBits.push(memory.observedText);
+  if(memory.lastSeenText) memoryBits.push(memory.lastSeenText);
+  let exclusionReason=qualification.exclusionReason;
+  let exclusionCode=qualification.exclusionCode;
+  if(protocol.mismatch){
+    const protocolReason=protocol.detail||rpcMismatchReason(protocol.detected,protocol.required,protocol.reason);
+    const genericReason=/^$|qualification required|awaiting qualification|protocol mismatch/i.test(String(exclusionReason||''));
+    if(!exclusionReason||genericReason) exclusionReason=protocolReason;
+    if(!exclusionCode) exclusionCode='rpc_protocol_mismatch';
+  }
+  const excluded=qualification.excluded===true||!!exclusionReason||!!exclusionCode;
+  const rows=[];
+  rows.push({label:'RPC',value:protocolText,cls:protocol.mismatch?'bad':(protocol.compatible===true?'':'warn')});
+  rows.push({label:'Runtime',value:runtime,cls:runtime==='Unknown'?'warn':''});
+  rows.push({label:'Raw RAM',value:memory.rawText,cls:memory.rawText==='Not measured'?'warn':''});
+  rows.push({label:'Allocatable',value:`${memory.allocatableText}${memory.allocatableSource?' · source '+memory.allocatableSource:''}`,cls:memory.allocatableMib===null?'warn':''});
+  rows.push({label:'Memory source',value:memoryBits.filter(Boolean).join(' · '),cls:memory.stale===true?'bad':''});
+  rows.push({label:'Transport',value:`LAN ${lanState} · Tailscale ${tailscaleState}${transportMode?' · mode '+String(transportMode).toUpperCase():''}`,cls:lanState==='OFFLINE'||tailscaleState==='OFFLINE'?'warn':''});
+  rows.push({label:'Qualification',value:`${qualification.stage}${qualification.qualified===true?' · qualified':qualification.qualified===false?' · not qualified':''}`,cls:qualification.qualified===false?'warn':''});
+  rows.push({label:'Gates',value:qualification.gatesText,cls:''});
+  if(excluded){
+    const exclusionText=[exclusionCode,exclusionReason].filter(Boolean).join(' · ')||'Excluded';
+    rows.push({label:'Exclusion',value:exclusionText,cls:'bad'});
+  }
+  return '<div class="worker-detail" aria-label="Worker telemetry">'+rows.map(row=>
+    `<div class="worker-detail-row${row.cls?' '+esc(row.cls):''}"><b>${esc(row.label)}</b><span>${esc(row.value)}</span></div>`
+  ).join('')+'</div>';
+}
+
 function layerCount(m,totalLayers){
   const share=m.layer_actual!=null?m.layer_actual:(m.layer_predicted!=null?m.layer_predicted:(m.layer_share!=null?m.layer_share:null));
   if(share==null||!totalLayers) return null;
@@ -1127,29 +1634,102 @@ function formatSourceTime(value){
   return Number.isNaN(date.getTime())?String(value):date.toLocaleString();
 }
 
-function renderBackendRelease(data){
-  const box=$('backendRelease');
-  if(!box) return;
-  const info=data&&data.backend_info;
-  const warnings=[];
+function backendFirstValue(obj, keys){
+  if(!obj||typeof obj!=='object') return '';
+  for(const key of keys||[]){
+    const value=obj[key];
+    if(value==null||value==='') continue;
+    if(typeof value==='object') continue;
+    const text=String(value).trim();
+    if(text) return text;
+  }
+  return '';
+}
+function backendNormalizeIdentity(value){
+  return String(value==null?'':value).trim().toLowerCase();
+}
+function backendInfoPayload(raw){
+  if(!raw||typeof raw!=='object'||Array.isArray(raw)) return null;
+  if(raw.backend_info&&typeof raw.backend_info==='object'&&!Array.isArray(raw.backend_info)) return raw.backend_info;
+  if(raw.info&&typeof raw.info==='object'&&!Array.isArray(raw.info)&&(raw.info.api_schema_version!=null||raw.info.schema_version!=null)) return raw.info;
+  return raw;
+}
+function validateBackendRelease(info,stateInfo){
+  const reasons=[];
   if(!info||typeof info!=='object'||Array.isArray(info)){
-    warnings.push('Backend metadata is missing; an older running server may be serving this dashboard.');
-    box.innerHTML=`<strong>BACKEND RELEASE CHECK FAILED</strong> · ${esc(warnings.join(' '))} Expected backend_info API schema v2.`;
-  }else{
-    const schema=info.api_schema_version;
-    if(Number(schema)!==2) warnings.push(`Unsupported backend API schema ${schema==null?'(missing)':String(schema)}; this dashboard expects v2.`);
-    if(info.source_stale===true) warnings.push('Dashboard source is newer than the source loaded by this server.');
-    const loaded=formatSourceTime(info.loaded_source_mtime_ns);
-    const current=formatSourceTime(info.current_source_mtime_ns);
-    const started=info.started_at==null||info.started_at===''?'not reported':String(info.started_at);
-    if(warnings.length){
-      box.innerHTML=`<strong>BACKEND RELEASE WARNING</strong> · ${esc(warnings.join(' '))} Loaded source: ${esc(loaded)} · Current source: ${esc(current)} · Server started: ${esc(started)}`;
-    }else{
-      box.innerHTML=`<strong>BACKEND SOURCE CURRENT</strong> · API schema v2 · Loaded source: ${esc(loaded)} · Current source: ${esc(current)} · Server started: ${esc(started)}`;
+    return {ok:false,reasons:['Backend release metadata is missing or invalid. Expected /api/backend_info API schema v2.']};
+  }
+  const apiSchema=info.api_schema_version;
+  const schemaVersion=info.schema_version;
+  const schema=apiSchema!=null?apiSchema:schemaVersion;
+  if(Number(schema)!==2) reasons.push(`Unsupported backend API schema ${schema==null?'(missing)':String(schema)}; this dashboard requires API schema v2.`);
+  if(apiSchema!=null&&schemaVersion!=null&&Number(apiSchema)!==Number(schemaVersion)) reasons.push(`Backend schema fields disagree (api_schema_version=${String(apiSchema)}, schema_version=${String(schemaVersion)}).`);
+  if(info.source_stale===true) reasons.push('Backend source is stale relative to the loaded dashboard code.');
+  if(stateInfo&&typeof stateInfo==='object'&&!Array.isArray(stateInfo)){
+    const stateSchema=stateInfo.api_schema_version!=null?stateInfo.api_schema_version:stateInfo.schema_version;
+    if(stateSchema!=null&&Number(stateSchema)!==2) reasons.push(`Backend API schema from /api/state is ${String(stateSchema)}; expected v2.`);
+    for(const group of Object.keys(BACKEND_IDENTITY_FIELDS)){
+      const endpointValue=backendFirstValue(info,BACKEND_IDENTITY_FIELDS[group]);
+      const stateValue=backendFirstValue(stateInfo,BACKEND_IDENTITY_FIELDS[group]);
+      if(endpointValue&&stateValue&&backendNormalizeIdentity(endpointValue)!==backendNormalizeIdentity(stateValue)){
+        reasons.push(`Backend ${group} mismatch between /api/backend_info (${endpointValue}) and /api/state (${stateValue}).`);
+      }
     }
   }
-  box.classList.toggle('warn',warnings.length>0);
-  box.hidden=false;
+  return {ok:reasons.length===0,reasons,info};
+}
+function backendReleaseReady(){
+  return !!(backendReleaseState&&backendReleaseState.ok===true&&backendReleaseState.status==='ok');
+}
+function renderBackendRelease(data, release){
+  const box=$('backendRelease');
+  if(!box) return;
+  const state=release&&typeof release==='object'?release:(backendReleaseState||{});
+  const info=state.info||null;
+  const ok=state.ok===true&&state.status==='ok';
+  const reasons=Array.isArray(state.reasons)?state.reasons.filter(Boolean):[];
+  if(!ok){
+    const detail=reasons.length?reasons.join(' '):'Backend release could not be verified.';
+    box.innerHTML=`<strong>BACKEND RELEASE FAILED</strong> · ${esc(detail)} Expected /api/backend_info API schema v2.`;
+    box.className='backend-release warn';
+    box.dataset.releaseState='failed';
+    box.hidden=false;
+  }else{
+    const releaseVersion=backendFirstValue(info,BACKEND_IDENTITY_FIELDS.release)||'Unknown';
+    const commit=backendFirstValue(info,BACKEND_IDENTITY_FIELDS.commit)||'Unknown';
+    const build=backendFirstValue(info,BACKEND_IDENTITY_FIELDS.build)||'Unknown';
+    const started=info.started_at!=null&&info.started_at!==''?String(info.started_at):'Unknown';
+    const transport=info.transport_mode!=null&&info.transport_mode!==''?String(info.transport_mode).toUpperCase():'Unknown';
+    const loaded=formatSourceTime(info.loaded_source_mtime_ns);
+    const current=formatSourceTime(info.current_source_mtime_ns);
+    const sourceError=info.source_error?' · Source error '+esc(String(info.source_error)):'';
+    box.innerHTML=`<strong>BACKEND RELEASE VERIFIED</strong> · API schema v2 · Release ${esc(releaseVersion)} · Commit ${esc(commit)} · Build ${esc(build)} · Started ${esc(started)} · Transport ${esc(transport)} · Loaded source ${esc(loaded)} · Current source ${esc(current)}${sourceError}`;
+    box.className='backend-release';
+    box.dataset.releaseState='ok';
+    box.hidden=false;
+  }
+  if(lastState) syncFactoryButtons(lastState);
+}
+async function fetchBackendInfo(){
+  const res=await fetch('/api/backend_info',{credentials:'same-origin',cache:'no-store'});
+  const data=await res.json().catch(()=>({}));
+  if(res.status===404) throw new Error('Backend release endpoint /api/backend_info is unavailable (HTTP 404).');
+  if(res.status===401||res.status===403) throw new Error(String(data.error||('Backend release endpoint requires authorization (HTTP '+res.status+').')));
+  if(!res.ok) throw new Error(String((data&&data.error)||('Backend release endpoint failed (HTTP '+res.status+').')));
+  return data;
+}
+async function refreshBackendRelease(stateData){
+  const stateInfo=stateData&&stateData.backend_info;
+  try{
+    const raw=await fetchBackendInfo();
+    const info=backendInfoPayload(raw);
+    const result=validateBackendRelease(info,stateInfo);
+    backendReleaseState={status:result.ok?'ok':'failed',ok:result.ok,info:result.info||null,reasons:result.reasons||[]};
+  }catch(err){
+    backendReleaseState={status:'failed',ok:false,info:null,reasons:[String(err&&err.message||err||'Backend release fetch failed.')]};
+  }
+  renderBackendRelease(stateData||{});
+  return backendReleaseState;
 }
 
 function roleForMachine(m, data){
@@ -1180,9 +1760,13 @@ function roleForMachine(m, data){
 }
 
 function setView(name){
+  const radioView=name==='radio';
   document.body.classList.toggle('radio-mode', name==='radio');
   document.querySelectorAll('[data-view-panel]').forEach(el=>{
-    el.classList.toggle('active', el.getAttribute('data-view-panel')===name);
+    const active=el.getAttribute('data-view-panel')===name;
+    el.classList.toggle('active', active);
+    if(radioView&&el.id!=='view-radio') el.setAttribute('aria-hidden','true');
+    else el.removeAttribute('aria-hidden');
   });
   document.querySelectorAll('.nav [data-view]').forEach(btn=>{
     btn.setAttribute('aria-selected', String(btn.dataset.view===name));
@@ -1277,6 +1861,109 @@ function lifecycleElapsedSeconds(data,job,llama,lifecycle,terminal){
   if(Number.isFinite(startedMs)) return Math.max(0,(Date.now()-startedMs)/1000);
   return null;
 }
+const LOAD_FAILURE_LABELS={timeout:'LOAD TIMEOUT',memory_allocation:'MEMORY / ALLOCATION FAILURE',rpc_disconnect:'RPC DISCONNECT / WORKER CONNECTION',generic:'LOAD FAILURE',cancelled:'LOAD CANCELLED'};
+function stripNormalLoadTensorLines(text){
+  return String(text==null?'':text)
+    .replace(/^\s*load_tensors\b[^\n]*$/gim,' ')
+    .replace(/\bload_tensors\b[^\n]*/gi,' ')
+    .replace(/\b(?:loading|loaded)\s+(?:\d+\s+)?model\s+tensors?\b[^\n]*/gi,' ');
+}
+function classifyLoadFailureText(text){
+  const cleaned=stripNormalLoadTensorLines(text).toLowerCase().trim();
+  if(!cleaned) return '';
+  if(/timed out|timeout|time limit|deadline exceeded|no progress|no-progress|stalled|made no progress|did not become ready\s*\(\s*exit\s+none\s*\)/.test(cleaned)) return 'timeout';
+  if(/out of memory|\boom\b|memory|admission|deficit|capacity|does not fit|insufficient|failed to allocate|allocation fail|allocat|kv cache|buffer allocation/.test(cleaned)) return 'memory_allocation';
+  if(/rpc disconnect|disconnected|connection refused|connection reset|connection closed|broken pipe|rpc error|rpc failure|rpc unavailable|handshake|worker connection|worker unreachable|failed to connect|cannot connect|transport error|socket error|rpc/.test(cleaned)) return 'rpc_disconnect';
+  return 'generic';
+}
+function classifyLoadFailure(data,state){
+  const stateInfo=state&&typeof state==='object'?state:{};
+  const job=data&&data.job&&typeof data.job==='object'?data.job:{};
+  const llama=data&&data.llama&&typeof data.llama==='object'?data.llama:{};
+  const lifecycle=data&&data.lifecycle&&typeof data.lifecycle==='object'?data.lifecycle:{};
+  const deployment=llama.deployment&&typeof llama.deployment==='object'?llama.deployment:{};
+  const failureSources=[job.failure,lifecycle.failure,llama.failure,data&&data.failure,data&&data.load_failure,deployment.failure,job.load_failure];
+  let failureSource=null;
+  for(const candidate of failureSources){
+    if(candidate&&typeof candidate==='object'&&!Array.isArray(candidate)&&Object.keys(candidate).length){failureSource=candidate;break;}
+  }
+  const failure=failureSource||{};
+  const details=failure.details&&typeof failure.details==='object'?failure.details:{};
+  const categoryText=firstTextField([
+    failure.category,failure.kind,failure.code,
+    job.failure_category,job.failure_code,lifecycle.failure_category,
+    data&&data.failure_category,data&&data.failure_code,
+  ]).toLowerCase();
+  const codeText=firstTextField([failure.code,details.code,job.failure_code,data&&data.failure_code]).toLowerCase();
+  const explicitTimeout=firstBooleanValue([
+    failure.timed_out,details.timed_out,lifecycle.timed_out,job.timed_out,
+    llama.timed_out,data&&data.timed_out,
+  ])===true||(lifecycle.timeout&&typeof lifecycle.timeout==='object')||(job.timeout&&typeof job.timeout==='object');
+  const messages=[
+    failure.message,details.reason,job.error,job.ok===false?job.message:'',
+    llama.error,deployment.last_error,lifecycle.error,data&&data.load_error,stateInfo.error,
+  ].filter(value=>typeof value==='string'&&value.trim());
+  const joined=messages.join('\n');
+  const stage=String(stateInfo.stage||job.stage||lifecycle.stage||'').toUpperCase();
+  const hasFailure=stage==='FAILED'||!!stateInfo.error||!!joined||Object.keys(failure).length>0||job.ok===false||llama.running===false&&!!(llama.error||deployment.last_error);
+  if(!hasFailure) return null;
+  if(stage==='CANCELLED'||job.cancelled===true||job.cancel_requested===true||lifecycle.cancel_requested===true||stateInfo.cancelled===true){
+    return {kind:'cancelled',label:LOAD_FAILURE_LABELS.cancelled,message:firstTextField([...messages,'Load cancelled.']),hint:firstTextField([failure.hint,failure.actionable,job.hint,lifecycle.hint]),category:'cancelled',code:'cancelled',timedOut:false};
+  }
+  let kind='';
+  const categoryTokens=(categoryText+' '+codeText).trim();
+  if(explicitTimeout||/timeout|timed_out|time_out/.test(categoryTokens)) kind='timeout';
+  else if(/worker_connection|worker|rpc|disconnect|handshake|connection/.test(categoryTokens)&&!/memory|resource|alloc/.test(categoryTokens)) kind='rpc_disconnect';
+  else if(/resources|buffer_allocation|allocation_plan|allocation|memory|oom|capacity|deficit/.test(categoryTokens)) kind='memory_allocation';
+  if(!kind) kind=classifyLoadFailureText(joined);
+  if(!kind) kind='generic';
+  const hint=firstTextField([failure.hint,failure.actionable,details.hint,job.hint,job.actionable,lifecycle.hint,stateInfo.hint]);
+  return {
+    kind,
+    label:LOAD_FAILURE_LABELS[kind]||LOAD_FAILURE_LABELS.generic,
+    message:firstTextField(messages)||firstTextField([failure.message])||'Model load failed.',
+    hint,
+    category:categoryText||kind,
+    code:codeText,
+    timedOut:kind==='timeout',
+  };
+}
+function runtimeLogLines(data){
+  const lines=[];
+  const add=(value)=>{
+    if(value===undefined||value===null) return;
+    if(Array.isArray(value)){value.forEach(add);return;}
+    if(typeof value==='string'){
+      value.split(/\r?\n/).forEach(line=>{
+        const text=line.replace(/\s+$/,'');
+        if(text.trim()) lines.push(text);
+      });
+      return;
+    }
+    if(typeof value==='object'){
+      add(value.allocation_log);
+      add(value.log_tail);
+      add(value.runtime_log);
+      const lineText=firstTextField([value.line,value.message,value.text,value.msg]);
+      if(lineText) lines.push(lineText);
+    }
+  };
+  const llama=data&&data.llama&&typeof data.llama==='object'?data.llama:{};
+  const deployment=llama.deployment&&typeof llama.deployment==='object'?llama.deployment:{};
+  const job=data&&data.job&&typeof data.job==='object'?data.job:{};
+  const lifecycle=data&&data.lifecycle&&typeof data.lifecycle==='object'?data.lifecycle:{};
+  add(llama.allocation_log);
+  add(llama.log_tail);
+  add(job.allocation_log);
+  add(job.log_tail);
+  add(lifecycle.allocation_log);
+  add(lifecycle.log_tail);
+  add(deployment.allocation_log);
+  add(deployment.log_tail);
+  add(data&&data.allocation_log);
+  add(data&&data.log_tail);
+  return lines.slice(-12);
+}
 function inferLifecycleState(data){
   data=data&&typeof data==='object'?data:{};
   const job=data.job&&typeof data.job==='object'?data.job:{};
@@ -1312,6 +1999,8 @@ function inferLifecycleState(data){
   const failure=job.failure&&typeof job.failure==='object'?job.failure:{};
   let hint=failure.hint||failure.actionable||job.hint||job.actionable||lifecycle.hint||'';
   if(error&&!hint) hint='Inspect the diagnostics log, free worker memory, or retry with a smaller model.';
+  const failureInfo=classifyLoadFailure(data,{stage,error,cancelled});
+  if(stage==='FAILED'&&failureInfo&&failureInfo.hint&&!failure.hint&&!failure.actionable&&!job.hint&&!lifecycle.hint) hint=failureInfo.hint;
   const active=jobRunning||LIFECYCLE_LOADING_STAGES.includes(stage);
   const terminal=!active&&(stage==='READY'||stage==='FAILED'||stage==='CANCELLED'||job.finished_at!=null||lifecycle.finished_at!=null);
   let elapsed=lifecycleElapsedSeconds(data,job,llama,lifecycle,terminal);
@@ -1322,19 +2011,36 @@ function inferLifecycleState(data){
     lifecycleLocalStart=0;
   }
   let pct=null;
-  const rawPct=job.progress!=null?job.progress:(lifecycle.progress!=null?lifecycle.progress:null);
-  if(rawPct!=null&&rawPct!==''&&Number.isFinite(Number(rawPct))){
-    let p=Number(rawPct);
-    if(job.progress_unit==='ratio'&&p>=0&&p<=1) p*=100;
+  const progressCandidates=[
+    {value:job.progress,ratio:job.progress_unit==='ratio'||job.progress_unit==='fraction'||job.progress_ratio!=null},
+    {value:lifecycle.progress,ratio:true},
+    {value:lifecycle.progress_ratio,ratio:true},
+    {value:job.progress_pct,ratio:false},
+    {value:lifecycle.progress_pct,ratio:false},
+    {value:lifecycle.progress_percent,ratio:false},
+    {value:data.progress_pct,ratio:false},
+    {value:data.progress,ratio:false},
+  ];
+  for(const candidate of progressCandidates){
+    const raw=candidate.value;
+    if(raw===undefined||raw===null||raw==='') continue;
+    if(!Number.isFinite(Number(raw))) continue;
+    let p=Number(raw);
+    if(candidate.ratio&&p>=0&&p<=1) p*=100;
     pct=Math.max(0,Math.min(100,p));
-  } else if(stage==='READY') pct=100;
-  else {
-    const idx=LIFECYCLE_LOADING_STAGES.indexOf(stage);
-    if(idx>=0) pct=Math.round((idx/(LIFECYCLE_LOADING_STAGES.length-1))*100);
+    break;
+  }
+  if(pct===null){
+    if(stage==='READY') pct=100;
+    else {
+      const idx=LIFECYCLE_LOADING_STAGES.indexOf(stage);
+      if(idx>=0) pct=Math.round((idx/(LIFECYCLE_LOADING_STAGES.length-1))*100);
+    }
   }
   const model=String(job.model||llama.model||(llama.model_info&&(llama.model_info.name||llama.model_info.id))||'');
   const updated=job.updated_at||lifecycle.updated_at||data.updated||'';
-  return {stage:stage||'IDLE',rawStage:stage,active,error,hint,elapsed,pct,model,updated,cancelRequested:job.cancel_requested===true||lifecycle.cancel_requested===true||cancelled};
+  const logs=runtimeLogLines(data);
+  return {stage:stage||'IDLE',rawStage:stage,active,error,hint,elapsed,pct,progressText:pct!=null?`${Math.round(pct)}%`:'—',model,updated,failure:failureInfo,logs,cancelRequested:job.cancel_requested===true||lifecycle.cancel_requested===true||cancelled};
 }
 function renderLifecycle(data){
   const stageEl=$('lifecycleStage');
@@ -1344,23 +2050,46 @@ function renderLifecycle(data){
   stageEl.className='status'+(state.stage==='READY'?'':(state.stage==='FAILED'||state.stage==='CANCELLED')?' off':' wait');
   const modelEl=$('lifecycleModel'); if(modelEl) modelEl.textContent=state.model||'—';
   const elapsedEl=$('lifecycleElapsed'); if(elapsedEl) elapsedEl.textContent=formatDuration(state.elapsed);
+  const progressEl=$('lifecycleProgress'); if(progressEl) progressEl.textContent=state.progressText||(state.pct!=null?`${Math.round(state.pct)}%`:'—');
   const updatedEl=$('lifecycleUpdated'); if(updatedEl) updatedEl.textContent=state.updated?String(state.updated):'—';
   const barEl=$('lifecycleBar'); if(barEl) barEl.innerHTML=bars((state.pct==null?0:state.pct)/100,state.stage==='READY');
+  const failure=state.failure&&typeof state.failure==='object'?state.failure:null;
+  const failureLabel=failure&&failure.label?failure.label:'';
+  const failureEl=$('lifecycleFailure');
+  if(failureEl){
+    if(failureLabel&&(state.stage==='FAILED'||state.stage==='CANCELLED'||state.error)){
+      failureEl.textContent=failure.category&&failure.category!==failure.kind?`${failureLabel} · ${failure.category}`:failureLabel;
+      failureEl.dataset.kind=failure.kind||'generic';
+    }else{
+      failureEl.textContent='';
+      delete failureEl.dataset.kind;
+    }
+  }
   const errEl=$('lifecycleError');
   if(errEl){
     if(state.error){
       errEl.hidden=false;
       errEl.className='notice warn';
-      errEl.textContent=`${state.error}${state.hint?' · '+state.hint:''}`;
+      errEl.textContent=`${failureLabel?failureLabel+' · ':''}${state.error}${state.hint?' · '+state.hint:''}`;
     }else{
       errEl.hidden=true;
       errEl.textContent='';
     }
   }
+  const logsEl=$('lifecycleLogs');
+  if(logsEl){
+    const lines=Array.isArray(state.logs)?state.logs:[];
+    logsEl.innerHTML=lines.length
+      ? lines.map(line=>`<div class="runtime-log-line">${esc(line)}</div>`).join('')
+      : '<span class="detail">No runtime log lines reported.</span>';
+  }
   const cancel=$('cancelLoad');
   if(cancel) cancel.disabled=!state.active;
   const box=$('lifecycleBox');
-  if(box) box.dataset.stage=state.stage;
+  if(box){
+    box.dataset.stage=state.stage;
+    if(failureLabel) box.dataset.failure=failure.kind||'generic';
+  }
 }
 function benchmarkIsRunning(st){
   if(!st||st.unsupported) return false;
@@ -1368,6 +2097,59 @@ function benchmarkIsRunning(st){
   if(st.running===false) return false;
   const state=String(st.status||st.state||'').trim().toLowerCase();
   return !!state&&!['completed','complete','succeeded','success','failed','error','cancelled','canceled','idle','stopped'].includes(state);
+}
+function benchmarkEvidence(source){
+  const root=source&&typeof source==='object'?source:{};
+  const nested=root.result&&typeof root.result==='object'
+    ? root.result
+    : (root.summary&&typeof root.summary==='object'?root.summary:{});
+  const metrics=root.metrics&&typeof root.metrics==='object'?root.metrics:{};
+  const merged=Object.assign({},metrics,root,nested);
+  const placement=merged.placement&&typeof merged.placement==='object'?merged.placement:{};
+  const verification=String(firstPresentValue([
+    merged.placement_verification,placement.placement_verification,
+    nested.placement&&nested.placement.placement_verification,
+    metrics.placement_verification,merged.evidence_level,
+  ])||'').trim().toLowerCase();
+  const levelRaw=String(firstPresentValue([merged.benchmark_level,metrics.benchmark_level,nested.benchmark_level,merged.level])||'').trim().toLowerCase();
+  const diagnosticFlag=merged.diagnostic===true||metrics.diagnostic===true;
+  const certifiedFlag=merged.certified===true||metrics.certified===true;
+  const rankingFlag=firstBooleanValue([
+    merged.ranking_eligible,metrics.ranking_eligible,merged.ranking,
+    merged.rank_eligible,merged.eligible_for_ranking,
+    merged.profile_eligible,metrics.profile_eligible,
+  ]);
+  const placementMatch=firstBooleanValue([merged.placement_match,placement.placement_match]);
+  const runtimeVerified=verification==='runtime_verified'&&placementMatch!==false;
+  const runtimeObserved=runtimeVerified||verification==='runtime_memory_observed'||verification==='runtime_device_observed';
+  let code='uncertified';
+  let label='UNCERTIFIED';
+  let detail='No runtime placement evidence reported.';
+  if(levelRaw==='diagnostic'||diagnosticFlag){
+    code='diagnostic';
+    label='DIAGNOSTIC';
+    detail=runtimeObserved?`Runtime evidence ${verification||'observed'}; diagnostic run — not certified.`:'Diagnostic run — not certified.';
+  }else if(levelRaw==='certified'||certifiedFlag||rankingFlag===true){
+    if(runtimeVerified){
+      code='certified';
+      label='CERTIFIED';
+      detail='Runtime placement verified.';
+    }else{
+      code='uncertified';
+      label='UNCERTIFIED';
+      detail='Certification claimed without runtime_verified placement evidence.';
+    }
+  }else if(runtimeObserved){
+    code='diagnostic';
+    label='DIAGNOSTIC';
+    detail=`Runtime evidence ${verification}; diagnostic only — not certified.`;
+  }else{
+    code='uncertified';
+    label='UNCERTIFIED';
+    detail='No runtime placement evidence reported.';
+  }
+  const rankingEligible=code==='certified'&&rankingFlag!==false;
+  return {code,label,detail,verification,level:levelRaw,runtimeVerified,rankingEligible};
 }
 function renderBenchmarkRun(){
   const box=$('benchRunStatus');
@@ -1384,6 +2166,7 @@ function renderBenchmarkRun(){
     }else{
       const state=String(st.status||st.state||(st.running===true?'running':st.running===false?'idle':'unknown')).toUpperCase();
       const error=st.error||(st.ok===false?(st.message||'Benchmark failed.'):'');
+      const evidence=benchmarkEvidence(st);
       const parts=[`STATUS · ${state}`];
       if(st.message) parts.push(String(st.message));
       if(st.progress!=null&&st.progress!==''&&Number.isFinite(Number(st.progress))) parts.push(`progress ${Number(st.progress).toFixed(0)}%`);
@@ -1391,7 +2174,14 @@ function renderBenchmarkRun(){
       if(error) parts.push(`error: ${error}`);
       const failed=!!error||['FAILED','ERROR'].includes(state);
       const done=['COMPLETED','COMPLETE','SUCCEEDED','SUCCESS'].includes(state);
-      box.className='notice bench-run'+(failed?' warn':done?' good':'');
+      if(done){
+        parts.push(`evidence ${evidence.label}${evidence.code==='certified'?'':' · not certified'}`);
+        parts.push(evidence.detail);
+      }else if(evidence.code==='diagnostic'||evidence.code==='certified'){
+        parts.push(`evidence ${evidence.label}`);
+      }
+      const certifiedDone=done&&evidence.code==='certified';
+      box.className='notice bench-run'+(failed||(done&&!certifiedDone)?' warn':certifiedDone?' good':'');
       box.textContent=parts.join(' · ');
     }
   }
@@ -1430,7 +2220,11 @@ async function pollBenchmarkStatus(){
     const failed=benchmarkStatus.ok===false||benchmarkStatus.error||state==='failed'||state==='error';
     stopBenchmarkPoll();
     if(failed) log('BENCHMARK FAILED — '+(benchmarkStatus.error||benchmarkStatus.message||state||'error'),'warn');
-    else log('BENCHMARK — '+(benchmarkStatus.message||state||'finished'),'ok');
+    else {
+      const evidence=benchmarkEvidence(benchmarkStatus);
+      if(evidence.code==='certified') log('BENCHMARK — '+(benchmarkStatus.message||state||'finished')+' · '+evidence.label,'ok');
+      else log('BENCHMARK — '+(benchmarkStatus.message||state||'finished')+' · '+evidence.label+' (not certified)','warn');
+    }
     await refresh();
   }catch(err){
     benchmarkStatus={running:false,status:'error',error:String(err.message||err)};
@@ -1483,10 +2277,12 @@ function renderMachines(data){
     const lc=layerCount(m,layers);
     const title=m.unit_title||(m.mobile?'Mobile Unit':'Unit');
     const detail=[m.os,m.role].filter(Boolean).join(' · ')||'tailnet';
-    const lanOnline=Boolean(m.lan_online);
-    const tailscaleOnline=Boolean(m.tailscale_online);
+    const lanState=transportStateText(m.lan_online);
+    const tailscaleState=transportStateText(m.tailscale_online);
+    const lanOnline=lanState==='ONLINE';
+    const tailscaleOnline=tailscaleState==='ONLINE';
     const routeOnline=Boolean(m.online);
-    return `<tr class="${routeOnline?'':'offline'}"><td><div class="unit"><img class="avatar" src="${AVATAR}" alt=""><div><span class="unitname">${esc(m.name)}</span><span class="role">${esc(title)}</span><span class="detail">${esc(detail)}</span></div></div></td><td><div class="memory" title="${esc(memoryTitle)}">${freeKnown?gb(free).replace(' GB',''):'—'} <span>/ ${total?gb(total):'—'}</span></div>${total?bars(free/total,true):''}</td><td><div class="gpu">${esc(gpu.name)}${gpu.kind==='unified'?' <span class="gpu-tag">UNIFIED</span>':''}</div><span class="detail">${esc(gpu.note)}</span>${hardwareBreakdownHtml(m,data,role,hwEntries)}</td><td><div class="machine-health"><span class="${lanOnline?'peer-online':'peer-offline'}">LAN: ${lanOnline?'ONLINE':'OFFLINE'}</span><span class="${tailscaleOnline?'peer-online':'peer-offline'}">TAILSCALE: ${tailscaleOnline?'ONLINE':'OFFLINE'}</span><span class="${rpcReady?'worker-ready':'worker-down'}" title="${esc(String(watch.detail||''))}">${esc(workerLabel)}</span></div><div class="layers">${esc(role.label)}${lc!=null?' · '+lc+' L':''}</div></td></tr>`;
+    return `<tr class="${routeOnline?'':'offline'}"><td><div class="unit"><img class="avatar" src="${AVATAR}" alt=""><div><span class="unitname">${esc(m.name)}</span><span class="role">${esc(title)}</span><span class="detail">${esc(detail)}</span></div></div></td><td><div class="memory" title="${esc(memoryTitle)}">${freeKnown?gb(free).replace(' GB',''):'Not measured'} <span>/ ${total?gb(total):'—'}</span></div>${total?bars(free/total,true):''}</td><td><div class="gpu">${esc(gpu.name)}${gpu.kind==='unified'?' <span class="gpu-tag">UNIFIED</span>':''}</div><span class="detail">${esc(gpu.note)}</span>${hardwareBreakdownHtml(m,data,role,hwEntries)}</td><td><div class="machine-health"><span class="${lanOnline?'peer-online':lanState==='OFFLINE'?'peer-offline':'peer-unknown'}">LAN: ${lanState}</span><span class="${tailscaleOnline?'peer-online':tailscaleState==='OFFLINE'?'peer-offline':'peer-unknown'}">TAILSCALE: ${tailscaleState}</span><span class="${rpcReady?'worker-ready':'worker-down'}" title="${esc(String(watch.detail||''))}">${esc(workerLabel)}</span></div><div class="layers">${esc(role.label)}${lc!=null?' · '+lc+' L':''}</div>${workerTelemetryHtml(m,data,role)}</td></tr>`;
   }).join('')||'<tr><td colspan="4"><span class="detail">No machines reported.</span></td></tr>';
   $('workerCount').textContent=`${up} / ${machines.length} READY`;
   $('chips').innerHTML=machines.map(m=>{
@@ -1591,7 +2387,7 @@ function fillBenchDl(el, block, keys){
   if(!el) return;
   el.innerHTML=keys.map(([k,label])=>{
     const v=block&&block[k];
-    const text=v==null||v===''?pending():esc(typeof v==='number'?String(Number(v).toFixed(v>=10?1:3)):String(v));
+    const text=v==null||v===''?'<span class="pending">Not measured</span>':esc(typeof v==='number'?String(Number(v).toFixed(v>=10?1:3)):String(v));
     return `<dt>${esc(label)}</dt><dd>${text}</dd>`;
   }).join('');
 }
@@ -1721,13 +2517,13 @@ function measuredMetric(value){
   return value!=null&&value!==''&&Number.isFinite(Number(value));
 }
 function benchmarkMetricCell(value){
-  return measuredMetric(value)?esc(displayNumber(value)):'<span class="pending">—</span>';
+  return measuredMetric(value)?esc(displayNumber(value)):'<span class="pending">Not measured</span>';
 }
 function renderBenchmarkHistory(data){
   const history=Array.isArray(data.benchmark_history)?data.benchmark_history:null;
   if(history==null){
     $('benchmarkHistoryCount').textContent='History unavailable';
-    $('benchmarkHistory').innerHTML='<tr><td colspan="6" class="history-empty">Benchmark history is not reported.</td></tr>';
+    $('benchmarkHistory').innerHTML='<tr><td colspan="8" class="history-empty">Benchmark history is not reported.</td></tr>';
     return;
   }
   const measured=history.filter(item=>{
@@ -1737,18 +2533,20 @@ function renderBenchmarkHistory(data){
   const unmeasured=history.length-measured.length;
   if(!history.length){
     $('benchmarkHistoryCount').textContent='0 reported runs';
-    $('benchmarkHistory').innerHTML='<tr><td colspan="6" class="history-empty">No benchmark runs reported.</td></tr>';
+    $('benchmarkHistory').innerHTML='<tr><td colspan="8" class="history-empty">No benchmark runs reported.</td></tr>';
     return;
   }
   if(!measured.length){
     $('benchmarkHistoryCount').textContent=`0 measured · ${unmeasured} load-only`;
-    $('benchmarkHistory').innerHTML=`<tr><td colspan="6" class="history-empty">${unmeasured} recorded model ${unmeasured===1?'load has':'loads have'} no performance measurements yet. Measured TTFT, prefill, decode, and E2E runs will appear here once a benchmark reports them.</td></tr>`;
+    $('benchmarkHistory').innerHTML=`<tr><td colspan="8" class="history-empty">${unmeasured} recorded model ${unmeasured===1?'load has':'loads have'} no performance measurements yet. Measured TTFT, prefill, decode, and E2E runs will appear here once a benchmark reports them.</td></tr>`;
     return;
   }
   $('benchmarkHistoryCount').textContent=`${measured.length} measured${unmeasured?` · ${unmeasured} load-only`:''}`;
   $('benchmarkHistory').innerHTML=measured.map(item=>{
     const run=item&&typeof item==='object'?item:{};
-    return `<tr><td>${esc(run.created_at==null?'—':String(run.created_at))}</td><td>${esc(run.config_id==null?'—':String(run.config_id))}</td><td>${benchmarkMetricCell(run.ttft_ms)}</td><td>${benchmarkMetricCell(run.prefill_tok_s)}</td><td>${benchmarkMetricCell(run.decode_tok_s)}</td><td>${benchmarkMetricCell(run.e2e_s)}</td></tr>`;
+    const evidence=benchmarkEvidence(run);
+    const ranking=evidence.rankingEligible?'Eligible':'Not eligible';
+    return `<tr class="benchmark-row ${esc(evidence.code)}"><td>${esc(run.created_at==null?'—':String(run.created_at))}</td><td>${esc(run.config_id==null?'—':String(run.config_id))}</td><td>${benchmarkMetricCell(run.ttft_ms)}</td><td>${benchmarkMetricCell(run.prefill_tok_s)}</td><td>${benchmarkMetricCell(run.decode_tok_s)}</td><td>${benchmarkMetricCell(run.e2e_s)}</td><td><span class="benchmark-evidence ${esc(evidence.code)}" title="${esc(evidence.detail)}">${esc(evidence.label)}</span></td><td>${esc(ranking)}</td></tr>`;
   }).join('');
 }
 
@@ -1935,6 +2733,7 @@ function loadedLayersFromRuntime(data){
   return firstNumber(actual.n_layers,actual.total_layers,llama.actual_layers);
 }
 function previewDeployReady(){
+  if(!backendReleaseReady()) return false;
   const sel=factorySelection();
   if(!sel.model) return false;
   if(previewState.loading===true||previewState.stale===true) return false;
@@ -1948,13 +2747,165 @@ function previewDeployReady(){
   if(data.capacity&&data.capacity.sufficient===false) return false;
   return true;
 }
-function previewDeviceRow(device, excluded, index){
+function previewDeviceKey(device,index){
+  if(!device||typeof device!=='object') return 'idx:'+index;
+  const key=device.device_key||device.persistent_device_key||device.backend_id||device.id||device.endpoint||device.address||device.name||device.label;
+  return key!=null&&String(key).trim()?String(key).trim():'idx:'+index;
+}
+function previewMergeDevice(existing,incoming){
+  const out=Object.assign({},existing||{});
+  for(const [key,value] of Object.entries(incoming||{})){
+    if(out[key]===undefined||out[key]===null||out[key]==='') out[key]=value;
+  }
+  if(incoming&&incoming.excluded===true) out.excluded=true;
+  return out;
+}
+function previewCollectDevices(preview,plan,data){
+  const entries=[];
+  const byKey=new Map();
+  const add=(item,excluded)=>{
+    if(typeof item==='string') item={name:item};
+    if(!item||typeof item!=='object') return;
+    const raw=Object.assign({},item);
+    const key=previewDeviceKey(raw,entries.length);
+    const flagged=excluded===true||raw.excluded===true;
+    if(byKey.has(key)){
+      const entry=entries[byKey.get(key)];
+      entry.device=previewMergeDevice(entry.device,raw);
+      entry.excluded=entry.excluded||flagged;
+    }else{
+      byKey.set(key,entries.length);
+      entries.push({device:raw,excluded:flagged,key});
+    }
+  };
+  const addList=(list,excluded)=>{if(Array.isArray(list)) list.forEach(item=>add(item,excluded));};
+  addList(plan&&plan.devices,false);
+  addList(plan&&plan.predicted_devices,false);
+  addList(plan&&plan.candidates,false);
+  addList(plan&&plan.unselected,false);
+  addList(plan&&plan.unselected_devices,false);
+  addList(plan&&plan.excluded,true);
+  addList(preview&&preview.devices,false);
+  addList(preview&&preview.predicted_devices,false);
+  addList(preview&&preview.available_devices,false);
+  addList(preview&&preview.devices_available,false);
+  addList(preview&&preview.all_devices,false);
+  addList(preview&&preview.all,false);
+  addList(preview&&preview.devices_all,false);
+  addList(preview&&preview.candidates,false);
+  addList(preview&&preview.unselected,false);
+  addList(preview&&preview.unselected_devices,false);
+  addList(preview&&preview.standby,false);
+  addList(preview&&preview.inventory,false);
+  addList(preview&&preview.excluded,true);
+  addList(preview&&preview.excluded_devices,true);
+  addList(data&&data.excluded_devices,true);
+  return entries;
+}
+function runtimeActualDevices(data){
+  const llama=data&&data.llama&&typeof data.llama==='object'?data.llama:{};
+  const actual=(llama.actual_allocation&&typeof llama.actual_allocation==='object')
+    ? llama.actual_allocation
+    : (llama.actual&&typeof llama.actual==='object'?llama.actual:{});
+  const rows=[];
+  const addList=(list)=>{
+    if(!Array.isArray(list)) return;
+    for(const row of list){if(row&&typeof row==='object') rows.push(row);}
+  };
+  addList(actual.devices);
+  addList(llama.actual_devices);
+  if(llama.actual_split&&typeof llama.actual_split==='object') addList(llama.actual_split.devices);
+  if(llama.actual&&typeof llama.actual==='object'&&llama.actual!==actual) addList(llama.actual.devices);
+  const observed=firstBooleanValue([actual.layers_observed,llama.layers_observed]);
+  const verification=String(llama.placement_verification||actual.verification||'').trim().toLowerCase();
+  const unverified=llama.running===false||llama.placement_match===false||verification==='runtime_mismatch'||observed===false;
+  return {rows,unverified};
+}
+function previewActualRow(device,actualInfo){
+  if(!actualInfo||!Array.isArray(actualInfo.rows)||!actualInfo.rows.length) return null;
+  const keys=[device.device_key,device.persistent_device_key,device.backend_id,device.id,device.endpoint,device.address,device.name,device.label]
+    .filter(value=>value!==undefined&&value!==null&&String(value).trim()!=='')
+    .map(value=>String(value).trim().toLowerCase());
+  if(!keys.length) return null;
+  for(const row of actualInfo.rows){
+    const rowKeys=[row.device_key,row.persistent_device_key,row.backend_id,row.id,row.endpoint,row.address,row.name,row.label]
+      .filter(value=>value!==undefined&&value!==null&&String(value).trim()!=='')
+      .map(value=>String(value).trim().toLowerCase());
+    if(rowKeys.some(key=>keys.includes(key))) return row;
+  }
+  return null;
+}
+function previewPercentText(layers,share,nLayers){
+  const shareValue=finiteHardwareNumber(share);
+  if(shareValue!==null){
+    const pct=shareValue>=0&&shareValue<=1?shareValue*100:shareValue;
+    return pct.toFixed(1)+'%';
+  }
+  const layerValue=finiteHardwareNumber(layers);
+  const total=positiveHardwareNumber(nLayers);
+  if(layerValue!==null&&total!==null) return ((layerValue/total)*100).toFixed(1)+'%';
+  return 'Not measured';
+}
+function previewStatusInfo(device,excluded,mobile){
   const d=device&&typeof device==='object'?device:{};
-  const kind=String(d.kind||d.type||d.device_kind||'');
-  const mobile=d.mobile===true||/mobile|phone|android|ios/i.test(kind);
+  const code=String(d.code||d.exclusion_code||d.reason_code||'').trim().toLowerCase();
+  let reason=firstTextField([d.exclusion_reason,d.excluded_reason,d.reason,d.message,d.detail]);
+  const protocol=d.protocol&&typeof d.protocol==='object'?d.protocol:{};
+  const protoStatus=String(d.protocol_status||protocol.status||'').trim().toLowerCase();
+  const detected=firstPresentValue([protocol.detected,protocol.worker_protocol,protocol.detected_protocol,d.rpc_protocol,d.detected_protocol]);
+  const requiredRaw=firstPresentValue([protocol.required,protocol.expected_protocol,protocol.required_protocol,d.expected_protocol,d.required_protocol]);
+  const protocolMismatch=protocol.mismatch===true||protocol.compatible===false||d.protocol_mismatch===true||/rpc_protocol_mismatch|protocol_mismatch|not_compatible/.test(code)||/mismatch|incompatible|failed/.test(protoStatus)||/rpc\s*\d+\s*detected|protocol mismatch|rpc protocol|handshake/i.test(reason);
+  if(protocolMismatch) reason=rpcMismatchReason(detected,requiredRaw||DEFAULT_RPC_REQUIRED_PROTOCOL(),reason);
+  const combined=(code+' '+reason+' '+protoStatus).toLowerCase();
+  const participation=String(d.participation||'').trim().toLowerCase();
+  const selectedFalse=d.selected===false||/not selected|unsched/.test(participation);
+  const isExcluded=excluded===true||d.excluded===true||d.qualified===false||/excluded/.test(participation);
+  const policyDisabled=/mobile_rpc_disabled/.test(code)||/mobile rpc placement paused/i.test(reason);
+  let label='planned';
+  let cls='planned';
+  if(protocolMismatch){label='not compatible';cls='not-compatible';}
+  else if(selectedFalse||code==='not_selected'||/^not selected/.test(reason.toLowerCase())){label='not selected';cls='not-selected';}
+  else if(policyDisabled){label='excluded';cls='excluded';}
+  else if(/memory limited|memory_not_verified/.test(code)||/out of memory|\boom\b|insufficient|\bmemory\b|deficit|does not fit|capacity exceeded|failed to allocate|allocation fail/.test(combined)){label='memory limited';cls='memory-limited';}
+  else if(/qualif|unqualified|candidate/.test(code)||/qualification required|not qualified|awaiting qualification|unqualified|candidate/.test(combined)){label='not qualified';cls='not-qualified';}
+  else if(isExcluded){label=mobile&&d.qualified!==true?'not qualified':'excluded';cls=label==='not qualified'?'not-qualified':'excluded';}
+  else if(mobile&&d.qualified===false){label='not qualified';cls='not-qualified';}
+  else{
+    const statusRaw=String(d.status||d.participation||'').trim().toLowerCase();
+    if(statusRaw&&/serving|standby|planned|scheduled|selected|excluded|not selected/.test(statusRaw)){
+      label=statusRaw==='scheduled'?'planned':statusRaw;
+    }
+    cls=label==='serving'||label==='planned'?'serving':label==='standby'?'standby':'';
+  }
+  if(!reason&&label==='not compatible') reason=rpcMismatchReason(detected,requiredRaw||DEFAULT_RPC_REQUIRED_PROTOCOL(),'');
+  return {label,cls,reason};
+}
+function previewDeviceRow(device, excluded, index, ctx){
+  const context=ctx&&typeof ctx==='object'?ctx:{};
+  const d=device&&typeof device==='object'?device:{};
+  const kind=String(d.kind||d.type||d.device_kind||d.device_type||'');
+  const mobile=d.mobile===true||d.phone===true||/mobile|phone|android|ios|ipad|iphone/i.test(kind+' '+String(d.os||d.platform||''));
   const label=String(d.name||d.label||d.id||d.endpoint||('device '+(index+1)));
   const detail=[d.id!=null&&String(d.id)!==label?String(d.id):'',d.endpoint?String(d.endpoint):''].filter(Boolean).join(' · ');
-  const layers=d.layers!=null&&d.layers!==''?String(d.layers):'—';
+  const predictedLayers=finiteHardwareNumber(firstPresentValue([d.predicted_layers,d.planned_layers,d.layers]));
+  const predictedShare=finiteHardwareNumber(d.share);
+  const nLayers=positiveHardwareNumber(context.nLayers);
+  const predictedPct=previewPercentText(predictedLayers,predictedShare,nLayers);
+  const predictedCell=predictedLayers!==null?`${predictedLayers} L · ${predictedPct}`:(predictedShare!==null?predictedPct:'Not measured');
+  const actualInfo=context.actualInfo||null;
+  const actualRow=previewActualRow(d,actualInfo);
+  const actualUnverified=!!(actualInfo&&actualInfo.unverified===true);
+  let actualLayers=null;
+  let actualShare=null;
+  if(!actualUnverified){
+    if(actualRow) actualLayers=finiteHardwareNumber(firstPresentValue([actualRow.actual_layers,actualRow.layers]));
+    if(actualLayers===null) actualLayers=finiteHardwareNumber(d.actual_layers);
+    if(actualRow) actualShare=finiteHardwareNumber(firstPresentValue([actualRow.actual_share,actualRow.share]));
+    if(actualShare===null) actualShare=finiteHardwareNumber(d.actual_share);
+    if(actualLayers===null&&d.layers_observed===false) actualLayers=null;
+  }
+  const actualPct=previewPercentText(actualLayers,actualShare,nLayers);
+  const actualCell=actualUnverified?'Not measured (unverified)':(actualLayers!==null?`${actualLayers} L · ${actualPct}`:(actualShare!==null?actualPct:'Not measured'));
   const range=d.layer_range!=null&&d.layer_range!==''
     ? String(d.layer_range)
     : ((d.layers_start!=null||d.layers_end!=null)?`${d.layers_start==null?'?':d.layers_start}-${d.layers_end==null?'?':d.layers_end}`:'—');
@@ -1962,17 +2913,68 @@ function previewDeviceRow(device, excluded, index){
   const weight=weightValue!=null?mib(weightValue):'—';
   const remaining=firstNumber(d.usable_mib,d.remaining_mib,d.free_mib);
   const remainingText=remaining!=null?mib(remaining):'—';
-  let status;
-  if(excluded){
-    const reason=d.reason||d.excluded_reason||d.message||'';
-    const needsQualification=mobile||/qualification|handshake|mobile|phone/i.test(reason);
-    status=(needsQualification?'RPC QUALIFICATION REQUIRED':'EXCLUDED')+(reason?' · '+String(reason):'');
-  }else if(mobile){
-    status='MOBILE · RPC qualification required';
-  }else{
-    status=String(d.status||d.role||'PLANNED');
+  const statusInfo=previewStatusInfo(d,excluded,mobile);
+  if(!statusInfo.reason&&statusInfo.label==='not qualified'&&mobile) statusInfo.reason='RPC qualification required';
+  const statusHtml=`<span class="placement-status ${esc(statusInfo.cls)}">${esc(statusInfo.label)}</span>${statusInfo.reason?` · ${esc(statusInfo.reason)}`:''}`;
+  const modelPctHtml=predictedPct!=='Not measured'?esc(predictedPct):'<span class="pending">Not measured</span>';
+  return `<tr class="${excluded?'excluded-row':''}"><td><b>${esc(label)}</b>${detail?`<br><span class="detail">${esc(detail)}</span>`:''}</td><td>${esc(kind||'—')}</td><td>${esc(predictedCell)}</td><td>${esc(actualCell)}</td><td>${esc(range)}</td><td>${esc(weight)}</td><td>${esc(remainingText)}</td><td>${modelPctHtml}</td><td>${statusHtml}</td></tr>`;
+}
+function previewMobilePolicyInfo(data,preview,plan){
+  const candidates=[
+    preview&&preview.mobile_policy,
+    preview&&preview.mobile_rpc_policy,
+    preview&&preview.capacity&&preview.capacity.mobile_policy,
+    preview&&preview.capacity&&preview.capacity.mobile_rpc_policy,
+    plan&&plan.mobile_policy,
+    plan&&plan.mobile_rpc_policy,
+    data&&data.mobile_policy,
+    data&&data.mobile_rpc_policy,
+    data&&data.memory_accounting&&data.memory_accounting.mobile_rpc_policy,
+    data&&data.memory_accounting&&data.memory_accounting.mobile_policy,
+  ];
+  const merged={};
+  for(const candidate of candidates){
+    if(!candidate||typeof candidate!=='object'||Array.isArray(candidate)) continue;
+    for(const [key,value] of Object.entries(candidate)){
+      if(value!==undefined&&value!==null&&merged[key]===undefined) merged[key]=value;
+    }
   }
-  return `<tr class="${excluded?'excluded-row':''}"><td><b>${esc(label)}</b>${detail?`<br><span class="detail">${esc(detail)}</span>`:''}</td><td>${esc(kind||'—')}</td><td>${esc(layers)}</td><td>${esc(range)}</td><td>${esc(weight)}</td><td>${esc(remainingText)}</td><td>${esc(status)}</td></tr>`;
+  const enabled=firstBooleanValue([
+    merged.enabled,merged.mobile_rpc_enabled,
+    preview&&preview.mobile_rpc_enabled,plan&&plan.mobile_rpc_enabled,data&&data.mobile_rpc_enabled,
+  ]);
+  const overhead=firstNumber(
+    merged.worker_overhead_mib,merged.mobile_worker_overhead_mib,
+    preview&&preview.mobile_worker_overhead_mib,preview&&preview.worker_overhead_mib,
+    plan&&plan.mobile_worker_overhead_mib,data&&data.mobile_worker_overhead_mib,
+  );
+  const source=firstTextField([merged.overhead_source,merged.mobile_worker_overhead_source,preview&&preview.mobile_worker_overhead_source,data&&data.mobile_worker_overhead_source]);
+  const disabledReason=firstTextField([merged.disabled_reason,merged.reason,preview&&preview.mobile_disabled_reason,data&&data.mobile_disabled_reason]);
+  const present=enabled!==null||overhead!==null||!!source||!!disabledReason||Object.keys(merged).length>0;
+  return {present,enabled,overhead,source,disabledReason};
+}
+function previewSplitSummaryText(entries,actualInfo,nLayers){
+  const predicted=entries.filter(entry=>!entry.excluded).map(entry=>{
+    const d=entry.device;
+    const layers=finiteHardwareNumber(firstPresentValue([d.predicted_layers,d.planned_layers,d.layers]));
+    const share=finiteHardwareNumber(d.share);
+    const pct=previewPercentText(layers,share,nLayers);
+    const name=String(d.name||d.label||d.id||d.endpoint||'device');
+    return `${name} ${layers!==null?layers+' L':''}${pct!=='Not measured'?(layers!==null?' ('+pct+')':' '+pct):''}`.trim();
+  }).filter(Boolean);
+  let actualText='Not measured';
+  if(actualInfo&&actualInfo.unverified===true) actualText='Not measured (unverified)';
+  else if(actualInfo&&Array.isArray(actualInfo.rows)&&actualInfo.rows.length){
+    const parts=actualInfo.rows.map(row=>{
+      const layers=finiteHardwareNumber(firstPresentValue([row.actual_layers,row.layers]));
+      const share=finiteHardwareNumber(firstPresentValue([row.actual_share,row.share]));
+      const pct=previewPercentText(layers,share,nLayers);
+      const name=String(row.name||row.label||row.id||row.endpoint||'device');
+      return `${name} ${layers!==null?layers+' L':''}${pct!=='Not measured'?(layers!==null?' ('+pct+')':' '+pct):''}`.trim();
+    }).filter(Boolean);
+    if(parts.length) actualText=parts.join(', ');
+  }
+  return `Predicted split: ${predicted.length?predicted.join(', '):'Not measured'} · Actual split: ${actualText}`;
 }
 function looksLikePreview(data){
   return !!(data&&typeof data==='object'&&('plan' in data||'capacity' in data||'fingerprint' in data||'computed_at' in data||'available' in data));
@@ -1985,7 +2987,7 @@ function syncFactoryButtons(data){
   const pick=gguf.find(m=>m&&sel&&String(m.id)===String(sel.value));
   const busy=!!(data.job&&data.job.running)||jobBusy;
   const deployReady=previewDeployReady();
-  if($('deploy')) $('deploy').disabled=busy||!deployReady||!sel||!sel.value||(pick&&pick.ready===false);
+  if($('deploy')) $('deploy').disabled=busy||!deployReady||!backendReleaseReady()||!sel||!sel.value||(pick&&pick.ready===false);
   if($('unload')) $('unload').disabled=busy||!llama.running;
   if($('optimize')) $('optimize').disabled=busy||previewState.loading===true;
   ['model','strategy','auto','ctx'].forEach(id=>{const el=$(id);if(el)el.disabled=busy;});
@@ -2073,13 +3075,16 @@ function renderModelFactory(data){
   if(loadedBar) loadedBar.innerHTML=bars(loadedCount!=null&&modelLayerCount?Math.min(1,loadedCount/Math.max(modelLayerCount,1)):(loadedCount!=null?1:0),true);
   const machines=Array.isArray(data.machines)?data.machines:[];
   const roles=machines.map(machine=>roleForMachine(machine,data));
-  const previewDevices=preview?(Array.isArray(plan.devices)?plan.devices:(Array.isArray(preview.devices)?preview.devices:[])):[];
-  const excludedList=preview?(Array.isArray(plan.excluded)?plan.excluded:(Array.isArray(preview.excluded)?preview.excluded:[])):[];
+  const previewEntries=previewCollectDevices(preview,plan,data);
+  const actualInfo=runtimeActualDevices(data);
+  const placementNLayers=firstNumber(plan&&plan.n_layers,model&&model.n_layers);
+  const previewDevices=previewEntries.filter(entry=>!entry.excluded).map(entry=>entry.device);
+  const excludedList=previewEntries.filter(entry=>entry.excluded).map(entry=>entry.device);
   let discovered=machines.length;
-  if(!discovered&&preview) discovered=previewDevices.length+excludedList.length;
+  if(!discovered&&(preview||plan)) discovered=previewDevices.length+excludedList.length;
   let rpcEligible=roles.filter(role=>role.label==='SERVING'||role.label==='STANDBY').length;
   let candidates=roles.filter(role=>role.label==='CANDIDATE').length;
-  if(!machines.length&&preview){rpcEligible=previewDevices.length;candidates=excludedList.length;}
+  if(!machines.length&&(preview||plan)){rpcEligible=previewDevices.length;candidates=excludedList.length;}
   const setCap=(id,value)=>{const el=$(id);if(el)el.textContent=value==null||value===''?'—':String(value);};
   if(calculating){
     ['capDiscovered','capRpcEligible','capCandidates','capAllocatable','capWeights','capKv','capComputeBuffers','capSafetyReserve','capDeficit','capStatus'].forEach(id=>setCap(id,'Calculating...'));
@@ -2117,27 +3122,32 @@ function renderModelFactory(data){
   const previewBody=$('placementPreviewBody');
   if(previewBody){
     if(calculating){
-      previewBody.innerHTML='<tr><td colspan="7" class="history-empty">Calculating...</td></tr>';
+      previewBody.innerHTML='<tr><td colspan="9" class="history-empty">Calculating...</td></tr>';
     }else{
       const rows=[];
-      previewDevices.forEach((device,index)=>{if(device&&typeof device==='object') rows.push(previewDeviceRow(device,false,index));});
-      excludedList.forEach((entry,index)=>{
-        const row=entry&&typeof entry==='object'?entry:{name:String(entry==null?'':entry),reason:''};
-        rows.push(previewDeviceRow(row,true,index));
-      });
+      const rowCtx={actualInfo,nLayers:placementNLayers};
+      previewEntries.forEach((entry,index)=>rows.push(previewDeviceRow(entry.device,entry.excluded,index,rowCtx)));
       previewBody.innerHTML=rows.length
         ? rows.join('')
-        : `<tr><td colspan="7" class="history-empty">${esc(previewState.error||(preview?'No placement devices reported.':(sel.model?'Placement preview unavailable.':'No model selected.')))}</td></tr>`;
+        : `<tr><td colspan="9" class="history-empty">${esc(previewState.error||(preview||plan?'No placement devices reported.':(sel.model?'Placement preview unavailable.':'No model selected.')))}</td></tr>`;
     }
   }
   const excludedEl=$('placementExcluded');
   if(excludedEl){
     if(calculating){
       excludedEl.textContent='';
-    }else if(excludedList.length){
-      excludedEl.textContent=`Excluded (${excludedList.length}) · RPC qualification required for non-RPC/mobile devices: ${excludedList.map(entry=>esc(entry&&typeof entry==='object'?(entry.name||entry.label||entry.id||entry.endpoint||'device'):String(entry||'device'))).join(', ')}`;
+    }else if(previewEntries.length){
+      const parts=previewEntries.map(entry=>{
+        const d=entry.device||{};
+        const kind=String(d.kind||d.type||d.device_kind||'');
+        const mobile=d.mobile===true||d.phone===true||/mobile|phone|android|ios|ipad|iphone/i.test(kind+' '+String(d.os||d.platform||''));
+        const status=previewStatusInfo(d,entry.excluded,mobile);
+        const name=String(d.name||d.label||d.id||d.endpoint||'device');
+        return `${name}: ${status.label}${status.reason?' · '+status.reason:''}`;
+      });
+      excludedEl.textContent=`Device placement status (${previewEntries.length}): ${parts.join(' | ')}`;
     }else{
-      excludedEl.textContent='Excluded or mobile devices require RPC qualification before placement.';
+      excludedEl.textContent='No placement devices reported.';
     }
   }
   const warningsBox=$('placementWarnings');
@@ -2165,6 +3175,24 @@ function renderModelFactory(data){
       previewMeta.textContent='Placement preview API unavailable; legacy scheduler selected.';
     }else{
       previewMeta.textContent='Placement preview not loaded.';
+    }
+  }
+  const splitEl=$('placementSplitSummary');
+  if(splitEl){
+    if(calculating) splitEl.textContent='Calculating predicted and actual splits...';
+    else splitEl.textContent=previewSplitSummaryText(previewEntries,actualInfo,placementNLayers);
+  }
+  const policyEl=$('placementMobilePolicy');
+  if(policyEl){
+    const policy=previewMobilePolicyInfo(data,preview,plan);
+    if(policy.present){
+      const bits=[`Mobile RPC policy: ${policy.enabled===true?'ENABLED':policy.enabled===false?'DISABLED':'UNKNOWN'}`];
+      bits.push(`Worker overhead ${policy.overhead!=null?mib(policy.overhead):'Not reported'}`);
+      if(policy.source) bits.push('source '+policy.source);
+      if(policy.disabledReason) bits.push(policy.disabledReason);
+      policyEl.textContent=bits.join(' · ');
+    }else{
+      policyEl.textContent='Mobile RPC policy: Not reported.';
     }
   }
   const job=data.job&&typeof data.job==='object'?data.job:{};
@@ -2484,7 +3512,7 @@ function renderDeploy(data){
   }
   const busy=!!(data.job&&data.job.running)||jobBusy;
   const deployReady=previewDeployReady();
-  $('deploy').disabled=busy||!deployReady||!sel.value||(pick&&pick.ready===false);
+  $('deploy').disabled=busy||!deployReady||!backendReleaseReady()||!sel.value||(pick&&pick.ready===false);
   $('unload').disabled=busy||!llama.running;
   $('optimize').disabled=busy||previewState.loading===true;
   $('model').disabled=busy;
@@ -3170,8 +4198,9 @@ async function refresh(){
     }
     lastState=data;
     renderAuth(data);
-    renderBackendRelease(data);
-    const transport=String(data.backend_info&&data.backend_info.transport_mode||'auto').toUpperCase();
+    await refreshBackendRelease(data);
+    const releaseInfo=backendReleaseState&&backendReleaseState.info?backendReleaseState.info:null;
+    const transport=String((releaseInfo&&releaseInfo.transport_mode)||(data.backend_info&&data.backend_info.transport_mode)||'auto').toUpperCase();
     $('heroStatus').textContent=`${data.online||0} OF ${data.total_machines||0} ${transport} DEVICES ONLINE`;
     $('footerStatus').textContent=data.error?('SERVER CHECK FAILED · '+data.error):`LIVE CLUSTER · ${(data.updated||'—')}`;
     renderMetrics(data);
@@ -3196,10 +4225,13 @@ async function refresh(){
     if(data.job&&data.job.running===true) scheduleDeploymentHistoryPoll();
   }catch(err){
     $('footerStatus').textContent='LIVE CLUSTER · REFRESH FAILED';
+    backendReleaseState={status:'failed',ok:false,info:null,reasons:[String(err&&err.message||err||'Unable to read /api/state.')]};
     const release=$('backendRelease');
-    release.innerHTML=`<strong>BACKEND RELEASE CHECK FAILED</strong> · Unable to read /api/state; release and source freshness cannot be verified.`;
-    release.classList.add('warn');
+    release.innerHTML=`<strong>BACKEND RELEASE FAILED</strong> · Unable to read /api/state; ${esc(String(err&&err.message||err||'release and source freshness cannot be verified.'))}`;
+    release.className='backend-release warn';
+    release.dataset.releaseState='failed';
     release.hidden=false;
+    if($('deploy')) $('deploy').disabled=true;
     renderWorkerMonitor({});
     renderAllocationCompare({});
     renderBenchmarkHistory({});
@@ -3285,6 +4317,14 @@ $('optimize').onclick=async()=>{
 };
 $('deploy').onclick=async()=>{
   if(jobBusy) return;
+  if(!backendReleaseReady()){
+    const detail=Array.isArray(backendReleaseState&&backendReleaseState.reasons)&&backendReleaseState.reasons.length
+      ?' '+backendReleaseState.reasons.join(' ')
+      :'';
+    showFactoryError('Deployment blocked: BACKEND RELEASE FAILED.'+detail,'warn');
+    log('DEPLOY BLOCKED — BACKEND RELEASE FAILED','warn');
+    return;
+  }
   const selection=factorySelection();
   if(!selection.model){
     showFactoryError('Select a model before deploying.','warn');
@@ -3650,12 +4690,12 @@ $('btnRecovery').onclick=()=>{
 $('btnLogs').onclick=()=>{
   setView('diag');
   const llama=(lastState&&lastState.llama)||{};
-  const tail=llama.log_tail||[];
+  const tail=runtimeLogLines(lastState||{});
   if(tail.length){
-    log('—— llama log_tail ——');
+    log('—— runtime log_tail / allocation_log ——');
     tail.slice(-12).forEach(line=>log(String(line)));
   } else {
-    log('LOGS — opened Diagnostics (llama.log_tail empty / pending)','warn');
+    log('LOGS — opened Diagnostics (llama.log_tail / allocation_log empty / pending)','warn');
   }
 };
 

@@ -113,25 +113,34 @@ def normalize_schedule_mode(
     return default
 
 
-def phone_quota_percent(qualified_phones: int) -> int:
+def phone_quota_percent(
+    qualified_phones: int,
+    environ: Mapping[str, Any] | None = None,
+) -> int | float:
     """Per-phone mandatory minimum percentage for ``qualified_phones``."""
-    count = max(0, int(qualified_phones))
-    if count <= 0:
-        return 0
-    if count <= 2:
-        return PHONE_QUOTA_PERCENT_SINGLE_OR_PAIR
-    return PHONE_QUOTA_PERCENT_MULTI
+    return mobile_rpc_policy.mobile_min_layer_share_percent(
+        qualified_phones, environ
+    )
 
 
-def phone_minimum_layers(qualified_phones: int, n_layers: int) -> int:
-    """Mandatory minimum whole layers per qualified phone (rounded UP)."""
+def phone_minimum_layers(
+    qualified_phones: int,
+    n_layers: int,
+    environ: Mapping[str, Any] | None = None,
+) -> int:
+    """Mandatory minimum whole layers per qualified phone (rounded UP).
+
+    Qualified phones always receive at least one layer when the model has
+    layers, so a configured zero share can never produce a zero-layer slot.
+    """
     count = max(0, int(qualified_phones))
     layers = max(0, int(n_layers))
     if count <= 0 or layers <= 0:
         return 0
-    percent = phone_quota_percent(count)
-    # Integer ceiling avoids floating-point boundary mistakes (e.g. 40 * 15%).
-    return (layers * percent + 99) // 100
+    minimum = mobile_rpc_policy.mobile_min_layer_share_layers(
+        count, layers, environ
+    )
+    return max(1, minimum)
 
 
 # Backwards-friendly aliases used by tests/callers describing the same rule.
@@ -1699,11 +1708,27 @@ def _assemble_plan(
     else:
         total_budget = None
 
+    mobile_slot_count = sum(
+        1
+        for slot in annotated_slots
+        if isinstance(slot.sample_provenance, Mapping)
+        and bool(slot.sample_provenance.get("mobile"))
+    )
+    mobile_share = (
+        mobile_rpc_policy.mobile_min_layer_share(mobile_slot_count)
+        if mobile_slot_count
+        else 0.0
+    )
+    mobile_share_source = mobile_rpc_policy.mobile_min_layer_share_source(
+        mobile_slot_count
+    )
     provenance_summary = {
         "backends": {
             slot.backend_id: dict(slot.sample_provenance) for slot in annotated_slots
         },
         "total_budget_mib": total_budget,
+        "mobile_min_layer_share": mobile_share,
+        "mobile_min_layer_share_source": mobile_share_source,
     }
     mobile_slot_provenance = [
         dict(slot.sample_provenance)
@@ -1728,8 +1753,11 @@ def _assemble_plan(
             "enabled": True,
             "worker_overhead_mib_by_backend": overheads,
             "overhead_source": next((item for item in sorted(sources) if item), ""),
+            "mobile_min_layer_share": mobile_share,
+            "mobile_min_layer_share_source": mobile_share_source,
             "enabled_env_keys": list(mobile_rpc_policy.ENABLED_ENV_KEYS),
             "overhead_env_keys": list(mobile_rpc_policy.OVERHEAD_ENV_KEYS),
+            "min_layer_share_env_keys": list(mobile_rpc_policy.MIN_SHARE_ENV_KEYS),
         }
 
     plan_id = _derive_plan_id(
@@ -1913,6 +1941,35 @@ def _observation_provenance(
     return provenance
 
 
+def _default_observation_reserve_mib(
+    obs: PlacementObservation,
+    reserve_mib_by_kind: Mapping[str, float] | None,
+    default_reserve_mib: float,
+) -> float:
+    """Explicit reserve override or canonical phone safety+buffer/RPC reserve."""
+    if reserve_mib_by_kind and obs.kind in reserve_mib_by_kind:
+        return float(reserve_mib_by_kind[obs.kind])
+    if default_reserve_mib:
+        return float(default_reserve_mib)
+    if _observation_is_phone(obs):
+        # Local import avoids a module initialization cycle with layer_split.
+        from layer_split import (
+            COMPUTE_BUFFER_MIB,
+            RPC_OVERHEAD_MIB,
+            safety_margin_mib,
+        )
+
+        kind = str(obs.kind or "phone").strip().lower()
+        if kind not in {"phone", "unified"}:
+            kind = "phone"
+        return float(
+            safety_margin_mib(kind)
+            + COMPUTE_BUFFER_MIB
+            + RPC_OVERHEAD_MIB
+        )
+    return 0.0
+
+
 def _observation_budget(
     request: PlacementRequest,
     obs: PlacementObservation,
@@ -1923,13 +1980,12 @@ def _observation_budget(
 ) -> tuple[float, bool, float | None, dict[str, Any]]:
     """Return (usable_budget_mib, measured_evidence, assumed_free_mib, meta)."""
     measured = _observation_has_measured_evidence(obs)
-    reserve = float(default_reserve_mib or 0.0)
-    if reserve_mib_by_kind and obs.kind in reserve_mib_by_kind:
-        reserve = float(reserve_mib_by_kind[obs.kind])
+    is_phone = _observation_is_phone(obs)
+    reserve = _default_observation_reserve_mib(
+        obs, reserve_mib_by_kind, default_reserve_mib
+    )
     if not math.isfinite(reserve) or reserve < 0:
         raise PlanValidationError("reserve memory values must be finite and >= 0")
-
-    is_phone = _observation_is_phone(obs)
     mobile_on = (
         mobile_rpc_policy.mobile_rpc_enabled()
         if mobile_enabled is None
@@ -2399,10 +2455,20 @@ def plan_placement(
             selected.remove(obs)
             excess -= 1
         if len(selected) > n_layers:
-            if any(_observation_is_phone(obs) for obs in selected):
+            phone_is_selected = any(_observation_is_phone(obs) for obs in selected)
+            if phone_is_selected:
+                phone_count_now = sum(
+                    1 for obs in selected if _observation_is_phone(obs)
+                )
+                share_now = mobile_rpc_policy.mobile_min_layer_share(phone_count_now)
+                source_now = mobile_rpc_policy.mobile_min_layer_share_source(
+                    phone_count_now
+                )
                 raise PlacementPlanningError(
                     "mandatory phone layer quota cannot fit: more qualified "
-                    f"backends ({len(selected)}) than model layers ({n_layers})"
+                    f"backends ({len(selected)}) than available model layers "
+                    f"({n_layers}); phone min share {share_now * 100:g}% "
+                    f"(source {source_now}) requires at least one layer per backend"
                 )
             raise PlacementPlanningError(
                 "more required/pinned backends than model layers"
@@ -2421,46 +2487,120 @@ def plan_placement(
                 f"allowed; allowed transports: {sorted(allowed_transports)} (LAN-only by default)"
             )
 
+    phone_indices = [
+        index for index, obs in enumerate(selected) if _observation_is_phone(obs)
+    ]
+    phone_count = len(phone_indices)
+    phone_min_active = bool(phone_indices and mobile_enabled)
+    if phone_min_active:
+        share_fraction = mobile_rpc_policy.mobile_min_layer_share(phone_count)
+        share_source = mobile_rpc_policy.mobile_min_layer_share_source(phone_count)
+        quota_percent = mobile_rpc_policy.mobile_min_layer_share_percent(phone_count)
+        per_phone_min = max(
+            1,
+            mobile_rpc_policy.mobile_min_layer_share_layers(phone_count, n_layers),
+        )
+    else:
+        share_fraction = 0.0
+        share_source = mobile_rpc_policy.mobile_min_layer_share_source(0)
+        quota_percent = 0
+        per_phone_min = 0
+    phone_min_total = per_phone_min * phone_count
+
     budgets: list[float] = []
     measured_flags: list[bool] = []
     assumed_values: list[float | None] = []
     reserves: list[float] = []
     mobile_metas: list[dict[str, Any]] = []
-    for obs in selected:
-        budget, measured, assumed, mobile_meta = _observation_budget(
-            request,
-            obs,
-            reserve_mib_by_kind=reserve_mib_by_kind,
-            default_reserve_mib=default_reserve_mib,
-            mobile_enabled=mobile_enabled,
-        )
+    for index, obs in enumerate(selected):
+        try:
+            budget, measured, assumed, mobile_meta = _observation_budget(
+                request,
+                obs,
+                reserve_mib_by_kind=reserve_mib_by_kind,
+                default_reserve_mib=default_reserve_mib,
+                mobile_enabled=mobile_enabled,
+            )
+        except PlacementPlanningError as exc:
+            if _observation_is_phone(obs) and mobile_enabled:
+                reserve_value = _default_observation_reserve_mib(
+                    obs, reserve_mib_by_kind, default_reserve_mib
+                )
+                if (
+                    isinstance(obs.allocatable_mib, (int, float))
+                    and not isinstance(obs.allocatable_mib, bool)
+                    and math.isfinite(float(obs.allocatable_mib))
+                    and float(obs.allocatable_mib) >= 0
+                ):
+                    basis_value = float(obs.allocatable_mib)
+                    basis_source = "allocatable_mib"
+                elif (
+                    isinstance(obs.free_mib, (int, float))
+                    and not isinstance(obs.free_mib, bool)
+                    and math.isfinite(float(obs.free_mib))
+                    and float(obs.free_mib) >= 0
+                ):
+                    basis_value = float(obs.free_mib)
+                    basis_source = "free_mib"
+                else:
+                    basis_value = 0.0
+                    basis_source = "missing"
+                overhead_value = float(
+                    mobile_rpc_policy.mobile_worker_overhead_mib()
+                )
+                overhead_source = mobile_rpc_policy.mobile_worker_overhead_source()
+                usable_after = max(
+                    0.0, basis_value - reserve_value - overhead_value
+                )
+                required_weight = (
+                    sum(sorted(layer_weights)[:per_phone_min])
+                    if per_phone_min
+                    else 0.0
+                )
+                raise PlacementPlanningError(
+                    f"phone quota memory deficit for {obs.backend_id!r}: requires "
+                    f"at least {per_phone_min} layer(s) (~{required_weight:.1f} MiB "
+                    f"minimum weight) but only {usable_after:.1f} MiB is usable of "
+                    f"{basis_value:.0f} MiB {basis_source} after reserves "
+                    f"{reserve_value:.0f} MiB and mobile worker overhead "
+                    f"{overhead_value:.0f} MiB (source {overhead_source}); model has "
+                    f"{n_layers} available layer(s), min share {quota_percent}% "
+                    f"(source {share_source}); {exc}"
+                ) from exc
+            raise
         budgets.append(budget)
         measured_flags.append(measured)
         assumed_values.append(assumed)
         mobile_metas.append(mobile_meta)
-        reserve = float(default_reserve_mib or 0.0)
-        if reserve_mib_by_kind and obs.kind in reserve_mib_by_kind:
-            reserve = float(reserve_mib_by_kind[obs.kind])
+        reserve = _default_observation_reserve_mib(
+            obs, reserve_mib_by_kind, default_reserve_mib
+        )
         reserves.append(reserve)
 
-    phone_indices = [
-        index for index, obs in enumerate(selected) if _observation_is_phone(obs)
-    ]
     min_layers = [1] * len(selected)
-    if phone_indices:
-        per_phone_min = phone_minimum_layers(len(phone_indices), n_layers)
+    if phone_min_active:
         for index in phone_indices:
             min_layers[index] = max(1, per_phone_min)
         min_total = sum(min_layers)
         non_phone_indices = [
             index for index in range(len(selected)) if index not in set(phone_indices)
         ]
-        if min_total + (1 if non_phone_indices else 0) > n_layers:
+        if min_total > n_layers:
+            if phone_min_total >= n_layers and non_phone_indices:
+                raise PlacementPlanningError(
+                    "mandatory phone layer quota leaves no layer for desktop/Linux "
+                    f"workers: {phone_count} qualified phone(s) require at least "
+                    f"{per_phone_min} layer(s) each ({phone_min_total} required "
+                    f"layers; {quota_percent}% min share source {share_source}) but "
+                    f"only {n_layers} layer(s) are available including at least 1 "
+                    "desktop layer; reduce the phone count/quota or use a deeper model"
+                )
             raise PlacementPlanningError(
                 "mandatory phone layer quota exceeds available layers: "
-                f"{len(phone_indices)} qualified phone(s) require at least "
-                f"{per_phone_min} layer(s) each ({min_total} total) but model has "
-                f"{n_layers} layers"
+                f"{phone_count} qualified phone(s) require at least "
+                f"{per_phone_min} layer(s) each ({phone_min_total} required phone "
+                f"layers, {min_total} required total; {quota_percent}% min share "
+                f"source {share_source}) but only {n_layers} layer(s) are available"
             )
         smallest = sorted(layer_weights)
         for index in phone_indices:
@@ -2481,8 +2621,10 @@ def plan_placement(
                 raise PlacementPlanningError(
                     f"phone quota memory deficit for {obs.backend_id!r}: requires "
                     f"at least {min_layers[index]} layer(s) (~{minimum_weight:.1f} MiB) "
-                    f"but only {budgets[index]:.1f} MiB is usable (shortfall "
-                    f"{deficit:.1f} MiB{overhead_note}); free memory or reduce context/model"
+                    f"but only {budgets[index]:.1f} MiB is available/usable (shortfall "
+                    f"{deficit:.1f} MiB{overhead_note}); {quota_percent}% min share "
+                    f"source {share_source}, {n_layers} available layer(s); free "
+                    "memory or reduce context/model"
                 )
     try:
         counts = _allocate_layers(
@@ -2509,13 +2651,20 @@ def plan_placement(
             raise PlacementPlanningError(
                 f"{exc}; phone mobile worker memory overhead {phone_overhead:.0f} MiB "
                 f"(source {source or 'configured'}) is subtracted per phone before "
-                f"allocation (shortfall {shortfall:.1f} MiB after overhead)"
+                f"allocation (shortfall {shortfall:.1f} MiB after overhead); "
+                f"{quota_percent}% min share (source {share_source}) requires at "
+                f"least {per_phone_min} layer(s) per phone ({phone_min_total} of "
+                f"{n_layers} available layers), phone usable memory "
+                f"{sum(budgets[i] for i in phone_indices):.1f} MiB"
             ) from exc
         if phone_indices and "exceeds measured memory budget" in str(exc):
             raise PlacementPlanningError(
                 "phone quota memory deficit: contiguous layer allocation cannot "
                 f"keep mandatory minimum(s) {[min_layers[i] for i in phone_indices]} "
-                "within measured phone memory budgets; free memory or reduce context/model"
+                f"({per_phone_min} layer(s) each; {quota_percent}% min share source "
+                f"{share_source}) within measured phone memory budgets "
+                f"{[round(budgets[i], 1) for i in phone_indices]} MiB over "
+                f"{n_layers} available layer(s); free memory or reduce context/model"
             ) from exc
         raise
     if isinstance(prediction_blocks, bool) or not isinstance(prediction_blocks, int) or prediction_blocks < 0:

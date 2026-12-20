@@ -31,7 +31,80 @@ ENV_PATH_KEYS = (
 )
 SCHEMA_VERSION = 1
 
+GATE_DIRECT_LIST_DEVICES = "direct_list_devices"
+GATE_RPC_PROTOCOL = "rpc_protocol"
+GATE_MEMORY_ADMISSION = "memory_admission"
+GATE_SMALL_MODEL_CANARY = "small_model_canary"
+GATE_LATENCY_BANDWIDTH = "latency_bandwidth"
+REQUIRED_GATE_IDS = (
+    GATE_DIRECT_LIST_DEVICES,
+    GATE_RPC_PROTOCOL,
+    GATE_MEMORY_ADMISSION,
+    GATE_SMALL_MODEL_CANARY,
+    GATE_LATENCY_BANDWIDTH,
+)
+
 _store_lock = threading.RLock()
+
+
+def normalize_gates(gates: Any) -> list[dict[str, Any]]:
+    """Return gate records as a list in canonical order."""
+    if gates is None:
+        return []
+    rows: list[dict[str, Any]] = []
+    if isinstance(gates, Mapping):
+        iterable = []
+        for key in REQUIRED_GATE_IDS:
+            if key in gates:
+                iterable.append((key, gates.get(key)))
+        for key, value in gates.items():
+            if key not in REQUIRED_GATE_IDS:
+                iterable.append((key, value))
+        for key, value in iterable:
+            if isinstance(value, Mapping):
+                row = dict(value)
+                row.setdefault("id", str(key))
+                rows.append(row)
+    elif isinstance(gates, list):
+        for value in gates:
+            if isinstance(value, Mapping):
+                rows.append(dict(value))
+    by_id = {str(row.get("id") or ""): row for row in rows if row.get("id")}
+    ordered = [by_id.pop(key) for key in REQUIRED_GATE_IDS if key in by_id]
+    ordered.extend(by_id.values())
+    return ordered
+
+
+def gate_breakdown(gates: Any) -> dict[str, dict[str, Any]]:
+    return {
+        str(row.get("id")): dict(row)
+        for row in normalize_gates(gates)
+        if row.get("id")
+    }
+
+
+def gate_passed(row: Mapping[str, Any] | None) -> bool:
+    if not isinstance(row, Mapping):
+        return False
+    if row.get("passed") is not True:
+        return False
+    status = str(row.get("status") or "").strip().lower()
+    if status and status not in {"passed", "pass", "ok", "compatible", "succeeded"}:
+        return False
+    if row.get("evidence") is None:
+        return False
+    return True
+
+
+def gates_all_passed(gates: Any) -> bool:
+    rows = normalize_gates(gates)
+    if not rows:
+        return False
+    by_id = {str(row.get("id") or ""): row for row in rows}
+    for gate_id in REQUIRED_GATE_IDS:
+        if not gate_passed(by_id.get(gate_id)):
+            return False
+    return True
 
 
 def normalize_endpoint(endpoint: object) -> str:
@@ -302,6 +375,9 @@ def record_is_qualified(record: Mapping[str, Any] | None) -> bool:
         return False
     if bool(record.get("revoked")):
         return False
+    gates = record.get("gates")
+    if gates is not None and not gates_all_passed(gates):
+        return False
     protocol = record.get("protocol") if isinstance(record.get("protocol"), Mapping) else {}
     if protocol.get("compatible") is False or protocol.get("mismatch") is True:
         return False
@@ -345,6 +421,7 @@ def qualification_metadata(record: Mapping[str, Any]) -> dict[str, Any]:
         or "operator"
     )
     protocol = _record_protocol(record)
+    gate_rows = normalize_gates(record.get("gates"))
     metadata: dict[str, Any] = {
         "state": "InferenceQualified",
         "qualified": True,
@@ -362,6 +439,12 @@ def qualification_metadata(record: Mapping[str, Any]) -> dict[str, Any]:
         else record.get("required_protocol"),
         "evidence": dict(evidence),
     }
+    if gate_rows:
+        metadata["gates"] = gate_rows
+        metadata["gate_breakdown"] = gate_breakdown(gate_rows)
+        metadata["gates_passed"] = gates_all_passed(gate_rows)
+    if record.get("gate_breakdown") is not None and "gate_breakdown" not in metadata:
+        metadata["gate_breakdown"] = dict(record.get("gate_breakdown") or {})
     if isinstance(record.get("network"), Mapping):
         metadata["network"] = dict(record["network"])
     if isinstance(record.get("device_memory"), Mapping):
@@ -397,6 +480,8 @@ def resources_from_record(record: Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(free, (int, float)) and not isinstance(free, bool):
         resources["memory_available_mib"] = free
     allocatable = memory.get("allocatable_mib")
+    if allocatable is None:
+        allocatable = record.get("allocatable_mib")
     if isinstance(allocatable, (int, float)) and not isinstance(allocatable, bool):
         resources["allocatable_mib"] = allocatable
     vram_total = memory.get("vram_total_mib")
@@ -547,6 +632,16 @@ save_records = save_qualifications
 
 __all__ = [
     "DEFAULT_PATH",
+    "GATE_DIRECT_LIST_DEVICES",
+    "GATE_LATENCY_BANDWIDTH",
+    "GATE_MEMORY_ADMISSION",
+    "GATE_RPC_PROTOCOL",
+    "GATE_SMALL_MODEL_CANARY",
+    "REQUIRED_GATE_IDS",
+    "gate_breakdown",
+    "gate_passed",
+    "gates_all_passed",
+    "normalize_gates",
     "DEFAULT_QUALIFICATION_PATH",
     "DEFAULT_STORE_PATH",
     "ENV_PATH_KEYS",

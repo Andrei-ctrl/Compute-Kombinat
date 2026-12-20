@@ -62,9 +62,14 @@ ALLOWED_ENV_KEYS = {
     "COMPUTE_KOMBINAT_AUTOLOAD_DELAY",
     "COMPUTE_KOMBINAT_AUTOLOAD_MODE",
     "COMPUTE_KOMBINAT_AUTOLOAD_MODEL",
+    "COMPUTE_KOMBINAT_BACKEND_INFO_URL",
     "COMPUTE_KOMBINAT_BIND_HOST",
+    "COMPUTE_KOMBINAT_BUILD_TIMESTAMP",
     "COMPUTE_KOMBINAT_CA_CERT",
     "COMPUTE_KOMBINAT_DIAGNOSTICS_DIR",
+    "COMPUTE_KOMBINAT_EXPECTED_GIT_COMMIT",
+    "COMPUTE_KOMBINAT_EXPECTED_RELEASE_ID",
+    "COMPUTE_KOMBINAT_GIT_COMMIT",
     "COMPUTE_KOMBINAT_HEALTH_TIMEOUT",
     "COMPUTE_KOMBINAT_HEALTH_URL",
     "COMPUTE_KOMBINAT_LAUNCH_PROFILE",
@@ -74,12 +79,17 @@ ALLOWED_ENV_KEYS = {
     "COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED",
     "COMPUTE_KOMBINAT_MOBILE_WORKER_OVERHEAD_MIB",
     "COMPUTE_KOMBINAT_PORT",
+    "COMPUTE_KOMBINAT_RELEASE_ID",
+    "COMPUTE_KOMBINAT_RELEASE_METADATA_PATH",
+    "COMPUTE_KOMBINAT_RELEASE_VERSION",
     "COMPUTE_KOMBINAT_SAFE_RUNTIME",
     "COMPUTE_KOMBINAT_SAFE_TENSOR_SPLIT",
     "COMPUTE_KOMBINAT_TLS_CERT",
     "COMPUTE_KOMBINAT_TLS_KEY",
     "COMPUTE_KOMBINAT_TRUSTED_NETWORKS",
     "COMPUTE_KOMBINAT_WINDOWS_MEMORY_RESERVE_MIB",
+    "COMPUTE_KOMBINAT_WORKER_REGISTRY_PATH",
+    "COMPUTE_KOMBINAT_WORKER_TOKEN_TTL_S",
     "COORDINATOR_STATE_PATH",
     "DEFAULT_RPC_HOP_MS",
     "DEPLOYMENT_HISTORY_PATH",
@@ -505,6 +515,7 @@ def resolve_release(release_id: str | None) -> Path:
 
 def deploy_release(release_id: str | None = None) -> int:
     release = resolve_release(release_id)
+    release_id = release.name
     ensure_regular_root_path(APPROVED_ROOT, "approved release root", directory=True)
     ensure_regular_root_path(SYSTEMD_TEMPLATES, "canonical systemd templates", directory=True)
     ensure_regular_root_path(UPDATER, "updater")
@@ -521,7 +532,15 @@ def deploy_release(release_id: str | None = None) -> int:
         # path is deliberately absent so the updater skips copying a
         # user-owned build tree.
         "COMPUTE_KOMBINAT_LLAMA_BUILD": str(APPROVED_ROOT / ".no-llama-build"),
+        "COMPUTE_KOMBINAT_RELEASE_ID": release_id,
     }
+    version_file = release / "cluster-dashboard" / "RELEASE_VERSION"
+    try:
+        release_version = version_file.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        release_version = ""
+    if release_version:
+        env["COMPUTE_KOMBINAT_RELEASE_VERSION"] = release_version
     result = subprocess.run([str(UPDATER)], env=env)
     return result.returncode
 

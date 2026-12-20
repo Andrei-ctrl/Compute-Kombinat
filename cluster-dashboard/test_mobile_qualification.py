@@ -93,6 +93,21 @@ def _record(endpoint="10.0.1.20:50052", *, name="Galaxy", protocol="12.0.0"):
     }
 
 
+def _gate_evidence():
+    return {
+        "canary": {
+            "ok": True,
+            "model": "stories15M",
+            "latency_ms": 120.0,
+            "completion_tokens": 2,
+        },
+        "latency": {
+            "latency_ms": 18.5,
+            "bandwidth_gbps": 20.0,
+        },
+    }
+
+
 class MobileQualificationStoreTests(unittest.TestCase):
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory()
@@ -300,7 +315,7 @@ class MobileQualificationRouteTests(unittest.TestCase):
             mock.patch.object(server, "run", return_value=proc) as run_probe,
         ):
             code, payload = self._post(
-                {"endpoint": endpoint, "name": "Galaxy S23"}
+                {"endpoint": endpoint, "name": "Galaxy S23", "evidence": _gate_evidence()}
             )
         self.assertEqual(code, 200)
         self.assertTrue(payload["ok"])
@@ -355,7 +370,10 @@ class MobileQualificationRouteTests(unittest.TestCase):
             mock.patch.object(server, "local_llama_cli", return_value="/bin/llama-cli"),
             mock.patch.object(server, "run", return_value=proc),
         ):
-            code, payload = self._post({"endpoint": endpoint}, mdns_rows=mdns_rows)
+            code, payload = self._post(
+                {"endpoint": endpoint, "allocatable_mib": 6500, "evidence": _gate_evidence()},
+                mdns_rows=mdns_rows,
+            )
         self.assertEqual(code, 200)
         self.assertEqual(payload["detected_protocol"], "12.0.0")
         self.assertEqual(payload["protocol"]["status"], "compatible")
@@ -436,7 +454,7 @@ class MobileQualificationRouteTests(unittest.TestCase):
             mock.patch.object(server, "local_llama_cli", return_value="/bin/llama-cli"),
             mock.patch.object(server, "run", return_value=proc),
         ):
-            code, payload = self._post({"endpoint": endpoint})
+            code, payload = self._post({"endpoint": endpoint, "evidence": _gate_evidence()})
         self.assertEqual(code, 200)
         worker_states.quarantine(endpoint, reason="phone offline")
         with (
@@ -451,7 +469,9 @@ class MobileQualificationRouteTests(unittest.TestCase):
             mock.patch.object(server, "local_llama_cli", return_value="/bin/llama-cli"),
             mock.patch.object(server, "run", return_value=proc),
         ):
-            code, payload = self._post({"endpoint": endpoint, "requalify": True})
+            code, payload = self._post(
+                {"endpoint": endpoint, "requalify": True, "evidence": _gate_evidence()}
+            )
         self.assertEqual(code, 200)
         self.assertTrue(payload["requalified"])
         self.assertEqual(worker_states.get_state(endpoint), worker_states.INFERENCE_QUALIFIED)

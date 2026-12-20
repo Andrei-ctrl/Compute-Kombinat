@@ -44,6 +44,7 @@ MAX_SESSION_ID_LENGTH = 512
 READ_ONLY_API_PATHS = frozenset(
     {
         "/api/state",
+        "/api/backend_info",
         "/api/models",
         "/api/benchmark/status",
         "/api/benchmark/history",

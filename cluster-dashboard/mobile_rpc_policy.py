@@ -15,6 +15,12 @@ gate changes safely):
   ``MOBILE_WORKER_OVERHEAD_MIB`` overrides the measured per-phone worker
   overhead in MiB; default 4403 (measured ~4.3 GiB, ~12x the previously
   assumed ~0.35 GiB).
+* ``COMPUTE_KOMBINAT_MOBILE_MIN_LAYER_SHARE`` /
+  ``MOBILE_MIN_LAYER_SHARE`` configures the mandatory minimum layer share
+  per qualified phone.  Values are fractions in ``[0, 0.5]`` (or percentages
+  such as ``15%``); finite out-of-range values are clamped, non-finite or
+  unparseable values are ignored in favour of the safe default policy
+  (15% for 1-2 qualified phones, 10% for 3+).  Whole layers are rounded UP.
 
 When enabled, mobile weight budget is:
 
@@ -40,6 +46,19 @@ ENABLED_ENV_KEYS = (
 OVERHEAD_ENV_KEYS = (
     "COMPUTE_KOMBINAT_MOBILE_WORKER_OVERHEAD_MIB",
     "MOBILE_WORKER_OVERHEAD_MIB",
+)
+MIN_SHARE_ENV_KEYS = (
+    "COMPUTE_KOMBINAT_MOBILE_MIN_LAYER_SHARE",
+    "MOBILE_MIN_LAYER_SHARE",
+)
+
+DEFAULT_MOBILE_MIN_LAYER_SHARE_SINGLE_OR_PAIR = 0.15
+DEFAULT_MOBILE_MIN_LAYER_SHARE_MULTI = 0.10
+MAX_MOBILE_MIN_LAYER_SHARE = 0.5
+DEFAULT_MIN_SHARE_SOURCE_SINGLE_OR_PAIR = "default_policy_1_2_phones_15pct"
+DEFAULT_MIN_SHARE_SOURCE_MULTI = "default_policy_3plus_phones_10pct"
+DEFAULT_MIN_SHARE_SOURCE = (
+    "default_policy_15pct_1_2_phones_10pct_3plus"
 )
 
 # Galaxy S23 PrivateLM cluster worker measurement (493 MB model -> ~4.8 GB
@@ -127,8 +146,111 @@ def mobile_worker_overhead_source(environ: Mapping[str, Any] | None = None) -> s
     return DEFAULT_OVERHEAD_SOURCE
 
 
+def _parse_min_layer_share(raw: str) -> tuple[float | None, bool]:
+    """Parse a share fraction/percent; return (value, was_clamped)."""
+    text = str(raw or "").strip()
+    if not text:
+        return None, False
+    is_percent = text.endswith("%")
+    if is_percent:
+        text = text[:-1].strip()
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return None, False
+    if not math.isfinite(value):
+        return None, False
+    if is_percent:
+        value /= 100.0
+    clamped = min(MAX_MOBILE_MIN_LAYER_SHARE, max(0.0, value))
+    return clamped, abs(clamped - value) > 1e-12
+
+
+def _configured_min_layer_share(
+    environ: Mapping[str, Any] | None = None,
+) -> tuple[float | None, str]:
+    """Return (configured_share_or_None, source_label)."""
+    for key in MIN_SHARE_ENV_KEYS:
+        raw = _env_get(environ, key)
+        if raw:
+            parsed, clamped = _parse_min_layer_share(raw)
+            if parsed is None:
+                return None, f"invalid_{key}_ignored"
+            if clamped:
+                return parsed, f"{key}:clamped_to_{parsed:.4g}"
+            return parsed, key
+    return None, ""
+
+
+def configured_mobile_min_layer_share(
+    environ: Mapping[str, Any] | None = None,
+) -> float | None:
+    value, _source = _configured_min_layer_share(environ)
+    return value
+
+
+def mobile_min_layer_share(
+    qualified_phones: int,
+    environ: Mapping[str, Any] | None = None,
+) -> float:
+    """Mandatory minimum layer share (fraction) per qualified phone."""
+    configured, _source = _configured_min_layer_share(environ)
+    if configured is not None:
+        return configured
+    count = max(0, int(qualified_phones))
+    if count <= 0:
+        return 0.0
+    if count <= 2:
+        return DEFAULT_MOBILE_MIN_LAYER_SHARE_SINGLE_OR_PAIR
+    return DEFAULT_MOBILE_MIN_LAYER_SHARE_MULTI
+
+
+def mobile_min_layer_share_source(
+    qualified_phones: int,
+    environ: Mapping[str, Any] | None = None,
+) -> str:
+    configured, source = _configured_min_layer_share(environ)
+    if configured is not None:
+        return source
+    count = max(0, int(qualified_phones))
+    suffix = f":{source}" if source else ""
+    if count <= 0:
+        return f"no_qualified_phones{suffix}"
+    if count <= 2:
+        return f"{DEFAULT_MIN_SHARE_SOURCE_SINGLE_OR_PAIR}{suffix}"
+    return f"{DEFAULT_MIN_SHARE_SOURCE_MULTI}{suffix}"
+
+
+def mobile_min_layer_share_layers(
+    qualified_phones: int,
+    n_layers: int,
+    environ: Mapping[str, Any] | None = None,
+) -> int:
+    """Whole mandatory minimum layers per phone (rounded UP)."""
+    count = max(0, int(qualified_phones))
+    layers = max(0, int(n_layers))
+    if count <= 0 or layers <= 0:
+        return 0
+    share = mobile_min_layer_share(count, environ)
+    if share <= 0:
+        return 0
+    return int(math.ceil(layers * share - 1e-9))
+
+
+def mobile_min_layer_share_percent(
+    qualified_phones: int,
+    environ: Mapping[str, Any] | None = None,
+) -> int | float:
+    percent = mobile_min_layer_share(qualified_phones, environ) * 100.0
+    rounded = round(percent, 6)
+    if abs(rounded - round(rounded)) < 1e-9:
+        return int(round(rounded))
+    return rounded
+
+
 def policy_metadata(environ: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Serializable mobile policy metadata for plans/previews/accounting."""
+    configured_share, configured_source = _configured_min_layer_share(environ)
     return {
         "enabled": bool(mobile_rpc_enabled(environ)),
         "mobile_rpc_enabled": bool(mobile_rpc_enabled(environ)),
@@ -141,6 +263,20 @@ def policy_metadata(environ: Mapping[str, Any] | None = None) -> dict[str, Any]:
         "disabled_reason": MOBILE_RPC_DISABLED_REASON,
         "enabled_env_keys": list(ENABLED_ENV_KEYS),
         "overhead_env_keys": list(OVERHEAD_ENV_KEYS),
+        "mobile_min_layer_share": (
+            configured_share
+            if configured_share is not None
+            else DEFAULT_MOBILE_MIN_LAYER_SHARE_SINGLE_OR_PAIR
+        ),
+        "mobile_min_layer_share_source": (
+            configured_source if configured_share is not None else DEFAULT_MIN_SHARE_SOURCE
+        ),
+        "mobile_min_layer_share_configured": configured_share,
+        "mobile_min_layer_share_default_single_or_pair": DEFAULT_MOBILE_MIN_LAYER_SHARE_SINGLE_OR_PAIR,
+        "mobile_min_layer_share_default_multi": DEFAULT_MOBILE_MIN_LAYER_SHARE_MULTI,
+        "mobile_min_layer_share_min": 0.0,
+        "mobile_min_layer_share_max": MAX_MOBILE_MIN_LAYER_SHARE,
+        "mobile_min_layer_share_env_keys": list(MIN_SHARE_ENV_KEYS),
     }
 
 

@@ -634,6 +634,7 @@ def _placement_failure(
     kv_mib: float = 0.0,
 ) -> dict[str, Any]:
     """Structured fail-closed placement result (never invents a split)."""
+    policy_meta = mobile_rpc_policy.policy_metadata()
     return {
         "ok": False,
         "mode": mode,
@@ -651,6 +652,11 @@ def _placement_failure(
         "have_mib": 0.0,
         "min_devices": int(min_devices),
         "error": str(error or "Placement is unavailable."),
+        "mobile_rpc_policy": policy_meta,
+        "mobile_min_layer_share": policy_meta.get("mobile_min_layer_share"),
+        "mobile_min_layer_share_source": policy_meta.get(
+            "mobile_min_layer_share_source"
+        ),
         "predicted": True,
         "available": False,
     }
@@ -956,6 +962,10 @@ def estimate_placement(
         "phone_quota_percent": payload.get("phone_quota_percent", 0),
         "phone_quota_total_layers": payload.get("phone_quota_total_layers", 0),
         "phone_quota": payload.get("phone_quota"),
+        "mobile_min_layer_share": payload.get("mobile_min_layer_share", 0.0),
+        "mobile_min_layer_share_source": payload.get(
+            "mobile_min_layer_share_source", ""
+        ),
         "mobile_rpc_policy": payload.get("mobile_rpc_policy")
         or mobile_rpc_policy.policy_metadata(),
         "mobile_rpc_enabled": bool(
@@ -1554,6 +1564,18 @@ def build_placement_preview(
             and isinstance(plan.get("mobile_rpc_policy"), Mapping)
             else mobile_rpc_policy.policy_metadata()
         )
+        mobile_min_share = (
+            plan.get("mobile_min_layer_share")
+            if isinstance(plan, Mapping)
+            and plan.get("mobile_min_layer_share") is not None
+            else mobile_policy.get("mobile_min_layer_share")
+        )
+        mobile_min_share_source = (
+            plan.get("mobile_min_layer_share_source")
+            if isinstance(plan, Mapping)
+            and plan.get("mobile_min_layer_share_source") is not None
+            else mobile_policy.get("mobile_min_layer_share_source")
+        )
         return {
             "ok": bool(ok),
             "available": bool(available),
@@ -1571,6 +1593,8 @@ def build_placement_preview(
             "mobile_rpc_enabled": bool(mobile_policy.get("enabled")),
             "mobile_worker_overhead_mib": mobile_policy.get("worker_overhead_mib"),
             "mobile_worker_overhead_source": mobile_policy.get("overhead_source"),
+            "mobile_min_layer_share": mobile_min_share,
+            "mobile_min_layer_share_source": mobile_min_share_source,
             "fingerprint": fingerprint,
             "computed_at": computed_at,
         }

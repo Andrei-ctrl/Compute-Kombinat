@@ -83,6 +83,28 @@ class LinuxDeploySecurityTests(unittest.TestCase):
         self.assertIn("rollback", text)
         self.assertIn('install -D -o root -g root -m 0644', text)
 
+
+    def test_updater_validates_backend_info_release_health_and_metadata(self):
+        text = self.read(UPDATER)
+        self.assertIn("/api/backend_info", text)
+        self.assertIn("backend_info API schema is not v2", text)
+        self.assertIn("COMPUTE_KOMBINAT_EXPECTED_RELEASE_ID", text)
+        self.assertIn("COMPUTE_KOMBINAT_EXPECTED_GIT_COMMIT", text)
+        self.assertIn("write_release_metadata", text)
+        self.assertIn("release_metadata.json", text)
+        self.assertIn("COMPUTE_KOMBINAT_GIT_COMMIT", text)
+        self.assertIn("refusing backend_info check outside loopback without verified HTTPS", text)
+        # Embedded validation snippets must parse as Python (deploy runs them).
+        import re
+        python_blocks = re.findall(r"python3 -c '\n(.*?)\n'", text, re.S)
+        self.assertTrue(python_blocks)
+        for block in python_blocks:
+            compile(block, "compute-kombinat-update-health", "exec")
+        heredocs = re.findall(r"<<'PYEOF'\n(.*?)\nPYEOF", text, re.S)
+        self.assertTrue(heredocs)
+        for block in heredocs:
+            compile(block, "compute-kombinat-update-metadata", "exec")
+
     def test_updater_excludes_worktree_runtime_state_from_release(self):
         text = self.read(UPDATER)
         for pattern in ("data", "backups", "__pycache__", ".env", "*.sqlite", "*.log", ".git"):

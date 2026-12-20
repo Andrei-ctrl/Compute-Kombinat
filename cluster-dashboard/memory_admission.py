@@ -1328,6 +1328,10 @@ def _resolve_reserve_settings(
         "mobile_rpc_policy": mobile_policy,
         "mobile_rpc_enabled": bool(mobile_policy.get("enabled")),
         "mobile_worker_overhead_mib": float(mobile_policy.get("worker_overhead_mib") or 0.0),
+        "mobile_min_layer_share": mobile_policy.get("mobile_min_layer_share"),
+        "mobile_min_layer_share_source": mobile_policy.get(
+            "mobile_min_layer_share_source"
+        ),
     }
 
 
@@ -2026,6 +2030,12 @@ def validate_launch_admission(
                     "endpoint": endpoint,
                     "device_id": device_id,
                     "mobile_rpc_policy": dict(settings["mobile_rpc_policy"]),
+                    "mobile_min_layer_share": settings.get(
+                        "mobile_min_layer_share"
+                    ),
+                    "mobile_min_layer_share_source": settings.get(
+                        "mobile_min_layer_share_source"
+                    ),
                     "reason": mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON,
                     "exclusion_code": mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE,
                 },
@@ -2134,6 +2144,119 @@ def validate_launch_admission(
                 "non_layer_bytes": non_layer_by_slot[index],
             }
         )
+    # Mandatory qualified-phone minimum layer share is a planner invariant;
+    # admission re-checks it on the final slot snapshot so a manual/malformed
+    # placement can never silently assign a qualified phone zero/too few layers.
+    mobile_records = [record for record in device_records if record["mobile"]]
+    if (
+        mobile_records
+        and settings["mobile_rpc_enabled"]
+        and n_layers > 0
+    ):
+        mobile_count = len(mobile_records)
+        min_share = mobile_rpc_policy.mobile_min_layer_share(mobile_count)
+        min_share_source = mobile_rpc_policy.mobile_min_layer_share_source(
+            mobile_count
+        )
+        min_share_percent = mobile_rpc_policy.mobile_min_layer_share_percent(
+            mobile_count
+        )
+        per_phone_min = max(
+            1,
+            mobile_rpc_policy.mobile_min_layer_share_layers(mobile_count, n_layers),
+        )
+        smallest_layer_mib = sorted(
+            int(value) for value in model_table.layer_bytes
+        )
+        minimum_weight_mib = (
+            sum(smallest_layer_mib[:per_phone_min]) / MIB
+            if per_phone_min > 0
+            else 0.0
+        )
+        for record in mobile_records:
+            layer_range = record.get("layer_range")
+            assigned_layers = (
+                int(layer_range[1]) - int(layer_range[0])
+                if layer_range
+                else 0
+            )
+            if assigned_layers >= per_phone_min:
+                continue
+            usable_mib = float(record.get("usable_mib") or 0.0)
+            basis_mib = record.get("memory_basis_mib")
+            overhead_mib = float(
+                (record.get("reserves") or {}).get(
+                    "mobile_worker_overhead_mib", 0.0
+                )
+                or 0.0
+            )
+            deficit_row = {
+                "device_id": record["device_id"],
+                "runtime_device_id": record["runtime_device_id"],
+                "endpoint": record["endpoint"],
+                "kind": record["kind"],
+                "layer_range": list(layer_range) if layer_range else None,
+                "assigned_layers": assigned_layers,
+                "required_layers": per_phone_min,
+                "available_layers": n_layers,
+                "required_min_layer_share": min_share,
+                "required_min_weight_mib": round(minimum_weight_mib, 2),
+                "available_mib": round(
+                    float(record["free_mib"])
+                    if record.get("free_mib") is not None
+                    else 0.0,
+                    2,
+                ),
+                "usable_mib": round(usable_mib, 2),
+                "memory_basis_mib": (
+                    round(float(basis_mib), 2)
+                    if basis_mib is not None
+                    else None
+                ),
+                "memory_basis_source": record.get("memory_basis_source") or "",
+                "reserves_mib": {
+                    key: round(float(value), 2)
+                    for key, value in (record.get("reserves") or {}).items()
+                },
+                "deficit_mib": round(
+                    max(0.0, minimum_weight_mib - usable_mib), 2
+                ),
+                "mobile_min_layer_share_source": min_share_source,
+                "mobile_worker_overhead_source": (
+                    settings["mobile_rpc_policy"].get("overhead_source")
+                ),
+            }
+            overhead_source = settings["mobile_rpc_policy"].get(
+                "overhead_source"
+            )
+            raise AdmissionError(
+                "Memory admission rejected launch: phone layer quota cannot be "
+                f"satisfied for {record['device_id']} ({record['endpoint']}): "
+                f"requires at least {per_phone_min} layer(s) "
+                f"(~{minimum_weight_mib:.1f} MiB min weight; "
+                f"{min_share_percent}% min share source {min_share_source}) but "
+                f"assigned {assigned_layers} of {n_layers} available layer(s) "
+                f"with {usable_mib:.1f} MiB usable memory"
+                + (
+                    f" of {float(basis_mib):.0f} MiB "
+                    f"{record.get('memory_basis_source') or 'basis'}"
+                    if basis_mib is not None
+                    else ""
+                )
+                + f"; mobile worker overhead {overhead_mib:.0f} MiB "
+                f"(source {overhead_source}).",
+                code="phone_layer_quota",
+                deficits=[deficit_row],
+                evidence={
+                    "model": model_evidence,
+                    "command": command_info,
+                    "device": deficit_row,
+                    "mobile_rpc_policy": dict(settings["mobile_rpc_policy"]),
+                    "mobile_min_layer_share": min_share,
+                    "mobile_min_layer_share_source": min_share_source,
+                },
+            )
+
     # Shared/unified pools must be counted once and checked as one pool.
     grouped: dict[str, list[dict[str, Any]]] = {}
     for record in device_records:
@@ -2438,6 +2561,10 @@ def validate_launch_admission(
         "devices": device_evidence,
         "shared_groups": group_evidence,
         "mobile_rpc_policy": dict(settings["mobile_rpc_policy"]),
+        "mobile_min_layer_share": settings.get("mobile_min_layer_share"),
+        "mobile_min_layer_share_source": settings.get(
+            "mobile_min_layer_share_source"
+        ),
         "kv_mib": round(kv_total, 3),
         "kv_source": kv_source,
         "kv_cache": (
@@ -2490,6 +2617,10 @@ def validate_launch_admission(
         "devices": device_evidence,
         "shared_groups": group_evidence,
         "mobile_rpc_policy": dict(settings["mobile_rpc_policy"]),
+        "mobile_min_layer_share": settings.get("mobile_min_layer_share"),
+        "mobile_min_layer_share_source": settings.get(
+            "mobile_min_layer_share_source"
+        ),
         "kv_mib": round(kv_total, 3),
         "kv_source": kv_source,
         "kv_cache": (

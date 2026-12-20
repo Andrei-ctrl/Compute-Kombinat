@@ -10,6 +10,7 @@ BACKUP_DIR="/var/lib/compute-kombinat/backup/cluster-dashboard-$(date +%Y%m%d-%H
 SERVICE="compute-kombinat-dashboard.service"
 RPC_SERVICE="compute-kombinat-rpc.service"
 HEALTH_URL="${COMPUTE_KOMBINAT_HEALTH_URL:-}"
+BACKEND_INFO_URL="${COMPUTE_KOMBINAT_BACKEND_INFO_URL:-}"
 HEALTH_TIMEOUT="${COMPUTE_KOMBINAT_HEALTH_TIMEOUT:-30}"
 CA_CERT="${COMPUTE_KOMBINAT_CA_CERT:-/etc/compute-kombinat/tls/compute-kombinat-ca.crt}"
 LLAMA_BUILD_DIR="${COMPUTE_KOMBINAT_LLAMA_BUILD:-/home/ckoperator/src/llama-b11200-vulkan/llama-b11200}"
@@ -56,6 +57,12 @@ if [ -z "$HEALTH_URL" ]; then
   else
     HEALTH_URL="http://127.0.0.1:8787/api/state"
   fi
+fi
+if [ -z "$BACKEND_INFO_URL" ]; then
+  case "$HEALTH_URL" in
+    */api/state) BACKEND_INFO_URL="${HEALTH_URL%/api/state}/api/backend_info" ;;
+    *) BACKEND_INFO_URL="http://127.0.0.1:8787/api/backend_info" ;;
+  esac
 fi
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -354,6 +361,45 @@ if ! copy_release_tree "$SOURCE_REAL" "$STAGE_DIR" "$LIST_FILE"; then
   die "failed to stage dashboard release from $SOURCE_REAL"
 fi
 [ -f "$STAGE_DIR/server.py" ] || die "staged dashboard release is missing server.py"
+write_release_metadata() {
+  target="$1"
+  [ -n "${COMPUTE_KOMBINAT_RELEASE_ID:-}" ] || [ -n "${COMPUTE_KOMBINAT_RELEASE_VERSION:-}" ] || \
+    [ -n "${COMPUTE_KOMBINAT_GIT_COMMIT:-}" ] || [ -n "${COMPUTE_KOMBINAT_BUILD_TIMESTAMP:-}" ] || return 0
+  command -v python3 >/dev/null 2>&1 || die "python3 is required to write release metadata"
+  python3 - "$target" <<'PYEOF'
+import json
+import os
+import sys
+from pathlib import Path
+
+target = Path(sys.argv[1])
+payload = {}
+if target.is_file():
+    try:
+        existing = json.loads(target.read_text(encoding="utf-8"))
+        if isinstance(existing, dict):
+            payload.update(existing)
+    except (OSError, ValueError, TypeError):
+        payload = {}
+for env_key, field in (
+    ("COMPUTE_KOMBINAT_RELEASE_ID", "release_id"),
+    ("COMPUTE_KOMBINAT_RELEASE_VERSION", "release_version"),
+    ("COMPUTE_KOMBINAT_GIT_COMMIT", "git_commit"),
+    ("COMPUTE_KOMBINAT_BUILD_TIMESTAMP", "build_timestamp"),
+):
+    value = os.environ.get(env_key, "").strip()
+    if value:
+        payload[field] = value
+if "git_commit" in payload:
+    payload.setdefault("git_revision", payload["git_commit"])
+if "build_timestamp" in payload:
+    payload.setdefault("source_build_timestamp", payload["build_timestamp"])
+payload.setdefault("schema_version", 1)
+payload.setdefault("metadata_source", "updater")
+target.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PYEOF
+}
+write_release_metadata "$STAGE_DIR/release_metadata.json"
 if ! harden_release_tree "$STAGE_DIR"; then
   die "failed to harden staged dashboard release"
 fi
@@ -450,9 +496,16 @@ if [ -n "$health_token" ]; then
     curl --fail --silent --show-error --max-time "$HEALTH_TIMEOUT" \
       --header "Authorization: Bearer $health_token" "$@" "$HEALTH_URL" >/dev/null
   }
+  backend_info_curl() {
+    curl --fail --silent --show-error --max-time "$HEALTH_TIMEOUT" \
+      --header "Authorization: Bearer $health_token" "$@" "$BACKEND_INFO_URL"
+  }
 else
   health_curl() {
     curl --fail --silent --show-error --max-time "$HEALTH_TIMEOUT" "$@" "$HEALTH_URL" >/dev/null
+  }
+  backend_info_curl() {
+    curl --fail --silent --show-error --max-time "$HEALTH_TIMEOUT" "$@" "$BACKEND_INFO_URL"
   }
 fi
 
@@ -476,6 +529,57 @@ case "$HEALTH_URL" in
     health_check_failed=1
     ;;
 esac
+if [ "$health_check_failed" -eq 0 ]; then
+  backend_info_body=""
+  case "$BACKEND_INFO_URL" in
+    https://*)
+      if [ ! -s "$CA_CERT" ] || [ ! -r "$CA_CERT" ]; then
+        echo "refusing HTTPS backend_info check without readable CA certificate: $CA_CERT" >&2
+        health_check_failed=1
+      elif ! backend_info_body="$(backend_info_curl --cacert "$CA_CERT")"; then
+        health_check_failed=1
+      fi
+      ;;
+    http://127.0.0.1:*|http://localhost:*|http://\[::1\]:*)
+      if ! backend_info_body="$(backend_info_curl)"; then
+        health_check_failed=1
+      fi
+      ;;
+    *)
+      echo "refusing backend_info check outside loopback without verified HTTPS: $BACKEND_INFO_URL" >&2
+      health_check_failed=1
+      ;;
+  esac
+  if [ "$health_check_failed" -eq 0 ]; then
+    if ! command -v python3 >/dev/null 2>&1; then
+      echo "python3 is required to validate backend_info release health" >&2
+      health_check_failed=1
+    elif ! printf '%s' "$backend_info_body" | python3 -c '
+import json
+import os
+import sys
+
+try:
+    payload = json.load(sys.stdin)
+except Exception as exc:
+    raise SystemExit(f"backend_info is not valid JSON: {exc}")
+if not isinstance(payload, dict):
+    raise SystemExit("backend_info is not an object")
+if payload.get("schema_version") != 2 or payload.get("api_schema_version") != 2:
+    raise SystemExit("backend_info API schema is not v2")
+expected_release = (os.environ.get("COMPUTE_KOMBINAT_EXPECTED_RELEASE_ID") or os.environ.get("COMPUTE_KOMBINAT_RELEASE_ID") or "").strip()
+actual_release = payload.get("release_id")
+if expected_release and actual_release != expected_release:
+    raise SystemExit("backend_info release_id %r != expected %r" % (actual_release, expected_release))
+expected_commit = (os.environ.get("COMPUTE_KOMBINAT_EXPECTED_GIT_COMMIT") or "").strip()
+actual_commit = payload.get("git_commit")
+if expected_commit and actual_commit != expected_commit:
+    raise SystemExit("backend_info git_commit %r != expected %r" % (actual_commit, expected_commit))
+'; then
+      health_check_failed=1
+    fi
+  fi
+fi
 if [ "$health_check_failed" -ne 0 ]; then
   rollback
   echo "dashboard health check failed, restored backup: $BACKUP_DIR" >&2

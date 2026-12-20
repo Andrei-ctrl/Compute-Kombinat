@@ -215,7 +215,14 @@ def records_to_services(
         short_name = display_instance[: -(len(service_type.rstrip(".")) + 1)] if display_instance.lower().endswith("." + service_suffix) else display_instance
         ram_mb = _number(txt_values, "ram", "availableram", "available_ram", "memory_available_mib")
         total_mb = _number(txt_values, "total", "ramtotal", "total_ram", "memory_total_mib")
-        bandwidth = _number(txt_values, "bw", "bandwidth")
+        allocatable_mb = _number(
+            txt_values,
+            "allocatable",
+            "allocatable_mib",
+            "allocatable_ram",
+            "allocatable_ram_mib",
+        )
+        bandwidth = _number(txt_values, "bw", "bandwidth", "bandwidth_gbps")
         services.append(
             {
                 "service_name": display_instance,
@@ -226,7 +233,12 @@ def records_to_services(
                 "worker_id": txt_values.get("id") or None,
                 "model": txt_values.get("model") or None,
                 "version": txt_values.get("v") or None,
+                "proto": txt_values.get("proto") or txt_values.get("rpc_protocol") or None,
+                "rpc_protocol": txt_values.get("proto") or txt_values.get("rpc_protocol") or None,
+                "engine": txt_values.get("engine") or txt_values.get("runtime") or None,
+                "runtime_version": txt_values.get("engine") or txt_values.get("runtime") or None,
                 "bandwidth_gbps": bandwidth,
+                "allocatable_mib": allocatable_mb,
                 "ram_mb": int(ram_mb) if ram_mb is not None else None,
                 "total_ram_mb": int(total_mb) if total_mb is not None else None,
                 "txt": txt_values,

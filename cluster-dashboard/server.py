@@ -102,6 +102,108 @@ try:
 except (OverflowError, OSError, ValueError):
     _SOURCE_BUILD_TIMESTAMP = None
 _BACKEND_RUNTIME_VERSION = platform.python_version()
+RELEASE_METADATA_ENV_PATH_KEYS = (
+    "COMPUTE_KOMBINAT_RELEASE_METADATA_PATH",
+    "RELEASE_METADATA_PATH",
+)
+RELEASE_METADATA_FILENAMES = ("release_metadata.json",)
+_RELEASE_METADATA_FILE = None
+
+
+def release_metadata_path(path: str | os.PathLike[str] | None = None) -> Path | None:
+    """Resolve an optional deployed release metadata manifest path."""
+    if path is not None and str(path).strip():
+        return Path(path).expanduser()
+    for key in RELEASE_METADATA_ENV_PATH_KEYS:
+        raw = env(key)
+        if raw:
+            return Path(raw).expanduser()
+    for directory in (ROOT, ROOT.parent):
+        for name in RELEASE_METADATA_FILENAMES:
+            candidate = directory / name
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def _read_release_metadata_file(path: Path | None) -> tuple[dict, str | None]:
+    if path is None:
+        return {}, None
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+        return {}, str(path)
+    if not isinstance(parsed, dict):
+        return {}, str(path)
+    return parsed, str(path)
+
+
+def _release_text(value: object) -> str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def release_metadata() -> dict:
+    """Honest release identity metadata from env > manifest > source fallbacks.
+
+    Contract for deploy/updater: write ``release_metadata.json`` beside
+    ``server.py`` (or point ``COMPUTE_KOMBINAT_RELEASE_METADATA_PATH`` at one)
+    with any of ``release_id``, ``release_version``, ``git_commit`` /
+    ``git_revision`` and ``build_timestamp`` / ``source_build_timestamp``.
+    Environment variables ``COMPUTE_KOMBINAT_RELEASE_ID``,
+    ``COMPUTE_KOMBINAT_RELEASE_VERSION``, ``COMPUTE_KOMBINAT_GIT_COMMIT`` and
+    ``COMPUTE_KOMBINAT_BUILD_TIMESTAMP`` override the manifest. Missing values
+    stay ``None`` (never fabricated).
+    """
+    manifest_path = release_metadata_path()
+    manifest, manifest_name = _read_release_metadata_file(manifest_path)
+    release_id = _release_text(env("COMPUTE_KOMBINAT_RELEASE_ID")) or _release_text(
+        manifest.get("release_id")
+    )
+    release_version = (
+        _release_text(env("COMPUTE_KOMBINAT_RELEASE_VERSION"))
+        or _release_text(manifest.get("release_version"))
+        or _RELEASE_VERSION
+    )
+    git_commit = (
+        _release_text(env("COMPUTE_KOMBINAT_GIT_COMMIT"))
+        or _release_text(env("COMPUTE_KOMBINAT_GIT_REVISION"))
+        or _release_text(manifest.get("git_commit"))
+        or _release_text(manifest.get("git_revision"))
+        or _GIT_REVISION
+    )
+    build_timestamp = (
+        _release_text(env("COMPUTE_KOMBINAT_BUILD_TIMESTAMP"))
+        or _release_text(env("COMPUTE_KOMBINAT_SOURCE_BUILD_TIMESTAMP"))
+        or _release_text(manifest.get("build_timestamp"))
+        or _release_text(manifest.get("source_build_timestamp"))
+        or _SOURCE_BUILD_TIMESTAMP
+    )
+    sources: list[str] = []
+    if env("COMPUTE_KOMBINAT_RELEASE_ID") or env("COMPUTE_KOMBINAT_RELEASE_VERSION") or env("COMPUTE_KOMBINAT_GIT_COMMIT") or env("COMPUTE_KOMBINAT_BUILD_TIMESTAMP"):
+        sources.append("environment")
+    if manifest:
+        sources.append("release_metadata_file")
+    if _RELEASE_VERSION:
+        sources.append("RELEASE_VERSION")
+    if _GIT_REVISION:
+        sources.append("git_revision")
+    if _SOURCE_BUILD_TIMESTAMP:
+        sources.append("source_mtime")
+    return {
+        "release_id": release_id,
+        "release_version": release_version,
+        "git_commit": git_commit,
+        "git_revision": git_commit,
+        "build_timestamp": build_timestamp,
+        "source_build_timestamp": build_timestamp,
+        "release_metadata_path": manifest_name,
+        "release_metadata_source": sources,
+    }
+
+
 MUSIC_DIR = ROOT.parent / "music"
 _AUDIO_TYPES = {
     ".mp3": "audio/mpeg",
@@ -141,6 +243,7 @@ from core_profile import (  # noqa: E402
 )
 import membership_policy as _device_policy  # noqa: E402
 from launch_plan import normalize_schedule_mode as _normalize_schedule_mode_value  # noqa: E402
+import distributed  # noqa: E402
 from distributed import (  # noqa: E402
     LOAD_FAILURE_OBSERVATION_SOURCE,
     LoadCancelled,
@@ -172,7 +275,11 @@ import mobile_qualification  # noqa: E402
 import mobile_rpc_policy  # noqa: E402
 from recovery import LOSS_MID_GENERATION  # noqa: E402
 from envfile import env  # noqa: E402
-from layer_split import SERVER_HOSTS, schedule_layers  # noqa: E402
+from layer_split import (  # noqa: E402
+    SERVER_HOSTS,
+    safety_margin_mib as _safety_margin_mib,
+    schedule_layers,
+)
 import schedule_profiles as adaptive_schedule_profiles  # noqa: E402
 from memory_accounting import (  # noqa: E402
     apply_host_memory_caps,
@@ -181,7 +288,7 @@ from memory_accounting import (  # noqa: E402
     estimate_mobile_available_mib,
 )
 from transport import normalize_transport  # noqa: E402
-from worker_registry import WorkerRegistry  # noqa: E402
+from worker_registry import WorkerRegistry, registry_store_path  # noqa: E402
 from mdns_discovery import discover_privatelm_services  # noqa: E402
 from security import (  # noqa: E402
     SESSION_COOKIE_NAME,
@@ -233,8 +340,11 @@ PHONE_PROBE_PORT = int(env("PHONE_PROBE_PORT", "50052") or "50052")
 PC_PROBE_PORT = int(env("PC_PROBE_PORT", "50052") or "50052")
 LAN_PEERS = env("LAN_PEERS")
 TRANSPORT_MODE = env("TRANSPORT_MODE", "lan" if os.name != "nt" else "tailscale") or ("lan" if os.name != "nt" else "tailscale")
-WORKER_REGISTRY_PATH = env("WORKER_REGISTRY_PATH")
-WORKER_REGISTRY = WorkerRegistry(WORKER_REGISTRY_PATH or None)
+_WORKER_REGISTRY_ENV = env("COMPUTE_KOMBINAT_WORKER_REGISTRY_PATH") or env("WORKER_REGISTRY_PATH")
+WORKER_REGISTRY_PATH = (
+    str(registry_store_path(_WORKER_REGISTRY_ENV)) if _WORKER_REGISTRY_ENV else str(registry_store_path())
+)
+WORKER_REGISTRY = WorkerRegistry(WORKER_REGISTRY_PATH)
 _DEPLOYMENT_HISTORY_ENV = env("DEPLOYMENT_HISTORY_PATH")
 _BENCHMARK_DB_ENV = env("BENCHMARK_DB_PATH")
 if not _BENCHMARK_DB_ENV and _DEPLOYMENT_HISTORY_ENV:
@@ -734,8 +844,13 @@ def backend_info_payload() -> dict:
         transport_mode = "tailscale"
         transport_config_error = str(exc)
     llama_runtime_version = _cached_llama_runtime_version()
+    metadata = release_metadata()
+    expected_rpc_protocol = getattr(
+        _device_policy, "DEFAULT_EXPECTED_RPC_PROTOCOL", "12.0.0"
+    )
     return {
         "api_schema_version": 2,
+        "schema_version": 2,
         "source_stale": stale,
         "loaded_source_mtime_ns": _LOADED_SOURCE_MTIME_NS,
         "current_source_mtime_ns": current_mtime_ns,
@@ -744,15 +859,20 @@ def backend_info_payload() -> dict:
         "transport_mode": transport_mode,
         "transport_config_error": transport_config_error,
         # Additive release metadata (API schema v2 keys above are preserved).
-        "git_revision": _GIT_REVISION,
-        "git_commit": _GIT_REVISION,
-        "release_version": _RELEASE_VERSION,
-        "source_build_timestamp": _SOURCE_BUILD_TIMESTAMP,
-        "source_timestamp": _SOURCE_BUILD_TIMESTAMP,
-        "build_timestamp": _SOURCE_BUILD_TIMESTAMP,
+        "release_id": metadata["release_id"],
+        "release_version": metadata["release_version"],
+        "git_revision": metadata["git_revision"],
+        "git_commit": metadata["git_commit"],
+        "source_build_timestamp": metadata["source_build_timestamp"],
+        "source_timestamp": metadata["source_build_timestamp"],
+        "build_timestamp": metadata["build_timestamp"],
         "runtime_version": _BACKEND_RUNTIME_VERSION,
         "python_version": platform.python_version(),
         "llama_runtime_version": llama_runtime_version,
+        "rpc_protocol": expected_rpc_protocol,
+        "expected_rpc_protocol": expected_rpc_protocol,
+        "release_metadata_path": metadata["release_metadata_path"],
+        "release_metadata_source": metadata["release_metadata_source"],
     }
 
 
@@ -1132,8 +1252,7 @@ def _expected_worker_ports(peer: dict) -> list[int]:
 def _qualified_mobile_endpoints() -> set[str]:
     """Endpoints of mobile workers with explicit qualified membership evidence."""
     qualified: set[str] = set()
-    failures = _cache.get("rpc_probe_failures")
-    failures = failures if isinstance(failures, dict) else {}
+    failures = _rpc_probe_failures_snapshot()
     for row in worker_states.snapshot():
         endpoint = str(row.get("endpoint") or "").strip()
         if not endpoint:
@@ -1901,6 +2020,13 @@ def _record_rpc_probe_failure(targets: str, text: str) -> None:
             "mismatch": False,
             "status": "failed",
         }
+    observed_at = time.time()
+    parsed = {
+        **dict(parsed),
+        "observed_at": observed_at,
+        "observed_at_iso": _iso_timestamp(observed_at),
+        "source": "probe_output",
+    }
     with _lock:
         failures = _cache.setdefault("rpc_probe_failures", {})
         if not isinstance(failures, dict):
@@ -1919,16 +2045,634 @@ def _clear_rpc_probe_failures(endpoints: list[str]) -> None:
             failures.pop(_normalized_endpoint(endpoint), None)
 
 
-def _rpc_probe_failures_snapshot() -> dict[str, dict]:
+RPC_PROBE_FAILURE_TTL_S = 90.0
+PROTOCOL_SOURCE_PRIORITY = {
+    "mdns": 4,
+    "worker_registry": 3,
+    "registry": 3,
+    "probe_output": 2,
+    "rpc_probe": 2,
+    "qualification": 1,
+    "state": 1,
+    "protocol": 1,
+    "cache": 0,
+}
+
+
+def _epoch_from_timestamp(value: object) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+        if not (number > 0 and number == number and abs(number) != float("inf")):
+            return None
+        return number
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except (ValueError, TypeError):
+        return None
+
+
+def _rpc_probe_failure_fresh(failure: Mapping | None, now: float | None = None) -> bool:
+    if not isinstance(failure, Mapping):
+        return False
+    current = time.time() if now is None else float(now)
+    observed = _epoch_from_timestamp(failure.get("observed_at"))
+    if observed is None:
+        # Legacy cached probe failures have no observation time: treat as stale
+        # evidence only, never as a current mismatch.
+        return False
+    if observed > current + 30.0:
+        return False
+    return (current - observed) <= RPC_PROBE_FAILURE_TTL_S
+
+
+def _rpc_probe_failures_snapshot(*, include_stale: bool = False, now: float | None = None) -> dict[str, dict]:
+    current = time.time() if now is None else float(now)
+    expired: list[str] = []
     with _lock:
         raw = _cache.get("rpc_probe_failures")
         if not isinstance(raw, dict):
             return {}
+        snapshot: dict[str, dict] = {}
+        for key, value in raw.items():
+            if not isinstance(value, dict):
+                continue
+            norm = _normalized_endpoint(str(key))
+            fresh = _rpc_probe_failure_fresh(value, current)
+            if not fresh and not include_stale:
+                expired.append(str(key))
+                continue
+            row = dict(value)
+            if not fresh:
+                row["fresh"] = False
+                row["stale"] = True
+            snapshot[norm] = row
+    if expired:
+        with _lock:
+            raw = _cache.get("rpc_probe_failures")
+            if isinstance(raw, dict):
+                for key in expired:
+                    raw.pop(key, None)
+    return snapshot
+
+
+def _make_protocol_candidate(
+    source: str,
+    detected: object = None,
+    *,
+    compatible: object = None,
+    mismatch: object = None,
+    status: object = None,
+    reason: object = "",
+    detail: object = "",
+    code: object = "",
+    observed_at: object = None,
+    fresh: bool = True,
+    required: object = None,
+) -> dict | None:
+    normalized_detected = _mobile_qualification_protocol_value(detected)
+    normalized_required = _mobile_qualification_protocol_value(required)
+    status_text = str(status or "").strip().lower()
+    has_result = (
+        normalized_detected is not None
+        or mismatch is True
+        or compatible is False
+        or compatible is True
+        or status_text in {"compatible", "mismatch", "failed", "incompatible"}
+    )
+    if not has_result:
+        return None
+    return {
+        "source": source,
+        "detected": normalized_detected,
+        "required": normalized_required,
+        "compatible": compatible,
+        "mismatch": mismatch,
+        "status": status_text or None,
+        "reason": str(reason or ""),
+        "detail": str(detail or ""),
+        "code": str(code or ""),
+        "observed_at": observed_at,
+        "fresh": bool(fresh),
+    }
+
+
+def _mdns_protocol_candidate(row: Mapping | None, *, now: float | None = None) -> dict | None:
+    if not isinstance(row, Mapping):
+        return None
+    current = time.time() if now is None else float(now)
+    detected = _device_policy.extract_worker_rpc_protocol(row)
+    if detected is None and isinstance(row.get("txt"), Mapping):
+        detected = _device_policy.extract_worker_rpc_protocol(row.get("txt"))
+    fresh = True
+    observed_raw = row.get("last_seen") or row.get("observed_at")
+    observed_epoch = _epoch_from_timestamp(observed_raw)
+    if row.get("stale") is True:
+        fresh = False
+    if observed_epoch is not None:
+        age = current - observed_epoch
+        if age > MDNS_STALE_AFTER or age < -30.0:
+            fresh = False
+    age_value = row.get("age_s")
+    if isinstance(age_value, (int, float)) and not isinstance(age_value, bool):
+        if float(age_value) > MDNS_STALE_AFTER:
+            fresh = False
+    if detected is None:
+        return None
+    return _make_protocol_candidate(
+        "mdns",
+        detected,
+        observed_at=observed_epoch if observed_epoch is not None else observed_raw,
+        fresh=fresh,
+        detail=str(row.get("engine") or row.get("runtime_version") or ""),
+    )
+
+
+def _registry_protocol_candidate(row: Mapping | None, *, now: float | None = None) -> dict | None:
+    if not isinstance(row, Mapping):
+        return None
+    current = time.time() if now is None else float(now)
+    detected = _device_policy.extract_worker_rpc_protocol(row)
+    if detected is None and isinstance(row.get("metrics"), Mapping):
+        detected = _mobile_qualification_protocol_value(row["metrics"].get("rpc_protocol"))
+    if detected is None and isinstance(row.get("capabilities"), Mapping):
+        detected = _device_policy.extract_worker_rpc_protocol(row.get("capabilities"))
+    if detected is None:
+        return None
+    fresh = True
+    if row.get("stale") is True or row.get("metrics_stale") is True:
+        fresh = False
+    if row.get("token_expired") is True:
+        fresh = False
+    if str(row.get("agent_state") or "").strip().lower() in {"offline", "stale", "expired"}:
+        fresh = False
+    observed_raw = (
+        row.get("observed_at")
+        or row.get("last_heartbeat_at")
+        or row.get("metrics_received_at")
+        or row.get("metrics_observed_at")
+        or row.get("registered_at")
+    )
+    observed_epoch = _epoch_from_timestamp(observed_raw)
+    ttl = 30.0
+    try:
+        ttl = float(getattr(WORKER_REGISTRY, "heartbeat_ttl_s", 30.0) or 30.0)
+    except Exception:  # noqa: BLE001
+        ttl = 30.0
+    if observed_epoch is not None:
+        age = current - observed_epoch
+        if age > max(ttl, 30.0) * 2.0 or age < -30.0:
+            fresh = False
+    return _make_protocol_candidate(
+        "worker_registry",
+        detected,
+        observed_at=observed_epoch if observed_epoch is not None else observed_raw,
+        fresh=fresh,
+        detail=str(row.get("runtime_version") or ""),
+    )
+
+
+def _probe_failure_protocol_candidate(failure: Mapping | None, *, now: float | None = None) -> dict | None:
+    if not isinstance(failure, Mapping):
+        return None
+    current = time.time() if now is None else float(now)
+    detected = (
+        failure.get("detected_protocol")
+        or failure.get("worker_protocol")
+        or failure.get("detected")
+    )
+    fresh = _rpc_probe_failure_fresh(failure, current)
+    observed = _epoch_from_timestamp(failure.get("observed_at"))
+    return _make_protocol_candidate(
+        "probe_output",
+        detected,
+        compatible=failure.get("compatible"),
+        mismatch=failure.get("mismatch"),
+        status=failure.get("status") or ("mismatch" if failure.get("mismatch") else "failed"),
+        reason=failure.get("reason") or "",
+        detail=failure.get("detail") or "",
+        code=failure.get("code") or "",
+        observed_at=observed if observed is not None else failure.get("observed_at"),
+        fresh=fresh,
+        required=failure.get("expected_protocol") or failure.get("required_protocol"),
+    )
+
+
+def _protocol_candidate_from_mapping(
+    mapping: Mapping | None,
+    *,
+    default_source: str = "state",
+    now: float | None = None,
+    fresh: bool | None = None,
+) -> dict | None:
+    if not isinstance(mapping, Mapping):
+        return None
+    current = time.time() if now is None else float(now)
+    source = str(
+        mapping.get("protocol_source")
+        or mapping.get("source")
+        or mapping.get("_protocol_source")
+        or default_source
+    ).strip() or default_source
+    if source in {"mdns_stale", "cache", "probe_cache"}:
+        source = "probe_output" if source == "probe_cache" else source
+    detected = (
+        mapping.get("detected")
+        or mapping.get("worker_protocol")
+        or mapping.get("detected_protocol")
+        or mapping.get("rpc_protocol")
+    )
+    required = mapping.get("required") or mapping.get("expected_protocol") or mapping.get("required_protocol")
+    is_fresh = mapping.get("fresh", mapping.get("protocol_fresh"))
+    if fresh is not None:
+        is_fresh = fresh
+    if is_fresh is None:
+        is_fresh = not bool(mapping.get("stale") or mapping.get("protocol_stale"))
+    observed_raw = (
+        mapping.get("observed_at")
+        or mapping.get("protocol_observed_at")
+        or mapping.get("last_seen")
+    )
+    observed_epoch = _epoch_from_timestamp(observed_raw)
+    if source == "mdns" and is_fresh:
+        age_value = mapping.get("age_s")
+        if isinstance(age_value, (int, float)) and not isinstance(age_value, bool) and float(age_value) > MDNS_STALE_AFTER:
+            is_fresh = False
+        if observed_epoch is not None:
+            age = current - observed_epoch
+            if age > MDNS_STALE_AFTER:
+                is_fresh = False
+    return _make_protocol_candidate(
+        source,
+        detected,
+        compatible=mapping.get("compatible", mapping.get("rpc_compatible")),
+        mismatch=mapping.get("mismatch", mapping.get("protocol_mismatch")),
+        status=mapping.get("status") or mapping.get("protocol_status"),
+        reason=mapping.get("reason") or mapping.get("protocol_reason") or "",
+        detail=mapping.get("detail") or mapping.get("protocol_detail") or "",
+        code=mapping.get("code") or "",
+        observed_at=observed_epoch if observed_epoch is not None else observed_raw,
+        fresh=bool(is_fresh),
+        required=required,
+    )
+
+
+def _resolve_protocol_evidence(
+    candidates: list[Mapping | None],
+    *,
+    expected_protocol: object | None = None,
+    now: float | None = None,
+) -> dict:
+    """Resolve protocol evidence using authoritative source priority.
+
+    Priority: fresh mDNS > fresh authenticated worker registry/telemetry >
+    fresh direct RPC probe output > qualification/state fallback.  Stale
+    cache/probe evidence is never promoted to a current mismatch.
+    """
+    current = time.time() if now is None else float(now)
+    required = (
+        _mobile_qualification_protocol_value(expected_protocol)
+        or getattr(_device_policy, "DEFAULT_EXPECTED_RPC_PROTOCOL", "12.0.0")
+    )
+    prepared: list[dict] = []
+    for raw in candidates:
+        if not isinstance(raw, Mapping):
+            continue
+        candidate = dict(raw)
+        source = str(candidate.get("source") or "state").strip().lower()
+        if source in {"registry", "worker_registry"}:
+            source = "worker_registry"
+        elif source in {"rpc_probe", "probe", "probe_failure"}:
+            source = "probe_output"
+        candidate["source"] = source
+        candidate["priority"] = PROTOCOL_SOURCE_PRIORITY.get(source, 0)
+        observed_epoch = _epoch_from_timestamp(candidate.get("observed_at"))
+        candidate["_observed_epoch"] = observed_epoch or 0.0
+        if candidate.get("detected") is not None:
+            candidate["detected"] = _mobile_qualification_protocol_value(candidate.get("detected"))
+        prepared.append(candidate)
+
+    fresh_candidates = [row for row in prepared if row.get("fresh") is True]
+    stale_candidates = [row for row in prepared if row.get("fresh") is not True]
+    pool = fresh_candidates or stale_candidates
+    if not pool:
         return {
-            _normalized_endpoint(str(key)): dict(value)
-            for key, value in raw.items()
-            if isinstance(value, dict)
+            "detected": None,
+            "required": required,
+            "worker_protocol": None,
+            "expected_protocol": required,
+            "compatible": None,
+            "mismatch": False,
+            "status": "unknown",
+            "detail": "RPC protocol metadata is unavailable",
+            "reason": "",
+            "code": "",
+            "protocol_source": None,
+            "source": None,
+            "protocol_fresh": False,
+            "fresh": False,
+            "stale": False,
+            "protocol_observed_at": None,
+            "observed_at": None,
+            "age_s": None,
         }
+    chosen = max(
+        pool,
+        key=lambda row: (int(row.get("priority") or 0), float(row.get("_observed_epoch") or 0.0)),
+    )
+    is_fresh = chosen.get("fresh") is True
+    source = str(chosen.get("source") or "state")
+    observed_epoch = _epoch_from_timestamp(chosen.get("observed_at"))
+    observed_iso = _iso_timestamp(observed_epoch) if observed_epoch is not None else (
+        _iso_timestamp(chosen.get("observed_at")) if isinstance(chosen.get("observed_at"), (int, float)) else (str(chosen.get("observed_at")) if chosen.get("observed_at") else None)
+    )
+    age_s = round(max(0.0, current - observed_epoch), 1) if observed_epoch is not None else None
+    if not is_fresh:
+        return {
+            "detected": None,
+            "required": required,
+            "worker_protocol": None,
+            "expected_protocol": required,
+            "compatible": None,
+            "mismatch": False,
+            "status": "unknown",
+            "detail": "Stale RPC protocol evidence ignored",
+            "reason": "",
+            "code": "",
+            "protocol_source": source,
+            "source": source,
+            "protocol_fresh": False,
+            "fresh": False,
+            "stale": True,
+            "protocol_observed_at": observed_iso,
+            "observed_at": observed_iso,
+            "age_s": age_s,
+            "stale_evidence": {
+                "source": source,
+                "detected": chosen.get("detected"),
+                "status": chosen.get("status"),
+                "mismatch": bool(chosen.get("mismatch")),
+                "observed_at": observed_iso,
+                "age_s": age_s,
+            },
+        }
+
+    detected = _mobile_qualification_protocol_value(chosen.get("detected"))
+    status_explicit = str(chosen.get("status") or "").strip().lower()
+    explicit_mismatch = bool(
+        chosen.get("mismatch") is True
+        or chosen.get("compatible") is False
+        or status_explicit in {"mismatch", "incompatible", "failed", "handshake_failed"}
+    )
+    explicit_compatible = bool(
+        chosen.get("compatible") is True
+        or status_explicit == "compatible"
+    )
+    if detected is not None:
+        compatible = bool(_device_policy.rpc_protocol_compatible(detected, required))
+        if explicit_mismatch or not compatible:
+            reason = str(chosen.get("reason") or "").strip()
+            if not reason or "detected" not in reason.lower():
+                parsed = _device_policy.parse_rpc_protocol_mismatch(
+                    f"RPC server version mismatch: {detected}",
+                    expected_protocol=required,
+                )
+                reason = str((parsed or {}).get("reason") or "RPC protocol mismatch")
+            parsed = _device_policy.parse_rpc_protocol_mismatch(
+                f"RPC server version mismatch: {detected}",
+                expected_protocol=required,
+            )
+            detail = str(chosen.get("detail") or "").strip()
+            if not detail or detail == reason:
+                detail = str((parsed or {}).get("detail") or reason)
+            result_status = "mismatch"
+            result = {
+                "detected": detected,
+                "required": required,
+                "worker_protocol": detected,
+                "expected_protocol": required,
+                "compatible": False,
+                "mismatch": True,
+                "status": result_status,
+                "detail": detail,
+                "reason": reason,
+                "code": "rpc_protocol_mismatch",
+            }
+        else:
+            result = {
+                "detected": detected,
+                "required": required,
+                "worker_protocol": detected,
+                "expected_protocol": required,
+                "compatible": True,
+                "mismatch": False,
+                "status": "compatible",
+                "detail": f"RPC {detected} compatible with RPC {required}",
+                "reason": "",
+                "code": "",
+            }
+    elif explicit_compatible and not explicit_mismatch:
+        result = {
+            "detected": None,
+            "required": required,
+            "worker_protocol": None,
+            "expected_protocol": required,
+            "compatible": True,
+            "mismatch": False,
+            "status": "compatible",
+            "detail": str(chosen.get("detail") or "RPC protocol compatible (explicit evidence)"),
+            "reason": "",
+            "code": "",
+        }
+    elif explicit_mismatch:
+        reason = str(chosen.get("reason") or chosen.get("detail") or "RPC protocol incompatible")
+        result = {
+            "detected": None,
+            "required": required,
+            "worker_protocol": None,
+            "expected_protocol": required,
+            "compatible": False,
+            "mismatch": True,
+            "status": "mismatch",
+            "detail": str(chosen.get("detail") or reason),
+            "reason": reason,
+            "code": str(chosen.get("code") or "rpc_protocol_mismatch"),
+        }
+    else:
+        result = {
+            "detected": None,
+            "required": required,
+            "worker_protocol": None,
+            "expected_protocol": required,
+            "compatible": None,
+            "mismatch": False,
+            "status": "unknown",
+            "detail": str(chosen.get("detail") or "RPC protocol metadata is unavailable"),
+            "reason": "",
+            "code": "",
+        }
+    result.update(
+        {
+            "protocol_source": source,
+            "source": source,
+            "protocol_fresh": True,
+            "fresh": True,
+            "stale": False,
+            "protocol_observed_at": observed_iso,
+            "observed_at": observed_iso,
+            "age_s": age_s,
+        }
+    )
+    return result
+
+
+def _apply_resolved_protocol(target: dict, resolved: Mapping, *, apply_stale: bool = False) -> None:
+    """Publish resolved protocol fields consistently on a machine/worker row."""
+    if not isinstance(target, dict) or not isinstance(resolved, Mapping):
+        return
+    protocol = dict(resolved)
+    target["protocol"] = protocol
+    target["protocol_source"] = protocol.get("protocol_source")
+    target["protocol_fresh"] = bool(protocol.get("fresh"))
+    target["protocol_observed_at"] = protocol.get("protocol_observed_at")
+    target["protocol_stale"] = bool(protocol.get("stale"))
+    target["protocol_status"] = protocol.get("status") or "unknown"
+    detected = protocol.get("detected")
+    required = protocol.get("required")
+    if detected is not None:
+        target["rpc_protocol"] = detected
+        target["detected_protocol"] = detected
+    else:
+        # Do not leave a superseded cached RPC7 value on a fresh compatible or
+        # stale-evidence row.
+        target["rpc_protocol"] = None
+        target["detected_protocol"] = None
+    if required is not None:
+        target["expected_protocol"] = required
+        target["required_protocol"] = required
+    target["rpc_compatible"] = protocol.get("compatible")
+    target["protocol_mismatch"] = bool(protocol.get("mismatch"))
+    target["rpc_protocol_mismatch"] = bool(protocol.get("mismatch"))
+    target["protocol_reason"] = protocol.get("reason") or ""
+    target["protocol_detail"] = protocol.get("detail") or ""
+    if protocol.get("fresh") and protocol.get("compatible") is True and protocol.get("mismatch") is False:
+        target["protocol_status"] = "compatible"
+        target["rpc_compatible"] = True
+        target["protocol_mismatch"] = False
+        target["rpc_protocol_mismatch"] = False
+        if str(target.get("protocol_reason") or "").strip():
+            target["protocol_reason"] = ""
+    if protocol.get("status") == "mismatch":
+        target["protocol_mismatch"] = True
+        target["rpc_protocol_mismatch"] = True
+        target["rpc_compatible"] = False
+        target["protocol_status"] = "mismatch"
+    if not protocol.get("fresh"):
+        target.pop("rpc_compatible", None)
+
+
+def _clear_superseded_probe_failure(endpoint: object, resolved: Mapping | None) -> bool:
+    if not isinstance(resolved, Mapping):
+        return False
+    key = _normalized_endpoint(str(endpoint or ""))
+    if not key:
+        return False
+    source = str(resolved.get("protocol_source") or "")
+    if not (
+        resolved.get("fresh") is True
+        and resolved.get("compatible") is True
+        and resolved.get("mismatch") is False
+        and source in {"mdns", "worker_registry", "probe_output"}
+    ):
+        return False
+    failures = _rpc_probe_failures_snapshot(include_stale=True)
+    if key not in failures:
+        return False
+    if source == "probe_output":
+        # A fresh successful probe output supersedes an older cached failure.
+        pass
+    _clear_rpc_probe_failures([key])
+    return True
+
+
+def _protocol_candidates_for_endpoint(
+    endpoint: object,
+    *,
+    mdns_rows: list[Mapping] | None = None,
+    registry_rows: list[Mapping] | None = None,
+    failure: Mapping | None = None,
+    qualification: Mapping | None = None,
+    extra: list[Mapping | None] | None = None,
+    expected_protocol: object | None = None,
+    now: float | None = None,
+) -> dict:
+    current = time.time() if now is None else float(now)
+    endpoint_text = str(endpoint or "").strip()
+    norm = _normalized_endpoint(endpoint_text)
+    host = ""
+    parsed = endpoint_host_port(endpoint_text)
+    if parsed:
+        host = parsed[0].strip("[]").lower()
+    candidates: list[Mapping | None] = []
+    for row in mdns_rows or []:
+        if not isinstance(row, Mapping):
+            continue
+        row_ip = str(row.get("ip") or "").strip().strip("[]").lower()
+        row_port = row.get("port")
+        matches = False
+        if parsed and row_ip == host:
+            if row_port in (None, "") or str(row_port) == str(parsed[1]):
+                matches = True
+        if not matches:
+            continue
+        candidates.append(_mdns_protocol_candidate(row, now=current))
+    for row in registry_rows or []:
+        if not isinstance(row, Mapping):
+            continue
+        endpoints = row.get("endpoints") if isinstance(row.get("endpoints"), Mapping) else {}
+        values = [
+            endpoints.get("rpc"),
+            endpoints.get("lan"),
+            endpoints.get("tailscale"),
+            row.get("endpoint"),
+        ]
+        normalized_values = {
+            _normalized_endpoint(str(value or "")) for value in values if str(value or "").strip()
+        }
+        registry_host = str(row.get("device_id") or row.get("name") or "").strip().lower()
+        if norm in normalized_values or (host and registry_host == host):
+            candidates.append(_registry_protocol_candidate(row, now=current))
+    if failure is not None:
+        candidates.append(_probe_failure_protocol_candidate(failure, now=current))
+    if isinstance(qualification, Mapping):
+        qual_protocol = (
+            qualification.get("protocol")
+            if isinstance(qualification.get("protocol"), Mapping)
+            else qualification
+        )
+        candidates.append(
+            _protocol_candidate_from_mapping(
+                qual_protocol,
+                default_source="qualification",
+                now=current,
+                fresh=bool(qualification.get("fresh", True)),
+            )
+        )
+    for item in extra or []:
+        candidates.append(item)
+    resolved = _resolve_protocol_evidence(
+        candidates,
+        expected_protocol=expected_protocol,
+        now=current,
+    )
+    # Clear cached mismatches superseded by fresh compatible evidence.
+    if endpoint_text:
+        _clear_superseded_probe_failure(endpoint_text, resolved)
+    return resolved
 
 
 class MobileQualificationError(ValueError):
@@ -2434,6 +3178,7 @@ def _mobile_qualification_mismatch_failure(
         "reason": parse_reason,
         "code": "rpc_protocol_mismatch",
     }
+    observed_at = time.time()
     failure = {
         "code": "rpc_protocol_mismatch",
         "reason": parse_reason,
@@ -2446,6 +3191,9 @@ def _mobile_qualification_mismatch_failure(
         "compatible": False,
         "mismatch": True,
         "status": "mismatch",
+        "observed_at": observed_at,
+        "observed_at_iso": _iso_timestamp(observed_at),
+        "source": "probe_output",
     }
     with _lock:
         failures = _cache.setdefault("rpc_probe_failures", {})
@@ -2469,26 +3217,533 @@ def _mobile_qualification_mismatch_failure(
     )
 
 
+def _gate_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _gate_number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not (number > 0 and number == number and abs(number) != float("inf")):
+        return None
+    return number
+
+
+def _gate_nonneg_number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not (number >= 0 and number == number and abs(number) != float("inf")):
+        return None
+    return number
+
+
+def _gate_evidence_timestamp(candidate: Mapping | None, fallback: str) -> str | None:
+    if not isinstance(candidate, Mapping):
+        return fallback
+    for key in ("observed_at", "timestamp", "recorded_at", "measured_at"):
+        if key in candidate and candidate.get(key) is not None:
+            value = candidate.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                iso = _iso_timestamp(value)
+                if iso:
+                    return iso
+            elif isinstance(value, str) and value.strip():
+                return value.strip()
+    return fallback
+
+
+def _qualification_gate_record(
+    gate_id: str,
+    label: str,
+    *,
+    status: str,
+    passed: bool,
+    detail: str,
+    evidence: Mapping | None,
+    observed_at: str | None,
+    evaluated_at: str,
+    required: bool = True,
+) -> dict:
+    not_run = status == "not_run"
+    return {
+        "id": gate_id,
+        "label": label,
+        "required": bool(required),
+        "passed": bool(passed) if not not_run else False,
+        "status": status,
+        "detail": detail,
+        "evidence": dict(evidence) if isinstance(evidence, Mapping) and not not_run else None,
+        "observed_at": None if not_run else observed_at,
+        "timestamp": None if not_run else observed_at,
+        "evaluated_at": evaluated_at,
+    }
+
+
+def _extract_gate_evidence_sources(evidence: Mapping | None) -> list[Mapping]:
+    containers: list[Mapping] = []
+    raw = evidence if isinstance(evidence, Mapping) else {}
+    for key in ("gate_evidence", "evidence", "operator_evidence"):
+        nested = raw.get(key)
+        if isinstance(nested, Mapping):
+            containers.append(nested)
+    containers.append(raw)
+    return containers
+
+
+def _unwrap_gate_evidence(value: Mapping) -> Mapping:
+    inner = value.get("evidence")
+    if not isinstance(inner, Mapping):
+        inner = value.get("data") if isinstance(value.get("data"), Mapping) else None
+    if isinstance(inner, Mapping):
+        merged = dict(inner)
+        merged.update({k: v for k, v in value.items() if k not in {"evidence", "data"}})
+        return merged
+    return value
+
+
+def _extract_named_gate(
+    containers: list[Mapping],
+    keys: tuple[str, ...],
+) -> Mapping | None:
+    lowered = {key.lower() for key in keys}
+    for container in containers:
+        for key in keys:
+            value = container.get(key)
+            if isinstance(value, Mapping):
+                return _unwrap_gate_evidence(value)
+        gates_box = container.get("gates")
+        if isinstance(gates_box, Mapping):
+            for key in keys:
+                value = gates_box.get(key)
+                if isinstance(value, Mapping):
+                    return _unwrap_gate_evidence(value)
+        elif isinstance(gates_box, list):
+            for item in gates_box:
+                if not isinstance(item, Mapping):
+                    continue
+                item_id = str(item.get("id") or item.get("name") or "").strip().lower()
+                if item_id in lowered:
+                    return _unwrap_gate_evidence(item)
+    return None
+
+
+def _evaluate_canary_gate(containers: list[Mapping], evaluated_at: str) -> dict:
+    candidate = _extract_named_gate(
+        containers,
+        ("small_model_canary", "canary", "canary_evidence"),
+    )
+    if candidate is None:
+        return _qualification_gate_record(
+            mobile_qualification.GATE_SMALL_MODEL_CANARY,
+            "Small model canary",
+            status="not_run",
+            passed=False,
+            detail="Small model canary evidence was not supplied; fail closed.",
+            evidence=None,
+            observed_at=None,
+            evaluated_at=evaluated_at,
+        )
+    passed_flag = candidate.get("passed") if "passed" in candidate else candidate.get("ok")
+    if passed_flag is None and "success" in candidate:
+        passed_flag = candidate.get("success")
+    status_claim = str(
+        candidate.get("status") or candidate.get("result") or ""
+    ).strip().lower()
+    explicit_pass = bool(
+        passed_flag is True
+        or (
+            isinstance(passed_flag, str)
+            and passed_flag.strip().lower() in {"1", "true", "yes", "passed", "ok", "success"}
+        )
+        or status_claim in {"passed", "pass", "ok", "success", "succeeded"}
+    )
+    explicit_fail = bool(
+        passed_flag is False
+        or (
+            isinstance(passed_flag, str)
+            and passed_flag.strip().lower() in {"0", "false", "no", "failed", "fail"}
+        )
+        or status_claim in {"failed", "fail", "error", "not_run"}
+    )
+    if explicit_fail or not explicit_pass:
+        return _qualification_gate_record(
+            mobile_qualification.GATE_SMALL_MODEL_CANARY,
+            "Small model canary",
+            status="failed",
+            passed=False,
+            detail="Small model canary evidence did not report a successful generation.",
+            evidence=dict(candidate),
+            observed_at=_gate_evidence_timestamp(candidate, evaluated_at),
+            evaluated_at=evaluated_at,
+        )
+    for key in ("latency_ms", "ttft_ms", "decode_tok_s"):
+        if key in candidate and candidate.get(key) is not None:
+            if _gate_number(candidate.get(key)) is None:
+                return _qualification_gate_record(
+                    mobile_qualification.GATE_SMALL_MODEL_CANARY,
+                    "Small model canary",
+                    status="failed",
+                    passed=False,
+                    detail=f"Small model canary evidence field {key} is not a positive finite number.",
+                    evidence=dict(candidate),
+                    observed_at=_gate_evidence_timestamp(candidate, evaluated_at),
+                    evaluated_at=evaluated_at,
+                )
+    evidence = dict(candidate)
+    evidence.setdefault("source", "operator_supplied")
+    model_text = str(candidate.get("model") or "").strip()
+    detail = (
+        f"Small model canary passed for {model_text}"
+        if model_text
+        else "Small model canary evidence explicitly reported success"
+    )
+    return _qualification_gate_record(
+        mobile_qualification.GATE_SMALL_MODEL_CANARY,
+        "Small model canary",
+        status="passed",
+        passed=True,
+        detail=detail,
+        evidence=evidence,
+        observed_at=_gate_evidence_timestamp(candidate, evaluated_at),
+        evaluated_at=evaluated_at,
+    )
+
+
+def _evaluate_latency_bandwidth_gate(containers: list[Mapping], evaluated_at: str) -> dict:
+    candidate = _extract_named_gate(
+        containers,
+        ("latency_bandwidth", "latency", "bandwidth", "network_evidence"),
+    )
+    flat_latency = None
+    flat_bandwidth = None
+    for container in containers:
+        if flat_latency is None and "latency_ms" in container:
+            flat_latency = container.get("latency_ms")
+        elif flat_latency is None and "rtt_ms" in container:
+            flat_latency = container.get("rtt_ms")
+        if flat_bandwidth is None and "bandwidth_gbps" in container:
+            flat_bandwidth = container.get("bandwidth_gbps")
+        elif flat_bandwidth is None and "bandwidth_mbps" in container:
+            flat_bandwidth = container.get("bandwidth_mbps")
+    if candidate is None and (flat_latency is not None or flat_bandwidth is not None):
+        candidate = {}
+        if flat_latency is not None:
+            candidate["latency_ms"] = flat_latency
+        if flat_bandwidth is not None:
+            if any("bandwidth_gbps" in c for c in containers):
+                candidate["bandwidth_gbps"] = flat_bandwidth
+            else:
+                candidate["bandwidth_mbps"] = flat_bandwidth
+    if candidate is None:
+        return _qualification_gate_record(
+            mobile_qualification.GATE_LATENCY_BANDWIDTH,
+            "Latency and bandwidth evidence",
+            status="not_run",
+            passed=False,
+            detail="Latency/bandwidth measurement evidence was not supplied; fail closed.",
+            evidence=None,
+            observed_at=None,
+            evaluated_at=evaluated_at,
+        )
+    status_claim = str(candidate.get("status") or "").strip().lower()
+    if status_claim in {"failed", "fail", "error", "not_run"}:
+        return _qualification_gate_record(
+            mobile_qualification.GATE_LATENCY_BANDWIDTH,
+            "Latency and bandwidth evidence",
+            status="failed",
+            passed=False,
+            detail="Latency/bandwidth evidence reported failure.",
+            evidence=dict(candidate),
+            observed_at=_gate_evidence_timestamp(candidate, evaluated_at),
+            evaluated_at=evaluated_at,
+        )
+    latency = None
+    for key in ("latency_ms", "rtt_ms", "latency"):
+        if key in candidate and candidate.get(key) is not None:
+            latency = _gate_number(candidate.get(key))
+            if latency is None:
+                return _qualification_gate_record(
+                    mobile_qualification.GATE_LATENCY_BANDWIDTH,
+                    "Latency and bandwidth evidence",
+                    status="failed",
+                    passed=False,
+                    detail=f"Latency field {key} is not a positive finite number.",
+                    evidence=dict(candidate),
+                    observed_at=_gate_evidence_timestamp(candidate, evaluated_at),
+                    evaluated_at=evaluated_at,
+                )
+            break
+    bandwidth = None
+    bandwidth_key = None
+    for key in ("bandwidth_gbps", "bandwidth_mbps", "bandwidth"):
+        if key in candidate and candidate.get(key) is not None:
+            bandwidth = _gate_number(candidate.get(key))
+            if bandwidth is None:
+                return _qualification_gate_record(
+                    mobile_qualification.GATE_LATENCY_BANDWIDTH,
+                    "Latency and bandwidth evidence",
+                    status="failed",
+                    passed=False,
+                    detail=f"Bandwidth field {key} is not a positive finite number.",
+                    evidence=dict(candidate),
+                    observed_at=_gate_evidence_timestamp(candidate, evaluated_at),
+                    evaluated_at=evaluated_at,
+                )
+            bandwidth_key = key
+            break
+    if latency is None or bandwidth is None or bandwidth_key is None:
+        return _qualification_gate_record(
+            mobile_qualification.GATE_LATENCY_BANDWIDTH,
+            "Latency and bandwidth evidence",
+            status="failed",
+            passed=False,
+            detail="Latency/bandwidth evidence must include measured latency_ms and bandwidth_gbps.",
+            evidence=dict(candidate),
+            observed_at=_gate_evidence_timestamp(candidate, evaluated_at),
+            evaluated_at=evaluated_at,
+        )
+    evidence = dict(candidate)
+    evidence["latency_ms"] = latency
+    evidence[bandwidth_key] = bandwidth
+    evidence.setdefault("source", "operator_supplied")
+    return _qualification_gate_record(
+        mobile_qualification.GATE_LATENCY_BANDWIDTH,
+        "Latency and bandwidth evidence",
+        status="passed",
+        passed=True,
+        detail=f"Measured latency {latency:g} ms and bandwidth {bandwidth:g} ({bandwidth_key})",
+        evidence=evidence,
+        observed_at=_gate_evidence_timestamp(candidate, evaluated_at),
+        evaluated_at=evaluated_at,
+    )
+
+
+def _evaluate_memory_admission_gate(
+    *,
+    context: Mapping,
+    containers: list[Mapping],
+    operator_memory: Mapping | None,
+    device_memory: Mapping,
+    evaluated_at: str,
+) -> tuple[dict, dict]:
+    supplied: dict[str, float] = {}
+    sources: list[Mapping] = []
+    for original in [operator_memory or {}, *containers]:
+        if not isinstance(original, Mapping):
+            continue
+        sources.append(original)
+        for nested_key in ("memory", "device_memory", "metrics", "resources"):
+            nested = original.get(nested_key)
+            if isinstance(nested, Mapping):
+                sources.append(nested)
+    for source in sources:
+        for key in (
+            "allocatable_mib",
+            "memory_total_mib",
+            "memory_available_mib",
+            "total_mib",
+            "free_mib",
+        ):
+            if key not in source or source.get(key) is None:
+                continue
+            value = _gate_nonneg_number(source.get(key))
+            if value is None:
+                gate = _qualification_gate_record(
+                    mobile_qualification.GATE_MEMORY_ADMISSION,
+                    "Memory admission",
+                    status="failed",
+                    passed=False,
+                    detail=f"Memory field {key} is not a finite non-negative number.",
+                    evidence={"field": key, "value": source.get(key)},
+                    observed_at=_gate_evidence_timestamp(source, evaluated_at),
+                    evaluated_at=evaluated_at,
+                )
+                return gate, {}
+            supplied[key] = value
+    total_mib = supplied.get("memory_total_mib", supplied.get("total_mib"))
+    if total_mib is None:
+        total_mib = _gate_nonneg_number(device_memory.get("total_mib"))
+    free_mib = supplied.get("memory_available_mib", supplied.get("free_mib"))
+    if free_mib is None:
+        free_mib = _gate_nonneg_number(device_memory.get("free_mib"))
+    allocatable_mib = supplied.get("allocatable_mib")
+    if allocatable_mib is None:
+        fresh_mdns = (
+            context.get("mdns")
+            if isinstance(context.get("mdns"), Mapping)
+            and context.get("mdns", {}).get("stale") is not True
+            else None
+        )
+        registry_ctx = context.get("registry")
+        fresh_registry = (
+            registry_ctx
+            if isinstance(registry_ctx, Mapping)
+            and registry_ctx.get("stale") is not True
+            and registry_ctx.get("metrics_stale") is not True
+            else None
+        )
+        allocatable_mib = mobile_rpc_policy.explicit_allocatable_mib(
+            {
+                "mdns": fresh_mdns,
+                "registry": fresh_registry,
+            }
+        )
+    basis_row = {
+        "allocatable_mib": allocatable_mib,
+        "free_mib": free_mib,
+        "memory_total_mib": total_mib,
+    }
+    basis_mib, basis_source = mobile_rpc_policy.mobile_memory_basis_mib(
+        basis_row, fallback_free_mib=free_mib
+    )
+    overhead_mib = mobile_rpc_policy.mobile_worker_overhead_mib()
+    overhead_source = mobile_rpc_policy.mobile_worker_overhead_source()
+    safety_reserve_mib = float(_safety_margin_mib("phone"))
+    usable_mib = mobile_rpc_policy.compute_usable_weight_budget_mib(
+        memory_basis_mib=basis_mib,
+        safety_reserve_mib=safety_reserve_mib,
+        kv_reserve_mib=0.0,
+        compute_buffers_mib=0.0,
+        rpc_overhead_mib=0.0,
+        mobile_worker_overhead_mib=overhead_mib,
+    )
+    evidence = {
+        "memory_basis_mib": round(float(basis_mib), 3),
+        "memory_basis_source": basis_source,
+        "allocatable_mib": allocatable_mib,
+        "memory_total_mib": total_mib,
+        "memory_available_mib": free_mib,
+        "free_mib": free_mib,
+        "mobile_worker_overhead_mib": overhead_mib,
+        "mobile_worker_overhead_source": overhead_source,
+        "safety_reserve_mib": safety_reserve_mib,
+        "usable_weight_budget_mib": round(float(usable_mib), 3),
+        "reserves": {
+            "safety_reserve_mib": safety_reserve_mib,
+            "kv_reserve_mib": 0.0,
+            "compute_buffers_mib": 0.0,
+            "rpc_overhead_mib": 0.0,
+            "mobile_worker_overhead_mib": overhead_mib,
+        },
+        "policy": mobile_rpc_policy.policy_metadata(),
+        "source": basis_source,
+    }
+    if basis_mib > 0 and usable_mib > 0:
+        gate = _qualification_gate_record(
+            mobile_qualification.GATE_MEMORY_ADMISSION,
+            "Memory admission",
+            status="passed",
+            passed=True,
+            detail=(
+                f"{basis_mib:.0f} MiB basis ({basis_source}) leaves "
+                f"{usable_mib:.0f} MiB after measured mobile overhead "
+                f"{overhead_mib:.0f} MiB and {safety_reserve_mib:.0f} MiB safety reserve"
+            ),
+            evidence=evidence,
+            observed_at=evaluated_at,
+            evaluated_at=evaluated_at,
+        )
+    else:
+        gate = _qualification_gate_record(
+            mobile_qualification.GATE_MEMORY_ADMISSION,
+            "Memory admission",
+            status="failed",
+            passed=False,
+            detail=(
+                f"No usable mobile memory after overhead/reserve: basis "
+                f"{basis_mib:.0f} MiB, overhead {overhead_mib:.0f} MiB, "
+                f"safety reserve {safety_reserve_mib:.0f} MiB"
+            ),
+            evidence=evidence,
+            observed_at=evaluated_at,
+            evaluated_at=evaluated_at,
+        )
+    memory = {
+        "total_mib": int(total_mib) if total_mib is not None else int(device_memory.get("total_mib") or 0),
+        "free_mib": int(free_mib) if free_mib is not None else int(device_memory.get("free_mib") or 0),
+        "devices": [dict(row) for row in device_memory.get("devices") or []],
+    }
+    if allocatable_mib is not None:
+        memory["allocatable_mib"] = allocatable_mib
+    return gate, memory
+
+
+def _qualification_gate_breakdown(gates: list[dict]) -> dict:
+    return {
+        str(row.get("id")): dict(row)
+        for row in gates
+        if isinstance(row, Mapping) and row.get("id")
+    }
+
+
+def _qualification_failure_payload(
+    endpoint: str,
+    gates: list[dict],
+    *,
+    protocol: Mapping | None = None,
+    detected_protocol: str | None = None,
+    required_protocol: str | None = None,
+    extra: Mapping | None = None,
+) -> dict:
+    failed = [
+        row for row in gates
+        if isinstance(row, Mapping)
+        and row.get("required") is not False
+        and row.get("status") == "failed"
+    ]
+    not_run = [
+        row for row in gates
+        if isinstance(row, Mapping)
+        and row.get("required") is not False
+        and row.get("status") == "not_run"
+    ]
+    payload = {
+        "endpoint": endpoint,
+        "qualified": False,
+        "gates": gates,
+        "gate_breakdown": _qualification_gate_breakdown(gates),
+        "gates_passed": False,
+        "required_gates": list(mobile_qualification.REQUIRED_GATE_IDS),
+        "failed_gates": [row.get("id") for row in failed],
+        "not_run_gates": [row.get("id") for row in not_run],
+        "protocol": dict(protocol) if isinstance(protocol, Mapping) else None,
+        "detected_protocol": detected_protocol,
+        "required_protocol": required_protocol,
+    }
+    if isinstance(extra, Mapping):
+        payload.update(dict(extra))
+    return payload
+
+
 def qualify_mobile_endpoint(
     endpoint: object,
     *,
     name: str | None = None,
     requalify: bool = False,
     timeout: float = _MOBILE_QUALIFICATION_PROBE_TIMEOUT,
+    gate_evidence: Mapping | None = None,
+    operator_memory: Mapping | None = None,
+    evidence: Mapping | None = None,
 ) -> dict:
     """Explicitly probe and qualify one known mobile RPC endpoint.
 
     The operator POST is the qualification gate: it requires a real bounded
-    solo ``llama-cli --list-devices --verbose`` answer from the exact endpoint
-    with compatible protocol evidence, clears cached probe failures, advances
-    the worker ladder through the explicit progression helpers up to
-    InferenceQualified (never ActiveWorker), and persists the record.
+    solo ``llama-cli --list-devices --verbose`` answer from the exact endpoint,
+    resolved compatible protocol evidence, a passing memory-admission check
+    using ``allocatable_mib`` (or measured free memory) minus measured mobile
+    overhead/reserve, explicit small-model canary evidence, and explicit
+    measured latency/bandwidth evidence.  Missing evidence fails closed and is
+    never invented.  Successful records persist structured gates and advance
+    the worker ladder to InferenceQualified (never ActiveWorker).
     """
     requalify_flag = (
         requalify
         if isinstance(requalify, bool)
         else _parse_bool_flag(requalify, False)
     )
+    evidence_input = gate_evidence if isinstance(gate_evidence, Mapping) else evidence
     raw_endpoint, normalized, host, port = _parse_mobile_qualification_endpoint(endpoint)
     context = _mobile_endpoint_context(raw_endpoint, normalized, host, port)
     if not context.get("known"):
@@ -2525,12 +3780,52 @@ def qualify_mobile_endpoint(
             },
         )
 
+    evaluated_at = _gate_now_iso()
+    evidence_containers = _extract_gate_evidence_sources(evidence_input)
     probe = _probe_mobile_endpoint_solo(normalized, timeout=timeout)
     combined = str(probe.get("combined") or "")
+    required_protocol = _device_policy.DEFAULT_EXPECTED_RPC_PROTOCOL
     parsed_failure = parse_rpc_probe_failure(combined)
     if parsed_failure is not None and parsed_failure.get("mismatch"):
         _record_rpc_probe_failure(normalized, combined)
-        raise _mobile_qualification_mismatch_failure(
+        canary_gate = _evaluate_canary_gate(evidence_containers, evaluated_at)
+        latency_gate = _evaluate_latency_bandwidth_gate(evidence_containers, evaluated_at)
+        protocol_gate = _qualification_gate_record(
+            mobile_qualification.GATE_RPC_PROTOCOL,
+            "RPC handshake and protocol",
+            status="failed",
+            passed=False,
+            detail=str(parsed_failure.get("reason") or parsed_failure.get("detail") or "RPC protocol mismatch"),
+            evidence=dict(parsed_failure),
+            observed_at=evaluated_at,
+            evaluated_at=evaluated_at,
+        )
+        gates = [
+            _qualification_gate_record(
+                mobile_qualification.GATE_DIRECT_LIST_DEVICES,
+                "Direct --list-devices",
+                status="not_run",
+                passed=False,
+                detail="Probe failed protocol handshake before device enumeration.",
+                evidence=None,
+                observed_at=None,
+                evaluated_at=evaluated_at,
+            ),
+            protocol_gate,
+            _qualification_gate_record(
+                mobile_qualification.GATE_MEMORY_ADMISSION,
+                "Memory admission",
+                status="not_run",
+                passed=False,
+                detail="Memory admission was not evaluated after protocol failure.",
+                evidence=None,
+                observed_at=None,
+                evaluated_at=evaluated_at,
+            ),
+            canary_gate,
+            latency_gate,
+        ]
+        error = _mobile_qualification_mismatch_failure(
             normalized,
             str(parsed_failure.get("reason") or parsed_failure.get("detail") or "RPC protocol mismatch"),
             parsed=parsed_failure,
@@ -2538,6 +3833,16 @@ def qualify_mobile_endpoint(
             required=parsed_failure.get("required_protocol") or parsed_failure.get("expected_protocol"),
             source=f"probe_output:{probe.get('handler')}",
         )
+        error.details.update(
+            _qualification_failure_payload(
+                normalized,
+                gates,
+                protocol=error.details.get("protocol"),
+                detected_protocol=error.details.get("detected_protocol"),
+                required_protocol=error.details.get("required_protocol"),
+            )
+        )
+        raise error
 
     devices = parse_rpc_devices(str(probe.get("stdout") or ""))
     if not devices:
@@ -2554,7 +3859,43 @@ def qualify_mobile_endpoint(
         reason = "RPC probe returned no device from the endpoint"
         if compact:
             reason = f"{reason}: {compact[:200]}"
-        raise MobileQualificationError(
+        canary_gate = _evaluate_canary_gate(evidence_containers, evaluated_at)
+        latency_gate = _evaluate_latency_bandwidth_gate(evidence_containers, evaluated_at)
+        gates = [
+            _qualification_gate_record(
+                mobile_qualification.GATE_DIRECT_LIST_DEVICES,
+                "Direct --list-devices",
+                status="failed",
+                passed=False,
+                detail=reason,
+                evidence={"probe_handler": probe.get("handler"), "probe_output": combined[:1000]},
+                observed_at=evaluated_at,
+                evaluated_at=evaluated_at,
+            ),
+            _qualification_gate_record(
+                mobile_qualification.GATE_RPC_PROTOCOL,
+                "RPC handshake and protocol",
+                status="not_run",
+                passed=False,
+                detail="No device enumeration to confirm protocol compatibility.",
+                evidence=None,
+                observed_at=None,
+                evaluated_at=evaluated_at,
+            ),
+            _qualification_gate_record(
+                mobile_qualification.GATE_MEMORY_ADMISSION,
+                "Memory admission",
+                status="not_run",
+                passed=False,
+                detail="No measured device memory returned by direct probe.",
+                evidence=None,
+                observed_at=None,
+                evaluated_at=evaluated_at,
+            ),
+            canary_gate,
+            latency_gate,
+        ]
+        error = MobileQualificationError(
             reason,
             status_code=422,
             code="rpc_no_device",
@@ -2566,41 +3907,124 @@ def qualify_mobile_endpoint(
                 "probe_output": combined[:1000],
             },
         )
+        error.details.update(
+            _qualification_failure_payload(
+                normalized,
+                gates,
+                required_protocol=required_protocol,
+            )
+        )
+        raise error
 
-    required_protocol = _device_policy.DEFAULT_EXPECTED_RPC_PROTOCOL
     probe_detected = _extract_probe_success_protocol(combined)
-    detected_protocol: str | None = None
-    protocol_source: str | None = None
+    protocol_candidates: list[Mapping | None] = []
+    if isinstance(context.get("mdns"), Mapping):
+        protocol_candidates.append(_mdns_protocol_candidate(context["mdns"]))
+    if isinstance(context.get("registry"), Mapping):
+        protocol_candidates.append(_registry_protocol_candidate(context["registry"]))
+    for source, detected in context.get("protocol_candidates") or []:
+        source_text = str(source or "")
+        if source_text in {"mdns", "registry", "worker_registry"}:
+            continue
+        mapped_source = "qualification" if source_text == "persisted" else "state"
+        protocol_candidates.append(
+            _make_protocol_candidate(mapped_source, detected, fresh=True)
+        )
     if probe_detected:
-        detected_protocol = probe_detected
-        protocol_source = "probe_output"
-    else:
-        for source, detected in context.get("protocol_candidates") or []:
-            if not detected:
-                continue
-            detected_protocol = str(detected)
-            protocol_source = str(source)
-            break
-    if detected_protocol is not None and not _device_policy.rpc_protocol_compatible(
-        detected_protocol, required_protocol
-    ):
-        raise _mobile_qualification_mismatch_failure(
+        protocol_candidates.append(
+            _make_protocol_candidate(
+                "probe_output",
+                probe_detected,
+                observed_at=evaluated_at,
+                fresh=True,
+                detail=f"probe_output:{probe.get('handler')}",
+            )
+        )
+    resolved_protocol = _resolve_protocol_evidence(
+        protocol_candidates,
+        expected_protocol=required_protocol,
+    )
+    detected_protocol = resolved_protocol.get("detected")
+    protocol_source = (
+        resolved_protocol.get("protocol_source")
+        if resolved_protocol.get("status") == "compatible"
+        else ("probe_output" if probe.get("handler") and detected_protocol is None else None)
+    )
+    if resolved_protocol.get("status") == "mismatch":
+        canary_gate = _evaluate_canary_gate(evidence_containers, evaluated_at)
+        latency_gate = _evaluate_latency_bandwidth_gate(evidence_containers, evaluated_at)
+        parsed_for_error = {
+            "detected_protocol": detected_protocol,
+            "required_protocol": required_protocol,
+            "worker_protocol": detected_protocol,
+            "expected_protocol": required_protocol,
+            "reason": resolved_protocol.get("reason") or "RPC protocol mismatch",
+            "detail": resolved_protocol.get("detail") or resolved_protocol.get("reason") or "RPC protocol mismatch",
+            "compatible": False,
+            "mismatch": True,
+            "status": "mismatch",
+        }
+        error = _mobile_qualification_mismatch_failure(
             normalized,
-            "RPC protocol mismatch",
+            str(parsed_for_error["reason"]),
+            parsed=parsed_for_error,
             detected=detected_protocol,
             required=required_protocol,
             source=protocol_source,
         )
+        reason_text = str(parsed_for_error["reason"])
+        protocol_gate = _qualification_gate_record(
+            mobile_qualification.GATE_RPC_PROTOCOL,
+            "RPC handshake and protocol",
+            status="failed",
+            passed=False,
+            detail=reason_text,
+            evidence=dict(resolved_protocol),
+            observed_at=resolved_protocol.get("protocol_observed_at") or evaluated_at,
+            evaluated_at=evaluated_at,
+        )
+        gates = [
+            _qualification_gate_record(
+                mobile_qualification.GATE_DIRECT_LIST_DEVICES,
+                "Direct --list-devices",
+                status="passed",
+                passed=True,
+                detail=f"Direct probe returned {len(matching_devices)} device(s) from {normalized}",
+                evidence={
+                    "devices": matching_devices,
+                    "handler": probe.get("handler"),
+                    "command": f"llama-cli --rpc {normalized} --list-devices --verbose",
+                    "probe_ok": True,
+                },
+                observed_at=evaluated_at,
+                evaluated_at=evaluated_at,
+            ),
+            protocol_gate,
+            _qualification_gate_record(
+                mobile_qualification.GATE_MEMORY_ADMISSION,
+                "Memory admission",
+                status="not_run",
+                passed=False,
+                detail="Memory admission not evaluated after protocol mismatch.",
+                evidence=None,
+                observed_at=None,
+                evaluated_at=evaluated_at,
+            ),
+            canary_gate,
+            latency_gate,
+        ]
+        error.details.update(
+            _qualification_failure_payload(
+                normalized,
+                gates,
+                protocol=error.details.get("protocol"),
+                detected_protocol=detected_protocol,
+                required_protocol=required_protocol,
+            )
+        )
+        raise error
 
-    qualified_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-    total_mib = sum(int(row.get("total_mib") or 0) for row in matching_devices)
-    free_mib = sum(int(row.get("free_mib") or 0) for row in matching_devices)
-    device_memory = {
-        "total_mib": total_mib,
-        "free_mib": free_mib,
-        "devices": matching_devices,
-    }
-    if detected_protocol:
+    if detected_protocol is not None:
         protocol_detail = (
             f"RPC {detected_protocol} compatible with RPC {required_protocol}"
         )
@@ -2610,6 +4034,7 @@ def qualify_mobile_endpoint(
             "(version not reported)"
         )
     protocol_record = {
+        **dict(resolved_protocol),
         "detected": detected_protocol,
         "required": required_protocol,
         "worker_protocol": detected_protocol,
@@ -2621,7 +4046,108 @@ def qualify_mobile_endpoint(
         "reason": "",
         "code": "",
         "source": protocol_source,
+        "protocol_source": protocol_source,
+        "fresh": True if detected_protocol is not None or probe.get("handler") else bool(resolved_protocol.get("fresh")),
+        "protocol_fresh": True if detected_protocol is not None or probe.get("handler") else bool(resolved_protocol.get("fresh")),
     }
+    direct_gate = _qualification_gate_record(
+        mobile_qualification.GATE_DIRECT_LIST_DEVICES,
+        "Direct --list-devices",
+        status="passed",
+        passed=True,
+        detail=f"Direct probe returned {len(matching_devices)} device(s) from {normalized}",
+        evidence={
+            "devices": matching_devices,
+            "handler": probe.get("handler"),
+            "command": f"llama-cli --rpc {normalized} --list-devices --verbose",
+            "probe_ok": True,
+        },
+        observed_at=evaluated_at,
+        evaluated_at=evaluated_at,
+    )
+    protocol_gate = _qualification_gate_record(
+        mobile_qualification.GATE_RPC_PROTOCOL,
+        "RPC handshake and protocol",
+        status="passed",
+        passed=True,
+        detail=protocol_detail,
+        evidence={
+            "detected": detected_protocol,
+            "required": required_protocol,
+            "compatible": True,
+            "status": "compatible",
+            "source": protocol_source,
+            "handshake_ok": True,
+            "probe_handler": probe.get("handler"),
+            "observed_at": resolved_protocol.get("protocol_observed_at") or evaluated_at,
+        },
+        observed_at=resolved_protocol.get("protocol_observed_at") or evaluated_at,
+        evaluated_at=evaluated_at,
+    )
+    total_mib = sum(int(row.get("total_mib") or 0) for row in matching_devices)
+    free_mib = sum(int(row.get("free_mib") or 0) for row in matching_devices)
+    device_memory = {
+        "total_mib": total_mib,
+        "free_mib": free_mib,
+        "devices": matching_devices,
+    }
+    memory_gate, device_memory = _evaluate_memory_admission_gate(
+        context=context,
+        containers=evidence_containers,
+        operator_memory=operator_memory if isinstance(operator_memory, Mapping) else None,
+        device_memory=device_memory,
+        evaluated_at=evaluated_at,
+    )
+    canary_gate = _evaluate_canary_gate(evidence_containers, evaluated_at)
+    latency_gate = _evaluate_latency_bandwidth_gate(evidence_containers, evaluated_at)
+    gates = [
+        direct_gate,
+        protocol_gate,
+        memory_gate,
+        canary_gate,
+        latency_gate,
+    ]
+    if not mobile_qualification.gates_all_passed(gates):
+        gate_breakdown = _qualification_gate_breakdown(gates)
+        failed_ids = [
+            gate_id
+            for gate_id in mobile_qualification.REQUIRED_GATE_IDS
+            if not mobile_qualification.gate_passed(gate_breakdown.get(gate_id))
+        ]
+        reason_parts = [
+            str(gate_breakdown[gate_id].get("detail") or gate_id)
+            for gate_id in failed_ids
+            if gate_id in gate_breakdown
+        ]
+        message = "Qualification gates incomplete: " + "; ".join(reason_parts)
+        error = MobileQualificationError(
+            message,
+            status_code=422,
+            code="qualification_gates_incomplete",
+            details=_qualification_failure_payload(
+                normalized,
+                gates,
+                protocol=protocol_record,
+                detected_protocol=detected_protocol,
+                required_protocol=required_protocol,
+                extra={
+                    "reason": message,
+                    "failed_gate": failed_ids[0] if failed_ids else None,
+                    "network": {
+                        "reachable": True,
+                        "endpoint": normalized,
+                        "host": host,
+                        "port": port,
+                        "transport": "rpc",
+                        "probe": "llama-cli --list-devices --verbose",
+                    },
+                    "device_memory": device_memory,
+                },
+            ),
+        )
+        raise error
+
+    qualified_at = evaluated_at
     network = {
         "reachable": True,
         "endpoint": normalized,
@@ -2630,7 +4156,8 @@ def qualify_mobile_endpoint(
         "transport": "rpc",
         "probe": "llama-cli --list-devices --verbose",
     }
-    evidence = {
+    gate_breakdown = _qualification_gate_breakdown(gates)
+    record_evidence = {
         "source": "operator_probe",
         "probe_ok": True,
         "handler": probe.get("handler"),
@@ -2640,6 +4167,7 @@ def qualify_mobile_endpoint(
         "protocol_source": protocol_source,
         "attempts": probe.get("attempts") or [],
         "timestamp": qualified_at,
+        "gates": gates,
     }
     resolved_name = (
         str(name or "").strip()
@@ -2658,13 +4186,22 @@ def qualify_mobile_endpoint(
         "required_protocol": required_protocol,
         "rpc_protocol": detected_protocol,
         "protocol": protocol_record,
+        "protocol_source": protocol_source,
+        "protocol_fresh": protocol_record.get("protocol_fresh"),
+        "protocol_observed_at": protocol_record.get("protocol_observed_at"),
         "protocol_status": "compatible",
         "rpc_compatible": True,
+        "gates": gates,
+        "gate_breakdown": gate_breakdown,
+        "gates_passed": True,
+        "required_gates": list(mobile_qualification.REQUIRED_GATE_IDS),
         "network": network,
         "device_memory": device_memory,
-        "evidence": evidence,
+        "evidence": record_evidence,
         "qualified_at": qualified_at,
     }
+    if device_memory.get("allocatable_mib") is not None:
+        record["allocatable_mib"] = device_memory.get("allocatable_mib")
     stored, persisted = mobile_qualification.upsert_qualification(normalized, record)
     row = mobile_qualification.apply_record_to_worker_states(
         stored,
@@ -2689,13 +4226,20 @@ def qualify_mobile_endpoint(
         "worker": row,
         "qualification": stored,
         "protocol": protocol_record,
+        "protocol_source": protocol_source,
+        "protocol_fresh": protocol_record.get("protocol_fresh"),
+        "protocol_observed_at": protocol_record.get("protocol_observed_at"),
         "protocol_status": "compatible",
         "detected_protocol": detected_protocol,
         "required_protocol": required_protocol,
+        "gates": gates,
+        "gate_breakdown": gate_breakdown,
+        "gates_passed": True,
+        "required_gates": list(mobile_qualification.REQUIRED_GATE_IDS),
         "network": network,
         "device_memory": device_memory,
         "devices": matching_devices,
-        "evidence": evidence,
+        "evidence": record_evidence,
         "qualified_at": qualified_at,
         "persisted": bool(persisted),
         "requalified": bool(
@@ -2703,7 +4247,6 @@ def qualify_mobile_endpoint(
             and str(existing_worker.get("state") or "") == worker_states.QUARANTINED
         ),
     }
-
 
 def mobile_qualification_post_response(data: Mapping | None) -> tuple[int, dict]:
     """Build the HTTP response for POST /api/workers/qualify."""
@@ -2722,6 +4265,8 @@ def mobile_qualification_post_response(data: Mapping | None) -> tuple[int, dict]
             body.get("endpoint"),
             name=raw_name,
             requalify=_parse_bool_flag(body.get("requalify"), False),
+            gate_evidence=body,
+            operator_memory=body,
         )
     except MobileQualificationError as exc:
         payload = {
@@ -2735,7 +4280,6 @@ def mobile_qualification_post_response(data: Mapping | None) -> tuple[int, dict]
     except Exception as exc:  # noqa: BLE001
         return 500, {"ok": False, "error": str(exc)}
     return 200, result
-
 
 def apply_persisted_mobile_qualifications(
     path: str | os.PathLike[str] | None = None,
@@ -2794,7 +4338,7 @@ def _annotate_rpc_device_qualification(
     """
     phones = {str(item).strip() for item in (phone_hosts or set()) if str(item).strip()}
     mdns_lookup = mdns_by_ip or {}
-    failures_map = failures or {}
+    failures_map = dict(failures or {})
     ladder_by_norm: dict[str, dict] = {}
     for state_row in worker_states.snapshot():
         endpoint = str(state_row.get("endpoint") or "")
@@ -2826,7 +4370,15 @@ def _annotate_rpc_device_qualification(
             or ladder_mobile
         )
         failure = failures_map.get(key)
-        _attach_probe_failure_observation(item, failure)
+        mdns_row = mdns_lookup.get(host_name) or mdns_lookup.get(
+            str(item.get("ip") or "")
+        )
+        registry_matches: list[dict] = []
+        qualification_info = (
+            dict(ladder["qualification"])
+            if isinstance(ladder, dict) and isinstance(ladder.get("qualification"), dict)
+            else None
+        )
         if mobile:
             item["mobile"] = True
             item.setdefault("phone", True)
@@ -2840,9 +4392,6 @@ def _annotate_rpc_device_qualification(
                 if kind:
                     item.setdefault("original_kind", kind)
                 item["kind"] = "phone"
-            mdns_row = mdns_lookup.get(host_name) or mdns_lookup.get(
-                str(item.get("ip") or "")
-            )
             if isinstance(mdns_row, dict):
                 protocol = _device_policy.extract_worker_rpc_protocol(mdns_row)
                 if protocol and not item.get("rpc_protocol"):
@@ -2855,6 +4404,10 @@ def _annotate_rpc_device_qualification(
                     "version": mdns_row.get("version"),
                     "txt": dict(mdns_row.get("txt") or {}),
                     "worker_id": mdns_row.get("worker_id"),
+                    "proto": mdns_row.get("proto"),
+                    "engine": mdns_row.get("engine"),
+                    "stale": bool(mdns_row.get("stale")),
+                    "age_s": mdns_row.get("age_s"),
                 })
             for registry_row in registry_rows or []:
                 if not isinstance(registry_row, dict):
@@ -2892,6 +4445,7 @@ def _annotate_rpc_device_qualification(
                     or (host_name and host_name in hosts)
                     or (registry_host and registry_host == host_name)
                 ):
+                    registry_matches.append(dict(registry_row))
                     protocol = _device_policy.extract_worker_rpc_protocol(registry_row)
                     if protocol and not item.get("rpc_protocol"):
                         item["rpc_protocol"] = protocol
@@ -2905,13 +4459,11 @@ def _annotate_rpc_device_qualification(
                 item["state"] = state
                 item["membership"] = state
                 item["qualification_state"] = state
-                qualification_info = (
-                    dict(ladder["qualification"])
-                    if isinstance(ladder.get("qualification"), dict)
-                    else None
-                )
                 if qualification_info is not None:
                     item["qualification"] = qualification_info
+                    gates = qualification_info.get("gates")
+                    if gates is not None:
+                        item["qualification_gates"] = gates
                     if item.get("allocatable_mib") is None:
                         qual_allocatable = mobile_rpc_policy.explicit_allocatable_mib(
                             qualification_info
@@ -2931,20 +4483,6 @@ def _annotate_rpc_device_qualification(
                         )
                         if required and not item.get("expected_protocol"):
                             item["expected_protocol"] = required
-                        if protocol_meta.get("compatible") is True and "rpc_compatible" not in item:
-                            if not item.get("protocol_mismatch"):
-                                item["rpc_compatible"] = True
-                        if (
-                            protocol_meta.get("compatible") is False
-                            or protocol_meta.get("mismatch") is True
-                            or str(protocol_meta.get("status") or "").strip().lower()
-                            == "mismatch"
-                        ):
-                            item["protocol_mismatch"] = True
-                            item["rpc_compatible"] = False
-                        status = str(protocol_meta.get("status") or "").strip()
-                        if status and not item.get("protocol_status"):
-                            item["protocol_status"] = status
                 explicit_qualified = (
                     "qualified" in item and item.get("qualified") is not None
                 )
@@ -2965,8 +4503,190 @@ def _annotate_rpc_device_qualification(
                 item["qualified"] = False
                 item["device_state"] = "candidate"
                 item["candidate"] = True
+
+        # Resolve protocol with authoritative source priority.  Fresh mDNS and
+        # authenticated registry telemetry outrank cached probe failures.
+        candidates: list[Mapping | None] = []
+        if mobile:
+            if isinstance(mdns_row, dict):
+                candidates.append(_mdns_protocol_candidate(mdns_row))
+            for registry_row in registry_matches:
+                candidates.append(_registry_protocol_candidate(registry_row))
+            if isinstance(qualification_info, Mapping):
+                qual_proto = qualification_info.get("protocol")
+                if isinstance(qual_proto, Mapping):
+                    candidates.append(
+                        _protocol_candidate_from_mapping(
+                            {**qual_proto, "protocol_source": "qualification", "source": "qualification"},
+                            default_source="qualification",
+                            fresh=True,
+                        )
+                    )
+        if failure is not None:
+            candidates.append(_probe_failure_protocol_candidate(failure))
+        if isinstance(item.get("protocol"), Mapping):
+            candidates.append(
+                _protocol_candidate_from_mapping(
+                    item.get("protocol"),
+                    default_source=str(item.get("protocol_source") or "state"),
+                )
+            )
+        resolved = _resolve_protocol_evidence(
+            candidates,
+            expected_protocol=item.get("expected_protocol"),
+        )
+        if endpoint and resolved.get("fresh") and resolved.get("compatible") is True and resolved.get("mismatch") is False:
+            if key in failures_map and str(resolved.get("protocol_source") or "") in {"mdns", "worker_registry", "probe_output"}:
+                _clear_rpc_probe_failures([endpoint])
+                failures_map.pop(key, None)
+        if (
+            isinstance(failure, dict)
+            and resolved.get("fresh") is True
+            and str(resolved.get("protocol_source") or "") == "probe_output"
+        ):
+            _attach_probe_failure_observation(item, failure)
+        _apply_resolved_protocol(item, resolved)
+        if resolved.get("status") == "mismatch" and mobile:
+            item["qualified"] = False
+            item["device_state"] = "candidate"
+            item["candidate"] = True
         annotated.append(item)
     return annotated
+
+
+
+def _resolve_protocol_for_observation(
+    obs: Mapping | None,
+    failure: Mapping | None = None,
+    *,
+    now: float | None = None,
+) -> dict:
+    """Resolve protocol evidence for a machine/worker/lifecycle observation."""
+    item = obs if isinstance(obs, Mapping) else {}
+    current = time.time() if now is None else float(now)
+    candidates: list[Mapping | None] = []
+    protocol_meta = item.get("protocol") if isinstance(item.get("protocol"), Mapping) else None
+    if protocol_meta is not None:
+        merged_meta = dict(protocol_meta)
+        if item.get("protocol_source") and not merged_meta.get("protocol_source"):
+            merged_meta["protocol_source"] = item.get("protocol_source")
+        if item.get("protocol_fresh") is not None:
+            merged_meta.setdefault("fresh", item.get("protocol_fresh"))
+        if item.get("protocol_observed_at") and not merged_meta.get("observed_at"):
+            merged_meta["observed_at"] = item.get("protocol_observed_at")
+        candidates.append(
+            _protocol_candidate_from_mapping(
+                merged_meta,
+                default_source=str(item.get("protocol_source") or "state"),
+                now=current,
+            )
+        )
+    mdns_box = item.get("mdns") if isinstance(item.get("mdns"), Mapping) else None
+    if mdns_box is not None:
+        candidates.append(_mdns_protocol_candidate(mdns_box, now=current))
+        registry_box = mdns_box.get("registry")
+        if isinstance(registry_box, Mapping):
+            candidates.append(_registry_protocol_candidate(registry_box, now=current))
+    registry_top = item.get("registry") if isinstance(item.get("registry"), Mapping) else None
+    if registry_top is not None:
+        candidates.append(_registry_protocol_candidate(registry_top, now=current))
+    qualification = item.get("qualification") if isinstance(item.get("qualification"), Mapping) else None
+    if isinstance(qualification, Mapping):
+        qual_proto = qualification.get("protocol")
+        if isinstance(qual_proto, Mapping):
+            candidates.append(
+                _protocol_candidate_from_mapping(
+                    {**dict(qual_proto), "protocol_source": "qualification", "source": "qualification"},
+                    default_source="qualification",
+                    now=current,
+                    fresh=True,
+                )
+            )
+    top_fields: dict = {}
+    for source_key, dest_key in (
+        ("rpc_protocol", "detected"),
+        ("worker_protocol", "detected"),
+        ("detected_protocol", "detected"),
+        ("expected_protocol", "required"),
+        ("required_protocol", "required"),
+        ("rpc_compatible", "compatible"),
+        ("protocol_compatible", "compatible"),
+        ("protocol_mismatch", "mismatch"),
+        ("rpc_protocol_mismatch", "mismatch"),
+        ("protocol_status", "status"),
+        ("rpc_protocol_status", "status"),
+        ("protocol_reason", "reason"),
+        ("protocol_detail", "detail"),
+    ):
+        if source_key in item and item.get(source_key) is not None:
+            top_fields[dest_key] = item.get(source_key)
+    if item.get("protocol_observed_at") is not None:
+        top_fields["observed_at"] = item.get("protocol_observed_at")
+    if item.get("protocol_source"):
+        top_fields["protocol_source"] = item.get("protocol_source")
+    if item.get("protocol_fresh") is not None:
+        top_fields["fresh"] = item.get("protocol_fresh")
+    elif item.get("stale") is True:
+        top_fields["fresh"] = False
+    candidates.append(
+        _protocol_candidate_from_mapping(
+            top_fields,
+            default_source=str(item.get("protocol_source") or "state"),
+            now=current,
+        )
+    )
+    if failure is not None:
+        candidates.append(_probe_failure_protocol_candidate(failure, now=current))
+    resolved = _resolve_protocol_evidence(
+        candidates,
+        expected_protocol=item.get("expected_protocol") or item.get("required_protocol"),
+        now=current,
+    )
+    endpoint = item.get("endpoint")
+    if endpoint and resolved.get("fresh") and resolved.get("compatible") is True and resolved.get("mismatch") is False:
+        if str(resolved.get("protocol_source") or "") in {"mdns", "worker_registry", "probe_output"}:
+            _clear_superseded_probe_failure(endpoint, resolved)
+    return resolved
+
+
+def _strip_stale_protocol_error_text(obs: dict) -> None:
+    for key in (
+        "probe_error",
+        "protocol_error",
+        "handshake_error",
+        "rpc_error",
+        "worker_diagnostic",
+    ):
+        value = obs.get(key)
+        if isinstance(value, str) and value.strip() and parse_rpc_probe_failure(value) is not None:
+            obs[key] = None
+
+
+def _sanitize_obs_protocol_flags(obs: dict, resolved: Mapping) -> None:
+    if not isinstance(obs, dict) or not isinstance(resolved, Mapping):
+        return
+    _apply_resolved_protocol(obs, resolved)
+    if resolved.get("fresh") is not True:
+        _strip_stale_protocol_error_text(obs)
+        # Stale cache/probe evidence is never a current mismatch exclusion.
+        obs["protocol_mismatch"] = False
+        obs["rpc_protocol_mismatch"] = False
+        obs["protocol_status"] = "unknown"
+        obs["rpc_compatible"] = None
+        obs["protocol_status_reason"] = ""
+    elif resolved.get("compatible") is True and resolved.get("mismatch") is False:
+        _strip_stale_protocol_error_text(obs)
+        obs["protocol_mismatch"] = False
+        obs["rpc_protocol_mismatch"] = False
+        obs["handshake_failed"] = False
+        obs["protocol_status"] = "compatible"
+        obs["rpc_compatible"] = True
+        obs["protocol_reason"] = ""
+    elif resolved.get("status") == "mismatch":
+        obs["protocol_mismatch"] = True
+        obs["rpc_protocol_mismatch"] = True
+        obs["protocol_status"] = "mismatch"
+        obs["rpc_compatible"] = False
 
 
 def describe_machine_lifecycle(
@@ -2978,6 +4698,7 @@ def describe_machine_lifecycle(
 ) -> dict:
     """Unified lifecycle/exclusion explanation for one machine row."""
     item = dict(machine) if isinstance(machine, Mapping) else {}
+    resolved_protocol = _resolve_protocol_for_observation(item, failure)
     obs = dict(item)
     if ladder_state:
         obs["state"] = ladder_state
@@ -2985,45 +4706,46 @@ def describe_machine_lifecycle(
     reachable = bool(item.get("online")) or item.get("worker") == "up"
     obs["reachable"] = reachable
     obs["worker"] = item.get("worker")
-    if isinstance(failure, Mapping):
+    _sanitize_obs_protocol_flags(obs, resolved_protocol)
+    if isinstance(failure, Mapping) and resolved_protocol.get("fresh") is True and str(resolved_protocol.get("protocol_source") or "") == "probe_output":
         _attach_probe_failure_observation(obs, dict(failure))
-    # Mobile protocol metadata stored under mdns/registry/protocol already
-    # works with the pure lifecycle parser; promote nested evidence to the
-    # top-level fields it reads and normalize memory units.
-    protocol_meta = item.get("protocol") if isinstance(item.get("protocol"), Mapping) else {}
+        _sanitize_obs_protocol_flags(obs, resolved_protocol)
+    # Promote nested qualification protocol/metadata into the fields read by
+    # the pure membership policy, but keep resolved protocol authoritative.
     qualification = item.get("qualification") if isinstance(item.get("qualification"), Mapping) else {}
-    qual_protocol = (
-        qualification.get("protocol")
-        if isinstance(qualification.get("protocol"), Mapping)
-        else {}
-    )
-    protocol_source = protocol_meta or qual_protocol
-    if protocol_source:
-        detected = (
-            protocol_source.get("detected")
-            or protocol_source.get("worker_protocol")
-        )
-        required = (
-            protocol_source.get("required")
-            or protocol_source.get("expected_protocol")
-        )
-        if detected and not obs.get("rpc_protocol"):
-            obs["rpc_protocol"] = detected
-        if required and not obs.get("expected_protocol"):
-            obs["expected_protocol"] = required
-        if protocol_source.get("compatible") is True and obs.get("rpc_compatible") is None:
-            obs["rpc_compatible"] = True
-        if (
-            protocol_source.get("compatible") is False
-            or protocol_source.get("mismatch") is True
-            or str(protocol_source.get("status") or "").strip().lower() == "mismatch"
-        ):
-            obs["rpc_compatible"] = False
-            obs["protocol_mismatch"] = True
+    if qualification:
+        obs["qualification"] = dict(qualification)
     lifecycle = _device_policy.device_lifecycle(
         obs,
         phone_hosts=_state_phone_hosts({"phone_hosts": item.get("phone_hosts") or []}),
         required_memory_mib=required_memory_mib,
+    )
+    lifecycle = dict(lifecycle)
+    lifecycle_protocol = (
+        dict(lifecycle.get("protocol") or {})
+        if isinstance(lifecycle.get("protocol"), Mapping)
+        else {}
+    )
+    for key in (
+        "protocol_source",
+        "source",
+        "fresh",
+        "protocol_fresh",
+        "stale",
+        "observed_at",
+        "protocol_observed_at",
+        "age_s",
+    ):
+        if key in resolved_protocol:
+            lifecycle_protocol.setdefault(key, resolved_protocol.get(key))
+    lifecycle["protocol"] = lifecycle_protocol
+    lifecycle["protocol_source"] = resolved_protocol.get("protocol_source")
+    lifecycle["protocol_fresh"] = bool(resolved_protocol.get("fresh"))
+    lifecycle["protocol_observed_at"] = resolved_protocol.get("protocol_observed_at")
+    lifecycle.setdefault(
+        "qualification_gates",
+        item.get("qualification_gates")
+        or (qualification.get("gates") if isinstance(qualification, Mapping) else None),
     )
     return lifecycle
 
@@ -3036,6 +4758,7 @@ def describe_worker_lifecycle(
     """Unified lifecycle/exclusion explanation for one watchdog worker row."""
     item = dict(row) if isinstance(row, Mapping) else {}
     state = str(item.get("state") or "").upper()
+    resolved_protocol = _resolve_protocol_for_observation(item, failure)
     obs: dict[str, Any] = {
         "endpoint": item.get("endpoint"),
         "name": item.get("name"),
@@ -3054,7 +4777,8 @@ def describe_worker_lifecycle(
     else:
         obs["reachable"] = bool(item.get("active_placement"))
     if isinstance(failure, Mapping):
-        _attach_probe_failure_observation(obs, dict(failure))
+        if resolved_protocol.get("fresh") is True and str(resolved_protocol.get("protocol_source") or "") == "probe_output":
+            _attach_probe_failure_observation(obs, dict(failure))
     else:
         detail = str(item.get("detail") or "")
         if detail:
@@ -3073,49 +4797,16 @@ def describe_worker_lifecycle(
         or item.get("active_member")
         or item.get("serving")
     )
-    protocol_meta = item.get("protocol") if isinstance(item.get("protocol"), Mapping) else {}
-    qualification_meta = (
-        item.get("qualification") if isinstance(item.get("qualification"), Mapping) else {}
-    )
-    qualification_protocol = (
-        qualification_meta.get("protocol")
-        if isinstance(qualification_meta.get("protocol"), Mapping)
-        else {}
-    )
-    explicit_mismatch = bool(
-        item.get("protocol_mismatch")
-        or item.get("rpc_compatible") is False
-        or str(item.get("protocol_status") or "").strip().lower() == "mismatch"
-        or protocol_meta.get("mismatch") is True
-        or protocol_meta.get("compatible") is False
-        or qualification_protocol.get("mismatch") is True
-        or qualification_protocol.get("compatible") is False
-    )
+    explicit_mismatch = bool(resolved_protocol.get("status") == "mismatch")
     if active_evidence and not explicit_mismatch:
         # Verified active membership/placement outranks stale blank advisory
         # qualification metadata; align qualified/participation/excluded with
         # the serving evidence unless an explicit protocol mismatch exists.
         obs["qualified"] = True
         obs["rpc_compatible"] = True
-    if qualification_protocol:
-        detected = (
-            qualification_protocol.get("detected")
-            or qualification_protocol.get("worker_protocol")
-        )
-        required = (
-            qualification_protocol.get("required")
-            or qualification_protocol.get("expected_protocol")
-        )
-        if detected and not obs.get("rpc_protocol") and not item.get("rpc_protocol"):
-            obs["rpc_protocol"] = detected
-        elif item.get("rpc_protocol") and not obs.get("rpc_protocol"):
-            obs["rpc_protocol"] = item.get("rpc_protocol")
-        if required and not obs.get("expected_protocol") and not item.get("expected_protocol"):
-            obs["expected_protocol"] = required
-        elif item.get("expected_protocol") and not obs.get("expected_protocol"):
-            obs["expected_protocol"] = item.get("expected_protocol")
-        if qualification_protocol.get("compatible") is True and not explicit_mismatch:
-            obs["rpc_compatible"] = True
+    elif item.get("qualified") is not None:
+        obs["qualified"] = item.get("qualified")
+    _sanitize_obs_protocol_flags(obs, resolved_protocol)
     resources = item.get("resources") if isinstance(item.get("resources"), dict) else {}
     available = resources.get("memory_available_mib")
     if isinstance(available, (int, float)) and not isinstance(available, bool) and float(available) > 0:
@@ -3128,15 +4819,44 @@ def describe_worker_lifecycle(
         obs["memory_verified"] = True
         obs["memory_source"] = "verified_placement"
     if state in {"HANDSHAKE_FAILED", "DEGRADED", "FAILED"} and failure is None:
+        if resolved_protocol.get("status") != "compatible":
+            obs.setdefault("protocol_status", "failed")
+            if state == "HANDSHAKE_FAILED":
+                obs["rpc_compatible"] = False
+    elif state in {"HANDSHAKE_FAILED", "DEGRADED", "FAILED"} and resolved_protocol.get("status") != "compatible":
         obs.setdefault("protocol_status", "failed")
         if state == "HANDSHAKE_FAILED":
             obs["rpc_compatible"] = False
-    return _device_policy.device_lifecycle(obs)
-
+    lifecycle = _device_policy.device_lifecycle(obs)
+    lifecycle = dict(lifecycle)
+    lifecycle_protocol = (
+        dict(lifecycle.get("protocol") or {})
+        if isinstance(lifecycle.get("protocol"), Mapping)
+        else {}
+    )
+    for key in (
+        "protocol_source",
+        "source",
+        "fresh",
+        "protocol_fresh",
+        "stale",
+        "observed_at",
+        "protocol_observed_at",
+        "age_s",
+    ):
+        if key in resolved_protocol:
+            lifecycle_protocol.setdefault(key, resolved_protocol.get(key))
+    lifecycle["protocol"] = lifecycle_protocol
+    lifecycle["protocol_source"] = resolved_protocol.get("protocol_source")
+    lifecycle["protocol_fresh"] = bool(resolved_protocol.get("fresh"))
+    lifecycle["protocol_observed_at"] = resolved_protocol.get("protocol_observed_at")
+    return lifecycle
 
 def _probe_rpc_devices_cli(targets: str, *, timeout: float = 25) -> list[dict]:
     devices: list[dict] = []
     failure_text: list[str] = []
+    probe_protocol: str | None = None
+    probe_combined = ""
     local = local_llama_cli()
     if local is not None:
         try:
@@ -3148,17 +4868,20 @@ def _probe_rpc_devices_cli(targets: str, *, timeout: float = 25) -> list[dict]:
                 timeout=timeout,
             )
             combined = (proc.stderr or "") + "\n" + (proc.stdout or "")
+            probe_combined = combined
             devices = parse_rpc_devices(proc.stdout or "")
             if not devices:
                 devices = parse_rpc_devices(combined)
+            if devices:
+                probe_protocol = _extract_probe_success_protocol(combined)
             if not devices and combined.strip():
                 failure_text.append(combined)
         except (subprocess.TimeoutExpired, OSError) as exc:
             failure_text.append(str(exc))
             devices = []
     if devices:
-        return devices
-    if SSH_HOST and LLAMA_CLI:
+        pass
+    elif SSH_HOST and LLAMA_CLI:
         try:
             proc = run(
                 [
@@ -3173,9 +4896,12 @@ def _probe_rpc_devices_cli(targets: str, *, timeout: float = 25) -> list[dict]:
             timeout=timeout,
             )
             combined = (proc.stderr or "") + "\n" + (proc.stdout or "")
+            probe_combined = combined
             devices = parse_rpc_devices(proc.stdout or "")
             if not devices:
                 devices = parse_rpc_devices(combined)
+            if devices:
+                probe_protocol = _extract_probe_success_protocol(combined)
             if not devices and combined.strip():
                 failure_text.append(combined)
         except (subprocess.TimeoutExpired, OSError) as exc:
@@ -3183,6 +4909,36 @@ def _probe_rpc_devices_cli(targets: str, *, timeout: float = 25) -> list[dict]:
             devices = []
     if not devices and failure_text:
         _record_rpc_probe_failure(targets, "\n".join(failure_text))
+    if devices:
+        observed = time.time()
+        observed_iso = _iso_timestamp(observed)
+        required = getattr(_device_policy, "DEFAULT_EXPECTED_RPC_PROTOCOL", "12.0.0")
+        for row in devices:
+            if probe_protocol:
+                row["rpc_protocol"] = probe_protocol
+                row["protocol_source"] = "probe_output"
+                row["protocol_fresh"] = True
+                row["protocol_observed_at"] = observed_iso
+                resolved = _resolve_protocol_evidence(
+                    [
+                        _make_protocol_candidate(
+                            "probe_output",
+                            probe_protocol,
+                            observed_at=observed,
+                            fresh=True,
+                            detail="probe output",
+                        )
+                    ],
+                    expected_protocol=row.get("expected_protocol") or required,
+                )
+                _apply_resolved_protocol(row, resolved)
+            row.setdefault("observation_source", "rpc_probe")
+            row.setdefault("provenance", "rpc_probe")
+            if not row.get("observed_at"):
+                row["observed_at"] = observed_iso
+        _clear_rpc_probe_failures(
+            [str(row.get("endpoint") or "") for row in devices if row.get("endpoint")]
+        )
     return devices
 
 
@@ -4373,79 +6129,8 @@ def _preview_sources_for(row: Mapping, index: Mapping) -> list[Mapping]:
 
 
 def _preview_protocol_from_obs(obs: Mapping) -> tuple[dict, str | None, str | None]:
-    protocol = dict(obs.get("protocol") or {}) if isinstance(obs.get("protocol"), Mapping) else {}
-    qualification = obs.get("qualification")
-    if isinstance(qualification, Mapping) and isinstance(qualification.get("protocol"), Mapping):
-        protocol = _preview_merge_protocol(protocol, qualification["protocol"])
-    detected = (
-        protocol.get("detected")
-        or protocol.get("worker_protocol")
-        or obs.get("rpc_protocol")
-        or obs.get("worker_protocol")
-    )
-    required = (
-        protocol.get("required")
-        or protocol.get("expected_protocol")
-        or obs.get("expected_protocol")
-    )
-    detected = _mobile_qualification_protocol_value(detected)
-    required = _mobile_qualification_protocol_value(required)
-    status = str(protocol.get("status") or obs.get("protocol_status") or "").strip().lower()
-    if detected and not protocol.get("detected"):
-        protocol["detected"] = detected
-        protocol.setdefault("worker_protocol", detected)
-    if required and not protocol.get("required"):
-        protocol["required"] = required
-        protocol.setdefault("expected_protocol", required)
-    if detected and required and not _device_policy.rpc_protocol_compatible(detected, required):
-        protocol.update(
-            {
-                "detected": detected,
-                "required": required,
-                "worker_protocol": detected,
-                "expected_protocol": required,
-                "compatible": False,
-                "mismatch": True,
-                "status": "mismatch",
-                "code": "rpc_protocol_mismatch",
-            }
-        )
-        parsed = _device_policy.parse_rpc_protocol_mismatch(
-            f"RPC server version mismatch: {detected}",
-            expected_protocol=required,
-        )
-        if parsed:
-            protocol["reason"] = str(parsed.get("reason") or "")
-            protocol["detail"] = str(parsed.get("detail") or protocol["reason"])
-    elif protocol.get("compatible") is False or protocol.get("mismatch") is True or status == "mismatch":
-        protocol.update(
-            {
-                "compatible": False,
-                "mismatch": True,
-                "status": "mismatch",
-            }
-        )
-        if detected and required:
-            parsed_reason = _device_policy.parse_rpc_protocol_mismatch(
-                f"RPC server version mismatch: {detected}",
-                expected_protocol=required,
-            )
-            reason = str(
-                (protocol.get("reason") or "")
-                or (
-                    parsed_reason.get("reason")
-                    if isinstance(parsed_reason, Mapping)
-                    else ""
-                )
-            )
-            if reason:
-                protocol["reason"] = reason
-                protocol.setdefault("detail", reason)
-    elif protocol.get("compatible") is True or status == "compatible":
-        protocol.setdefault("compatible", True)
-        protocol.setdefault("mismatch", False)
-        protocol["status"] = "compatible"
-    return protocol, detected, required
+    resolved = _resolve_protocol_for_observation(obs)
+    return dict(resolved), resolved.get("detected"), resolved.get("required")
 
 
 def _preview_obs_explicitly_qualified(obs: Mapping) -> bool:
@@ -4507,30 +6192,36 @@ def _preview_phone_assessment(
     if not mobile:
         return None
     merged["mobile"] = True
-    protocol, detected, required = _preview_protocol_from_obs(merged)
-    if detected and not merged.get("rpc_protocol"):
-        merged["rpc_protocol"] = detected
-    if required and not merged.get("expected_protocol"):
-        merged["expected_protocol"] = required
-    if protocol.get("status") == "mismatch":
-        merged["protocol_mismatch"] = True
-        merged["rpc_compatible"] = False
-        merged["protocol_status"] = "mismatch"
-        reason = str(
-            protocol.get("reason")
-            or protocol.get("detail")
-            or merged.get("probe_error")
-            or "RPC protocol mismatch"
-        )
-        if reason:
-            merged["probe_error"] = reason
-    elif protocol.get("status") == "compatible":
-        if "rpc_compatible" not in merged:
-            merged["rpc_compatible"] = True
-        merged["protocol_status"] = "compatible"
-    if str(protocol.get("status") or "").lower() != "mismatch":
-        # Parse probe/detail text for a mismatch only when structured metadata
-        # did not already establish a protocol result.
+    # Gather protocol evidence from every source row with explicit source
+    # priority; never let a stale cached failure override fresh mDNS/registry.
+    candidates: list[Mapping | None] = []
+    for source in list(sources or []) + [row]:
+        if not isinstance(source, Mapping):
+            continue
+        source_resolved = _resolve_protocol_for_observation(source)
+        if source_resolved.get("protocol_source") and source_resolved.get("status") != "unknown":
+            candidates.append(
+                _protocol_candidate_from_mapping(
+                    {
+                        **source_resolved,
+                        "protocol_source": source_resolved.get("protocol_source"),
+                        "fresh": source_resolved.get("fresh", False),
+                    },
+                    default_source=str(source_resolved.get("protocol_source") or "state"),
+                    fresh=source_resolved.get("fresh", False),
+                )
+            )
+    resolved_protocol = _resolve_protocol_evidence(
+        candidates,
+        expected_protocol=merged.get("expected_protocol"),
+    )
+    if endpoint and resolved_protocol.get("fresh") and resolved_protocol.get("compatible") is True and resolved_protocol.get("mismatch") is False:
+        _clear_superseded_probe_failure(endpoint, resolved_protocol)
+    _, detected, required = _preview_protocol_from_obs(
+        {**merged, "protocol": resolved_protocol, "protocol_source": resolved_protocol.get("protocol_source"), "protocol_fresh": resolved_protocol.get("fresh")}
+    )
+    protocol = dict(resolved_protocol)
+    if protocol.get("status") == "unknown":
         probe_bits = [
             merged.get(key)
             for key in (
@@ -4549,38 +6240,54 @@ def _preview_phone_assessment(
             expected_protocol=required,
         )
         if parsed_mismatch is not None:
-            if not detected:
-                detected = _mobile_qualification_protocol_value(
-                    parsed_mismatch.get("detected_protocol")
-                    or parsed_mismatch.get("worker_protocol")
-                )
-            if not required:
-                required = _mobile_qualification_protocol_value(
-                    parsed_mismatch.get("required_protocol")
-                    or parsed_mismatch.get("expected_protocol")
-                )
-            protocol = _preview_merge_protocol(
-                protocol,
-                {
-                    "detected": parsed_mismatch.get("detected_protocol"),
-                    "required": parsed_mismatch.get("required_protocol"),
-                    "worker_protocol": parsed_mismatch.get("worker_protocol"),
-                    "expected_protocol": parsed_mismatch.get("expected_protocol"),
-                    "compatible": False,
-                    "mismatch": True,
-                    "status": "mismatch",
-                    "detail": parsed_mismatch.get("reason") or parsed_mismatch.get("detail"),
-                    "reason": parsed_mismatch.get("reason"),
-                    "code": "rpc_protocol_mismatch",
-                },
+            detected = detected or _mobile_qualification_protocol_value(
+                parsed_mismatch.get("detected_protocol")
+                or parsed_mismatch.get("worker_protocol")
             )
-            merged["protocol_mismatch"] = True
-            merged["rpc_compatible"] = False
-            merged["protocol_status"] = "mismatch"
-            if detected and not merged.get("rpc_protocol"):
-                merged["rpc_protocol"] = detected
-            if required and not merged.get("expected_protocol"):
-                merged["expected_protocol"] = required
+            required = required or _mobile_qualification_protocol_value(
+                parsed_mismatch.get("required_protocol")
+                or parsed_mismatch.get("expected_protocol")
+            )
+            protocol = _resolve_protocol_evidence(
+                candidates
+                + [
+                    _make_protocol_candidate(
+                        "probe_output",
+                        detected,
+                        mismatch=True,
+                        compatible=False,
+                        status="mismatch",
+                        reason=parsed_mismatch.get("reason"),
+                        detail=parsed_mismatch.get("detail"),
+                        code="rpc_protocol_mismatch",
+                        fresh=True,
+                    )
+                ],
+                expected_protocol=required,
+            )
+    if detected and not protocol.get("detected"):
+        protocol["detected"] = detected
+        protocol["worker_protocol"] = detected
+    if required and not protocol.get("required"):
+        protocol["required"] = required
+        protocol["expected_protocol"] = required
+    merged["protocol"] = dict(protocol)
+    _sanitize_obs_protocol_flags(merged, protocol)
+    if protocol.get("fresh") and protocol.get("compatible") is True and protocol.get("mismatch") is False:
+        merged["protocol_mismatch"] = False
+        merged["rpc_compatible"] = True
+        merged["protocol_status"] = "compatible"
+    elif protocol.get("status") == "mismatch":
+        merged["protocol_mismatch"] = True
+        merged["rpc_compatible"] = False
+        merged["protocol_status"] = "mismatch"
+        reason = str(
+            protocol.get("reason")
+            or protocol.get("detail")
+            or "RPC protocol mismatch"
+        )
+        if reason:
+            merged["probe_error"] = reason
     explicit_qualified = _preview_obs_explicitly_qualified(merged)
     try:
         lifecycle = _device_policy.device_lifecycle(
@@ -4590,34 +6297,28 @@ def _preview_phone_assessment(
         )
     except Exception:  # noqa: BLE001
         lifecycle = {}
-    lifecycle_protocol = lifecycle.get("protocol") if isinstance(lifecycle, Mapping) else None
-    if isinstance(lifecycle_protocol, Mapping):
-        protocol = _preview_merge_protocol(protocol, lifecycle_protocol)
-        # Recompute a mismatch reason using parsed major/minor when structured
-        # evidence has a detected/required pair but lifecycle only had partial.
-        if protocol.get("status") == "mismatch" or protocol.get("mismatch") is True:
-            if detected and required:
-                parsed_reason = _device_policy.parse_rpc_protocol_mismatch(
-                    f"RPC server version mismatch: {detected}",
-                    expected_protocol=required,
-                )
-                if parsed_reason and parsed_reason.get("reason"):
-                    protocol["reason"] = str(parsed_reason["reason"])
-                    protocol["detail"] = str(parsed_reason.get("detail") or parsed_reason["reason"])
-        if not protocol.get("detected") and detected:
-            protocol["detected"] = detected
-        if not protocol.get("required") and required:
-            protocol["required"] = required
-        lifecycle = dict(lifecycle)
-        lifecycle["protocol"] = protocol
-        lifecycle["protocol_status"] = protocol.get("status") or "unknown"
-    else:
-        protocol = dict(protocol)
+    lifecycle = dict(lifecycle) if isinstance(lifecycle, Mapping) else {}
+    lifecycle_protocol = lifecycle.get("protocol") if isinstance(lifecycle.get("protocol"), Mapping) else {}
+    for key in (
+        "protocol_source",
+        "source",
+        "fresh",
+        "protocol_fresh",
+        "stale",
+        "observed_at",
+        "protocol_observed_at",
+        "age_s",
+    ):
+        if key in protocol and not lifecycle_protocol.get(key):
+            lifecycle_protocol[key] = protocol.get(key)
+    lifecycle["protocol"] = dict(lifecycle_protocol)
+    lifecycle["protocol_source"] = protocol.get("protocol_source")
+    lifecycle["protocol_fresh"] = bool(protocol.get("fresh"))
+    lifecycle["protocol_observed_at"] = protocol.get("protocol_observed_at")
+    lifecycle["protocol_status"] = protocol.get("status") or "unknown"
     mismatch = bool(
         str(protocol.get("status") or "").lower() == "mismatch"
         or protocol.get("mismatch") is True
-        or lifecycle.get("exclusion_code") == "rpc_protocol_mismatch"
-        or lifecycle.get("protocol_status") == "mismatch"
     )
     if mismatch:
         reason = str(
@@ -4626,13 +6327,6 @@ def _preview_phone_assessment(
             or lifecycle.get("exclusion_reason")
             or "RPC protocol mismatch"
         )
-        if detected and required:
-            parsed_reason = _device_policy.parse_rpc_protocol_mismatch(
-                f"RPC server version mismatch: {detected}",
-                expected_protocol=required,
-            )
-            if parsed_reason and parsed_reason.get("reason"):
-                reason = str(parsed_reason["reason"])
         protocol.update(
             {
                 "detected": detected if detected is not None else protocol.get("detected"),
@@ -4654,10 +6348,53 @@ def _preview_phone_assessment(
         "protocol": protocol,
         "detected_protocol": detected,
         "required_protocol": required,
+        "protocol_source": protocol.get("protocol_source"),
+        "protocol_fresh": bool(protocol.get("fresh")),
+        "protocol_observed_at": protocol.get("protocol_observed_at"),
         "explicit_qualified": explicit_qualified,
         "mismatch": mismatch,
     }
 
+
+def _preview_apply_protocol_fields(
+    row: dict,
+    assessment: Mapping,
+) -> None:
+    assessment_protocol = assessment.get("protocol")
+    protocol = dict(assessment_protocol) if isinstance(assessment_protocol, Mapping) else {}
+    row["protocol"] = protocol
+    row["protocol_source"] = protocol.get("protocol_source") or assessment.get("protocol_source")
+    row["protocol_fresh"] = bool(protocol.get("fresh", assessment.get("protocol_fresh")))
+    row["protocol_observed_at"] = protocol.get("protocol_observed_at") or assessment.get("protocol_observed_at")
+    status = (
+        str(protocol.get("status") or "").strip()
+        or str(assessment.get("lifecycle", {}).get("protocol_status") or "").strip()
+        or str(row.get("protocol_status") or "").strip()
+        or "unknown"
+    )
+    row["protocol_status"] = status
+    if assessment.get("mismatch"):
+        protocol.update(
+            {
+                "compatible": False,
+                "mismatch": True,
+                "status": "mismatch",
+            }
+        )
+        row["protocol_mismatch"] = True
+        row["rpc_compatible"] = False
+    elif protocol.get("status") == "compatible":
+        row["protocol_mismatch"] = False
+        row["rpc_compatible"] = True
+    detected = protocol.get("detected") or protocol.get("worker_protocol")
+    if detected is not None:
+        row["rpc_protocol"] = detected
+        row["detected_protocol"] = detected
+    elif protocol.get("fresh"):
+        row["rpc_protocol"] = None
+    required = protocol.get("required") or protocol.get("expected_protocol")
+    if required is not None:
+        row["expected_protocol"] = required
 
 def _preview_apply_protocol_fields(
     row: dict,
@@ -4920,9 +6657,14 @@ def _preview_for_state(
                             "detail": protocol.get("detail") or reason,
                         },
                         "protocol_status": "mismatch",
+                        "protocol_source": protocol.get("protocol_source") or protocol.get("source"),
+                        "protocol_fresh": protocol.get("fresh"),
+                        "protocol_observed_at": protocol.get("protocol_observed_at") or protocol.get("observed_at"),
                     }
                     if detected is not None:
                         out["rpc_protocol"] = detected
+                    if protocol.get("required") is not None:
+                        out["expected_protocol"] = protocol.get("required")
                     excluded.append(out)
                     seen_mobile.add(key)
                     continue
@@ -4950,6 +6692,9 @@ def _preview_for_state(
                             "excluded_reason": reason,
                             "protocol": protocol,
                             "protocol_status": str(protocol.get("status") or "unknown"),
+                            "protocol_source": protocol.get("protocol_source") or protocol.get("source"),
+                            "protocol_fresh": protocol.get("fresh"),
+                            "protocol_observed_at": protocol.get("protocol_observed_at") or protocol.get("observed_at"),
                             "memory_basis_mib": candidate.get("memory_basis_mib"),
                             "memory_basis_source": candidate.get("memory_basis_source"),
                             "mobile_worker_overhead_mib": 0.0,
@@ -4997,9 +6742,14 @@ def _preview_for_state(
                     "excluded_reason": new_reason,
                     "protocol": protocol,
                     "protocol_status": str(protocol.get("status") or "unknown"),
+                    "protocol_source": protocol.get("protocol_source") or protocol.get("source"),
+                    "protocol_fresh": protocol.get("fresh"),
+                    "protocol_observed_at": protocol.get("protocol_observed_at") or protocol.get("observed_at"),
                 }
                 if detected is not None:
                     out["rpc_protocol"] = detected
+                if protocol.get("required") is not None:
+                    out["expected_protocol"] = protocol.get("required")
                 excluded.append(out)
                 seen_mobile.add(key)
         preview["excluded"] = excluded
@@ -5919,10 +7669,194 @@ def _positive_metric(metrics: dict, keys: tuple[str, ...]) -> float | None:
 
 def _registry_rows() -> list[dict]:
     try:
-        WORKER_REGISTRY.expire_stale()
+        expired = WORKER_REGISTRY.expire_stale()
+        if expired:
+            endpoints: list[str] = []
+            for row in expired:
+                endpoints.extend(_registry_row_endpoints(row))
+            if endpoints:
+                _clear_rpc_probe_failures(endpoints)
+            _invalidate_state_cache()
         return WORKER_REGISTRY.snapshot()
     except Exception:  # noqa: BLE001
         return []
+
+
+def _registry_row_endpoints(row: Mapping | None) -> list[str]:
+    if not isinstance(row, Mapping):
+        return []
+    endpoints: list[str] = []
+    box = row.get("endpoints") if isinstance(row.get("endpoints"), Mapping) else {}
+    for value in (
+        box.get("rpc"),
+        box.get("lan"),
+        box.get("tailscale"),
+        row.get("endpoint"),
+    ):
+        text = str(value or "").strip()
+        if text and _endpoint_valid(text):
+            endpoints.append(text)
+    return endpoints
+
+
+def _endpoint_valid(text: str) -> bool:
+    return endpoint_host_port(text) is not None
+
+
+def _platform_from_mdns(row: Mapping) -> str | None:
+    text = " ".join(
+        str(row.get(key) or "")
+        for key in ("name", "model", "host", "service_name")
+    ).lower()
+    if "ipad" in text or "iphone" in text or "ios" in text:
+        return "ios"
+    if any(token in text for token in ("galaxy", "sm-", "pixel", "android", "s23", "s10")):
+        return "android"
+    return None
+
+
+def _hydrated_mdns_worker_rows(registered_rows: list[dict], *, now: float | None = None) -> list[dict]:
+    """Expose fresh mDNS-advertised phones in the registry view without inventing tokens."""
+    current = time.time() if now is None else float(now)
+    try:
+        mdns_rows = mdns_services()
+    except Exception:  # noqa: BLE001
+        mdns_rows = []
+    registered_identifiers: set[str] = set()
+    registered_endpoints: set[str] = set()
+    registered_hosts: set[str] = set()
+    for row in registered_rows:
+        if not isinstance(row, Mapping):
+            continue
+        for key in ("device_id", "name"):
+            value = str(row.get(key) or "").strip().lower()
+            if value:
+                registered_identifiers.add(value)
+        for endpoint in _registry_row_endpoints(row):
+            registered_endpoints.add(_normalized_endpoint(endpoint))
+            parsed = endpoint_host_port(endpoint)
+            if parsed:
+                registered_hosts.add(parsed[0].strip("[]").lower())
+    hydrated: list[dict] = []
+    for row in mdns_rows:
+        if not isinstance(row, Mapping) or row.get("stale") is True:
+            continue
+        ip = str(row.get("ip") or "").strip().strip("[]")
+        port = row.get("port")
+        if not ip:
+            continue
+        endpoint = f"{ip}:{int(port)}" if isinstance(port, (int, float)) and int(port) > 0 else None
+        worker_id = str(row.get("worker_id") or "").strip() or None
+        name = str(row.get("model") or row.get("name") or worker_id or endpoint or ip).strip()
+        identifiers = {
+            str(value).strip().lower()
+            for value in (worker_id, name, row.get("service_name"), endpoint)
+            if str(value or "").strip()
+        }
+        if identifiers & registered_identifiers:
+            continue
+        if endpoint and _normalized_endpoint(endpoint) in registered_endpoints:
+            continue
+        if ip.lower() in registered_hosts:
+            continue
+        txt = dict(row.get("txt") or {}) if isinstance(row.get("txt"), Mapping) else {}
+        last_seen = row.get("last_seen") if isinstance(row.get("last_seen"), (int, float)) else None
+        observed_iso = _iso_timestamp(last_seen) if last_seen is not None else None
+        age_s = row.get("age_s")
+        if isinstance(age_s, (int, float)) and not isinstance(age_s, bool):
+            age_s = round(float(age_s), 1)
+        elif last_seen is not None:
+            age_s = round(max(0.0, current - float(last_seen)), 1)
+        else:
+            age_s = None
+        rpc_protocol = _device_policy.extract_worker_rpc_protocol(row)
+        allocatable = mobile_rpc_policy.explicit_allocatable_mib(row)
+        memory_total = row.get("total_ram_mb")
+        memory_available = row.get("ram_mb")
+        public = {
+            "device_id": worker_id or endpoint or name,
+            "name": name,
+            "platform": _platform_from_mdns(row),
+            "kind": "phone" if _platform_from_mdns(row) in {"android", "ios"} else None,
+            "mobile": _platform_from_mdns(row) in {"android", "ios"},
+            "endpoints": {
+                "lan": endpoint,
+                "rpc": endpoint,
+                "tailscale": None,
+            },
+            "endpoint_transports": {
+                "lan": "lan" if endpoint else None,
+                "rpc": "lan" if endpoint else None,
+                "tailscale": None,
+            },
+            "transport": "lan" if endpoint else None,
+            "transport_mode": "lan" if endpoint else None,
+            "capabilities": {
+                "mdns": True,
+                "rpc": rpc_protocol is not None,
+                "txt": txt,
+            },
+            "rpc_protocol": rpc_protocol,
+            "reported_rpc_protocol": row.get("proto") or row.get("version"),
+            "runtime_version": row.get("runtime_version") or row.get("engine"),
+            "allocatable_mib": allocatable,
+            "memory_total_mib": memory_total if isinstance(memory_total, (int, float)) and not isinstance(memory_total, bool) else None,
+            "memory_available_mib": memory_available if isinstance(memory_available, (int, float)) and not isinstance(memory_available, bool) else None,
+            "metrics": {
+                key: value
+                for key, value in (
+                    ("memory_total_mib", memory_total),
+                    ("memory_available_mib", memory_available),
+                    ("allocatable_mib", allocatable),
+                )
+                if isinstance(value, (int, float)) and not isinstance(value, bool)
+            },
+            "metrics_observed_at": last_seen,
+            "metrics_received_at": last_seen,
+            "metrics_stale": False,
+            "bandwidth_gbps": row.get("bandwidth_gbps"),
+            "port": int(port) if isinstance(port, (int, float)) and int(port) > 0 else None,
+            "worker_id": worker_id,
+            "registered_at": None,
+            "last_heartbeat_at": None,
+            "observed_at": observed_iso,
+            "last_seen": last_seen,
+            "age_s": age_s,
+            "agent_state": "mdns_advertised",
+            "stale": False,
+            "fresh": True,
+            "authenticated": False,
+            "binding": None,
+            "token_expired": None,
+            "token_expires_at": None,
+            "registration_source": "mdns",
+            "source": "mdns",
+            "hydrated": True,
+            "mdns": {
+                "service_name": row.get("service_name"),
+                "worker_id": worker_id,
+                "model": row.get("model"),
+                "version": row.get("version"),
+                "proto": row.get("proto"),
+                "engine": row.get("engine"),
+                "txt": txt,
+                "age_s": age_s,
+                "stale": False,
+            },
+        }
+        hydrated.append(public)
+    return hydrated
+
+
+def _worker_registry_view(*, now: float | None = None) -> list[dict]:
+    current = time.time() if now is None else float(now)
+    rows = _registry_rows()
+    for row in rows:
+        if isinstance(row, dict):
+            row.pop("registration_token", None)
+            row.pop("token_hash", None)
+    hydrated = _hydrated_mdns_worker_rows(rows, now=current)
+    return rows + hydrated
 
 
 def _fresh_registry_row_for_peer(peer: dict, rows: list[dict], mdns: dict | None = None) -> dict | None:
@@ -5993,12 +7927,18 @@ def _apply_mobile_telemetry(
             "worker_id": mdns.get("worker_id"),
             "model": mdns.get("model"),
             "version": mdns.get("version"),
+            "proto": mdns.get("proto"),
+            "rpc_protocol": mdns.get("rpc_protocol"),
+            "engine": mdns.get("engine"),
+            "runtime_version": mdns.get("runtime_version"),
             "txt": dict(mdns.get("txt") or {}),
             "bandwidth_gbps": mdns.get("bandwidth_gbps"),
             "ram_available_mib": ram_mb,
             "ram_total_mib": total_mb,
             "stale": stale,
             "age_s": mdns.get("age_s"),
+            "observed_at": _iso_timestamp(mdns.get("last_seen") or mdns.get("observed_at")),
+            "source": "mdns",
         }
         if mdns_allocatable is not None:
             item_mdns["allocatable_mib"] = mdns_allocatable
@@ -6030,11 +7970,21 @@ def _apply_mobile_telemetry(
         item["worker_id"] = row.get("device_id") or item.get("worker_id")
         item_mdns["registry"] = {
             "device_id": row.get("device_id"),
+            "name": row.get("name"),
+            "platform": row.get("platform"),
             "agent_state": row.get("agent_state"),
             "stale": bool(row.get("stale")),
+            "metrics_stale": bool(row.get("metrics_stale")),
             "metrics": dict(metrics),
             "capabilities": dict(row.get("capabilities") or {}),
             "rpc_protocol": row.get("rpc_protocol"),
+            "expected_rpc_protocol": row.get("expected_rpc_protocol"),
+            "runtime_version": row.get("runtime_version"),
+            "endpoints": dict(row.get("endpoints") or {}) if isinstance(row.get("endpoints"), Mapping) else {},
+            "transport": row.get("transport"),
+            "endpoint_transports": dict(row.get("endpoint_transports") or {}) if isinstance(row.get("endpoint_transports"), Mapping) else {},
+            "observed_at": _iso_timestamp(row.get("observed_at") or row.get("last_heartbeat_at")),
+            "source": "worker_registry",
         }
         if registry_allocatable is not None:
             item_mdns["registry"]["allocatable_mib"] = registry_allocatable
@@ -7451,40 +9401,106 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         inference_active=inference_active_count(),
     )
     for row in workers_status:
-        endpoint_norm = _normalized_endpoint(str(row.get("endpoint") or ""))
+        endpoint_value = str(row.get("endpoint") or "")
+        endpoint_norm = _normalized_endpoint(endpoint_value)
         failure = rpc_probe_failures.get(endpoint_norm)
+        ladder_row = worker_states.get_worker(endpoint_value) if endpoint_value else None
+        qualification = (
+            ladder_row.get("qualification")
+            if isinstance(ladder_row, Mapping)
+            and isinstance(ladder_row.get("qualification"), Mapping)
+            else None
+        )
+        candidates: list[Mapping | None] = []
+        parsed_endpoint = endpoint_host_port(endpoint_value)
+        host_name = (parsed_endpoint[0] if parsed_endpoint else "").strip("[]").lower()
+        for mdns_row in mdns_rows:
+            if not isinstance(mdns_row, Mapping):
+                continue
+            row_ip = str(mdns_row.get("ip") or "").strip().strip("[]").lower()
+            row_port = mdns_row.get("port")
+            if host_name and row_ip == host_name:
+                if parsed_endpoint is None or row_port in (None, "") or str(row_port) == str(parsed_endpoint[1]):
+                    candidates.append(_mdns_protocol_candidate(mdns_row))
+        if endpoint_value:
+            for registry_row in registry_rows or []:
+                if not isinstance(registry_row, Mapping):
+                    continue
+                endpoints = registry_row.get("endpoints") if isinstance(registry_row.get("endpoints"), Mapping) else {}
+                reg_values = {
+                    _normalized_endpoint(str(value or ""))
+                    for value in (
+                        endpoints.get("rpc"),
+                        endpoints.get("lan"),
+                        endpoints.get("tailscale"),
+                        registry_row.get("endpoint"),
+                    )
+                    if str(value or "").strip()
+                }
+                reg_host = str(registry_row.get("device_id") or registry_row.get("name") or "").strip().lower()
+                if endpoint_norm in reg_values or (host_name and reg_host == host_name):
+                    candidates.append(_registry_protocol_candidate(registry_row))
+        if isinstance(qualification, Mapping):
+            qual_proto = qualification.get("protocol")
+            if isinstance(qual_proto, Mapping):
+                candidates.append(
+                    _protocol_candidate_from_mapping(
+                        {**dict(qual_proto), "protocol_source": "qualification", "source": "qualification"},
+                        default_source="qualification",
+                        fresh=True,
+                    )
+                )
         if isinstance(failure, Mapping):
+            candidates.append(_probe_failure_protocol_candidate(failure))
+        if isinstance(row.get("protocol"), Mapping):
+            candidates.append(
+                _protocol_candidate_from_mapping(
+                    row.get("protocol"),
+                    default_source=str(row.get("protocol_source") or "state"),
+                )
+            )
+        resolved = _resolve_protocol_evidence(
+            candidates,
+            expected_protocol=row.get("expected_protocol"),
+        )
+        failure_applies = bool(
+            isinstance(failure, Mapping)
+            and _rpc_probe_failure_fresh(failure)
+            and resolved.get("fresh") is True
+            and str(resolved.get("protocol_source") or "") == "probe_output"
+        )
+        if endpoint_value and resolved.get("fresh") and resolved.get("compatible") is True:
+            if str(resolved.get("protocol_source") or "") in {"mdns", "worker_registry", "probe_output"}:
+                _clear_superseded_probe_failure(endpoint_value, resolved)
+        if failure_applies:
             row["probe_failure"] = dict(failure)
             if row.get("state") in {WATCHDOG_HANDSHAKE_FAILED, "DEGRADED", "FAILED"}:
                 if row.get("state") == WATCHDOG_HANDSHAKE_FAILED or not row.get("detail"):
                     row["detail"] = str(
                         failure.get("reason") or failure.get("detail") or row.get("detail")
                     )
-            if failure.get("worker_protocol"):
-                row["rpc_protocol"] = failure.get("worker_protocol")
-            if failure.get("mismatch"):
-                row["protocol_mismatch"] = True
-            row["protocol"] = {
-                "detected": failure.get("worker_protocol"),
-                "required": failure.get("expected_protocol"),
-                "compatible": failure.get("compatible"),
-                "status": (
-                    "mismatch"
-                    if failure.get("mismatch")
-                    else "failed"
-                ),
-                "reason": failure.get("reason") or failure.get("detail") or "",
-                "detail": failure.get("detail") or failure.get("reason") or "",
-            }
-        lifecycle = describe_worker_lifecycle(row, failure=failure)
+        _apply_resolved_protocol(row, resolved)
+        lifecycle = describe_worker_lifecycle(
+            row,
+            failure=failure if failure_applies else None,
+        )
         row["lifecycle"] = lifecycle
         row["lifecycle_stage"] = lifecycle.get("lifecycle_stage")
-        row["protocol"] = lifecycle.get("protocol")
+        lifecycle_protocol = lifecycle.get("protocol") if isinstance(lifecycle.get("protocol"), Mapping) else resolved
+        row["protocol"] = dict(lifecycle_protocol)
+        row["protocol_source"] = row["protocol"].get("protocol_source") or row.get("protocol_source")
+        row["protocol_fresh"] = bool(row["protocol"].get("fresh", row.get("protocol_fresh")))
+        row["protocol_observed_at"] = row["protocol"].get("observed_at") or row["protocol"].get("protocol_observed_at") or row.get("protocol_observed_at")
         row["protocol_status"] = lifecycle.get("protocol_status")
         row["qualified"] = lifecycle.get("qualified")
         row["participation"] = lifecycle.get("participation")
         row["exclusion_reason"] = lifecycle.get("exclusion_reason")
         row["excluded"] = lifecycle.get("excluded")
+        if isinstance(qualification, Mapping):
+            if not isinstance(row.get("qualification"), Mapping):
+                row["qualification"] = dict(qualification)
+            if qualification.get("gates") is not None:
+                row["qualification_gates"] = qualification.get("gates")
     worker_rows_by_norm: dict[str, list[dict]] = {}
     for row in workers_status:
         endpoint = row.get("endpoint")
@@ -7500,6 +9516,26 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         active_eps = set(item.pop("_reconcile_active_endpoints", []) or [])
         machine_eps = set(item.pop("_reconcile_endpoints", []) or [])
         machine_eps |= active_eps
+        # Include fresh mDNS/registry/failure endpoints that match this machine's
+        # hosts even when no RPC probe row was materialized.
+        machine_hosts = {
+            str(item.get(key) or "").strip().strip("[]").lower()
+            for key in ("ip", "host", "lan_ip", "tailscale_ip")
+            if str(item.get(key) or "").strip()
+        }
+        for endpoint_norm in list(by_endpoint_norm) + list(rpc_probe_failures):
+            parsed_ep = endpoint_host_port(endpoint_norm)
+            ep_host = parsed_ep[0].strip("[]").lower() if parsed_ep else ""
+            if ep_host and ep_host in machine_hosts:
+                machine_eps.add(endpoint_norm)
+        mdns_match_for_eps = mdns_by_ip.get(str(item.get("ip") or "")) or mdns_by_ip.get(
+            str(item.get("lan_ip") or "")
+        )
+        if isinstance(mdns_match_for_eps, Mapping):
+            mdns_ip = str(mdns_match_for_eps.get("ip") or "").strip()
+            mdns_port = mdns_match_for_eps.get("port")
+            if mdns_ip and isinstance(mdns_port, (int, float)) and int(mdns_port) > 0:
+                machine_eps.add(_normalized_endpoint(f"{mdns_ip}:{int(mdns_port)}"))
         matching_worker_rows = [
             row for endpoint_norm in machine_eps for row in worker_rows_by_norm.get(endpoint_norm, [])
         ]
@@ -7611,40 +9647,99 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         )
         primary_ladder = matching_ladder[0] if matching_ladder else None
         ladder_state = str((primary_ladder or {}).get("state") or "") or None
-        lifecycle_machine = dict(item)
-        if not isinstance(lifecycle_machine.get("protocol"), Mapping):
-            worker_protocol = next(
-                (
-                    row.get("protocol")
-                    for row in matching_worker_rows
-                    if isinstance(row.get("protocol"), Mapping)
-                ),
-                None,
-            )
-            if isinstance(worker_protocol, Mapping):
-                lifecycle_machine["protocol"] = dict(worker_protocol)
-        if not isinstance(lifecycle_machine.get("qualification"), Mapping):
-            worker_qualification = next(
-                (
-                    row.get("qualification")
-                    for row in matching_worker_rows
-                    if isinstance(row.get("qualification"), Mapping)
-                ),
-                None,
-            )
-            if worker_qualification is None and isinstance(primary_ladder, Mapping):
-                ladder_qualification = primary_ladder.get("qualification")
-                if isinstance(ladder_qualification, Mapping):
-                    worker_qualification = ladder_qualification
-            if isinstance(worker_qualification, Mapping):
-                lifecycle_machine["qualification"] = dict(worker_qualification)
-                qual_protocol = (
-                    worker_qualification.get("protocol")
-                    if isinstance(worker_qualification.get("protocol"), Mapping)
-                    else None
+        # Resolve protocol evidence by authoritative source priority:
+        # fresh mDNS > fresh authenticated registry telemetry > direct probe
+        # output > qualification/state fallback.  Stale cached probe failures
+        # must never override fresh compatible evidence.
+        protocol_candidates: list[Mapping | None] = []
+        mdns_machine_row = mdns_by_ip.get(str(item.get("ip") or "")) or mdns_by_ip.get(
+            str(item.get("lan_ip") or "")
+        )
+        if isinstance(mdns_machine_row, Mapping):
+            protocol_candidates.append(_mdns_protocol_candidate(mdns_machine_row))
+        registry_machine_row = _fresh_registry_row_for_peer(
+            item, registry_rows, mdns_machine_row if isinstance(mdns_machine_row, Mapping) else None
+        )
+        if isinstance(registry_machine_row, Mapping):
+            protocol_candidates.append(_registry_protocol_candidate(registry_machine_row))
+        for row in matching_worker_rows:
+            if isinstance(row.get("protocol"), Mapping):
+                protocol_candidates.append(
+                    _protocol_candidate_from_mapping(
+                        row.get("protocol"),
+                        default_source=str(row.get("protocol_source") or "state"),
+                    )
                 )
-                if qual_protocol and not isinstance(lifecycle_machine.get("protocol"), Mapping):
-                    lifecycle_machine["protocol"] = dict(qual_protocol)
+        for endpoint_norm in sorted(machine_eps):
+            for row in by_endpoint_norm.get(endpoint_norm, []):
+                if isinstance(row.get("protocol"), Mapping):
+                    protocol_candidates.append(
+                        _protocol_candidate_from_mapping(
+                            row.get("protocol"),
+                            default_source=str(row.get("protocol_source") or "state"),
+                        )
+                    )
+        for ladder_row in matching_ladder:
+            qual = ladder_row.get("qualification") if isinstance(ladder_row, Mapping) else None
+            if isinstance(qual, Mapping) and isinstance(qual.get("protocol"), Mapping):
+                protocol_candidates.append(
+                    _protocol_candidate_from_mapping(
+                        {**dict(qual["protocol"]), "protocol_source": "qualification", "source": "qualification"},
+                        default_source="qualification",
+                        fresh=True,
+                    )
+                )
+        if isinstance(primary_failure, Mapping):
+            protocol_candidates.append(_probe_failure_protocol_candidate(primary_failure))
+        if isinstance(item.get("protocol"), Mapping):
+            protocol_candidates.append(
+                _protocol_candidate_from_mapping(
+                    item.get("protocol"),
+                    default_source=str(item.get("protocol_source") or "state"),
+                )
+            )
+        resolved_machine_protocol = _resolve_protocol_evidence(
+            protocol_candidates,
+            expected_protocol=item.get("expected_protocol"),
+        )
+        if (
+            resolved_machine_protocol.get("fresh") is True
+            and resolved_machine_protocol.get("compatible") is True
+            and resolved_machine_protocol.get("mismatch") is False
+            and str(resolved_machine_protocol.get("protocol_source") or "")
+            in {"mdns", "worker_registry", "probe_output"}
+        ):
+            _clear_rpc_probe_failures(sorted(machine_eps))
+            if str(resolved_machine_protocol.get("protocol_source") or "") != "probe_output":
+                primary_failure = None
+        effective_failure = (
+            primary_failure
+            if isinstance(primary_failure, Mapping)
+            and _rpc_probe_failure_fresh(primary_failure)
+            and resolved_machine_protocol.get("fresh") is True
+            and str(resolved_machine_protocol.get("protocol_source") or "") == "probe_output"
+            else None
+        )
+        lifecycle_machine = dict(item)
+        worker_qualification = next(
+            (
+                row.get("qualification")
+                for row in matching_worker_rows
+                if isinstance(row.get("qualification"), Mapping)
+            ),
+            None,
+        )
+        if worker_qualification is None and isinstance(primary_ladder, Mapping):
+            ladder_qualification = primary_ladder.get("qualification")
+            if isinstance(ladder_qualification, Mapping):
+                worker_qualification = ladder_qualification
+        if isinstance(worker_qualification, Mapping):
+            lifecycle_machine["qualification"] = dict(worker_qualification)
+            if not isinstance(item.get("qualification"), Mapping):
+                item["qualification"] = dict(worker_qualification)
+            if worker_qualification.get("gates") is not None:
+                item["qualification_gates"] = worker_qualification.get("gates")
+        _apply_resolved_protocol(lifecycle_machine, resolved_machine_protocol)
         lifecycle_machine["serving"] = bool(item.get("serving")) or active_verified
         lifecycle_machine["standby"] = device_state_name == "standby"
         lifecycle_machine["device_state"] = device_state_name
@@ -7653,7 +9748,7 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         effective_ladder = ladder_state if mobile_machine else (
             worker_states.QUARANTINED if ladder_state == worker_states.QUARANTINED else None
         )
-        if active_verified and not (primary_failure and primary_failure.get("mismatch")):
+        if active_verified and not (effective_failure and effective_failure.get("mismatch")):
             # Verified active placement is operational qualification evidence
             # (including mobile workers whose advisory qualification metadata
             # may still be blank). Keep explicit protocol mismatches excluded.
@@ -7670,12 +9765,16 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         lifecycle = describe_machine_lifecycle(
             lifecycle_machine,
             ladder_state=effective_ladder,
-            failure=primary_failure,
+            failure=effective_failure,
         )
         item["lifecycle"] = lifecycle
         item["lifecycle_stage"] = lifecycle.get("lifecycle_stage")
         item["lifecycle_stages"] = list(lifecycle.get("stages") or [])
-        item["protocol"] = lifecycle.get("protocol")
+        lifecycle_protocol = lifecycle.get("protocol") if isinstance(lifecycle.get("protocol"), Mapping) else resolved_machine_protocol
+        _apply_resolved_protocol(item, lifecycle_protocol)
+        item["protocol_source"] = lifecycle_protocol.get("protocol_source") or resolved_machine_protocol.get("protocol_source")
+        item["protocol_fresh"] = bool(lifecycle_protocol.get("fresh", resolved_machine_protocol.get("fresh")))
+        item["protocol_observed_at"] = lifecycle_protocol.get("observed_at") or lifecycle_protocol.get("protocol_observed_at") or resolved_machine_protocol.get("protocol_observed_at")
         item["protocol_status"] = lifecycle.get("protocol_status")
         item["qualified"] = lifecycle.get("qualified")
         item["participation"] = lifecycle.get("participation")
@@ -7704,10 +9803,18 @@ def build_state(*, refresh_scope: str = "all") -> dict:
                 "required": (lifecycle.get("protocol") or {}).get("required"),
                 "status": (lifecycle.get("protocol") or {}).get("status"),
                 "reason": (lifecycle.get("protocol") or {}).get("reason"),
+                "source": (lifecycle.get("protocol") or {}).get("protocol_source") or (lifecycle.get("protocol") or {}).get("source"),
+                "fresh": (lifecycle.get("protocol") or {}).get("fresh"),
+                "observed_at": (lifecycle.get("protocol") or {}).get("observed_at"),
             },
+            "protocol_source": item.get("protocol_source"),
+            "protocol_fresh": item.get("protocol_fresh"),
+            "protocol_observed_at": item.get("protocol_observed_at"),
             **freshness,
             "freshness": dict(freshness),
         }
+        if item.get("qualification_gates") is not None:
+            item["device_state"]["qualification_gates"] = item.get("qualification_gates")
         item.pop("_telemetry_observed_at", None)
 
     # Final mobile pass: gpus/devices depend on the post-overlay active worker
@@ -9057,6 +11164,249 @@ def _load_diagnostics_for_history(request_id: str | None) -> dict:
     }
 
 
+def _clear_cached_worker_failure_entries(endpoints: list[str] | None = None) -> None:
+    """Drop cached protocol failure entries on cleanup/restart/disconnect."""
+    if endpoints is None:
+        with _lock:
+            _cache["rpc_probe_failures"] = {}
+    else:
+        _clear_rpc_probe_failures(endpoints)
+
+
+def _scrub_cached_protocol_evidence(state: Mapping | None, endpoints: list[str] | None = None) -> dict | None:
+    if not isinstance(state, Mapping):
+        return None
+    result = copy.deepcopy(dict(state))
+    endpoint_filter = (
+        {_normalized_endpoint(ep) for ep in endpoints if str(ep or "").strip()}
+        if endpoints is not None
+        else None
+    )
+
+    def matches(row: Mapping) -> bool:
+        if endpoint_filter is None:
+            return True
+        endpoint = str(row.get("endpoint") or "")
+        host = ""
+        parsed = endpoint_host_port(endpoint)
+        if parsed:
+            host = parsed[0].strip("[]").lower()
+        hosts = {
+            str(row.get(key) or "").strip().strip("[]").lower()
+            for key in ("ip", "host", "lan_ip", "tailscale_ip")
+            if str(row.get(key) or "").strip()
+        }
+        if endpoint and _normalized_endpoint(endpoint) in endpoint_filter:
+            return True
+        for filtered in endpoint_filter:
+            parsed_filtered = endpoint_host_port(filtered)
+            filtered_host = parsed_filtered[0].strip("[]").lower() if parsed_filtered else ""
+            if filtered_host and (filtered_host == host or filtered_host in hosts):
+                return True
+        return False
+
+    def scrub_protocol(row: dict) -> None:
+        row.pop("probe_failure", None)
+        if isinstance(row.get("device_state"), dict):
+            ds = row["device_state"]
+            ds.pop("probe_failure", None)
+        protocol = row.get("protocol") if isinstance(row.get("protocol"), Mapping) else {}
+        if row.get("protocol_fresh") is True and protocol.get("fresh") is True and row.get("protocol_mismatch") is not True:
+            return
+        row["protocol_mismatch"] = False
+        row["rpc_protocol_mismatch"] = False
+        row["protocol_status"] = "unknown"
+        row["protocol_reason"] = ""
+        row["rpc_compatible"] = None
+        if isinstance(row.get("protocol"), dict):
+            row["protocol"].update(
+                {
+                    "compatible": None,
+                    "mismatch": False,
+                    "status": "unknown",
+                    "reason": "",
+                    "detail": "",
+                    "fresh": False,
+                }
+            )
+
+    for key in ("machines", "workers_status", "rpc", "worker_ladder"):
+        rows = result.get(key)
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if isinstance(row, dict) and matches(row):
+                scrub_protocol(row)
+    accounting = result.get("memory_accounting")
+    if isinstance(accounting, dict):
+        for key in ("endpoints", "excluded", "mobile_candidates"):
+            rows = accounting.get(key)
+            if isinstance(rows, list):
+                for row in rows:
+                    if isinstance(row, dict) and matches(row):
+                        scrub_protocol(row)
+    return result
+
+
+def _clear_cached_runtime_placement_evidence() -> None:
+    """Remove active placement / stale actual-layer evidence from cached state."""
+    with _lock:
+        cached = _cache.get("state")
+    if not isinstance(cached, Mapping):
+        return
+    result = copy.deepcopy(dict(cached))
+    llama = result.get("llama")
+    if isinstance(llama, dict):
+        llama.update(
+            {
+                "running": False,
+                "ready": False,
+                "healthy": False,
+                "placement": None,
+                "actual_allocation": None,
+                "actual": None,
+                "placement_verification": "unavailable",
+            }
+        )
+    devices_state = result.get("device_state")
+    if isinstance(devices_state, dict):
+        if isinstance(devices_state.get("placement"), dict):
+            devices_state["placement"].update(
+                {
+                    "active": False,
+                    "active_endpoints": [],
+                    "observed_at": None,
+                    "source": None,
+                    "verification": "unavailable",
+                }
+            )
+        devices_state["active_members"] = []
+        devices_state["placement_observed_at"] = None
+    for item in result.get("machines") or []:
+        if not isinstance(item, dict):
+            continue
+        item["active_member"] = False
+        item["serving"] = False
+        if item.get("inference_member"):
+            item["inference_member"] = False
+        item["layer_actual"] = None
+        item["layer_actual_parts"] = []
+        item["actual_layers"] = None
+        item["layer_share"] = None if not item.get("planned_layers") else item.get("layer_share")
+        ds = item.get("device_state")
+        if isinstance(ds, dict):
+            ds["active_member"] = False
+            ds["inference_member"] = False
+            ds["serving"] = False
+            if ds.get("state") == "serving":
+                ds["state"] = "standby" if item.get("worker") == "up" else "offline"
+            ds["placement_observed_at"] = None
+            ds["actual_layers"] = None
+            if isinstance(ds.get("freshness"), dict):
+                ds["freshness"]["active_member"] = False
+                ds["freshness"]["serving"] = False
+                ds["freshness"]["placement_observed_at"] = None
+    for row in result.get("workers_status") or []:
+        if isinstance(row, dict):
+            row["active_placement"] = False
+            row["active_member"] = False
+            row["serving"] = False
+            row["inference_member"] = False
+    for row in result.get("rpc") or []:
+        if isinstance(row, dict):
+            row["active_placement"] = False
+            row["serving"] = False
+            row["selected"] = False
+            row["actual_layers"] = None
+            row["planned_layers"] = 0
+            row["layers"] = 0
+            row["layer_range"] = None
+    result["inference_members"] = [ep for ep in worker_states.inference_membership() if worker_states.is_explicitly_qualified(ep)]
+    with _lock:
+        _cache["state"] = result
+
+
+def _scrub_cached_disconnected_worker(endpoints: list[str]) -> None:
+    if not endpoints:
+        return
+    endpoint_filter = {_normalized_endpoint(ep) for ep in endpoints if str(ep or "").strip()}
+    with _lock:
+        cached = _cache.get("state")
+    if not isinstance(cached, Mapping):
+        return
+    result = copy.deepcopy(dict(cached))
+
+    def matches(row: Mapping) -> bool:
+        endpoint = str(row.get("endpoint") or "")
+        if endpoint and _normalized_endpoint(endpoint) in endpoint_filter:
+            return True
+        return False
+
+    def clear_row(row: dict) -> None:
+        row["active_placement"] = False
+        row["active_member"] = False
+        row["serving"] = False
+        row["inference_member"] = False
+        row["layer_actual"] = None
+        row["layer_actual_parts"] = []
+        row["actual_layers"] = None
+        row["planned_layers"] = 0
+        row["layers"] = 0
+        row["layer_range"] = None
+        ds = row.get("device_state")
+        if isinstance(ds, dict):
+            ds["active_member"] = False
+            ds["serving"] = False
+            ds["inference_member"] = False
+            if ds.get("state") == "serving":
+                ds["state"] = "offline"
+            ds["placement_observed_at"] = None
+            ds["actual_layers"] = None
+            if isinstance(ds.get("freshness"), dict):
+                ds["freshness"]["active_member"] = False
+                ds["freshness"]["serving"] = False
+                ds["freshness"]["placement_observed_at"] = None
+
+    for key in ("machines", "workers_status", "rpc"):
+        for row in result.get(key) or []:
+            if isinstance(row, dict) and matches(row):
+                clear_row(row)
+    devices_state = result.get("device_state")
+    if isinstance(devices_state, dict):
+        active_members = [
+            ep for ep in (devices_state.get("active_members") or [])
+            if _normalized_endpoint(str(ep)) not in endpoint_filter
+        ]
+        devices_state["active_members"] = active_members
+        if isinstance(devices_state.get("placement"), dict):
+            endpoints_now = [
+                ep for ep in (devices_state["placement"].get("active_endpoints") or [])
+                if _normalized_endpoint(str(ep)) not in endpoint_filter
+            ]
+            devices_state["placement"]["active_endpoints"] = endpoints_now
+            if not endpoints_now:
+                devices_state["placement"]["active"] = False
+                devices_state["placement"]["observed_at"] = None
+    scrubbed = _scrub_cached_protocol_evidence(result, endpoints)
+    if scrubbed is not None:
+        with _lock:
+            _cache["state"] = scrubbed
+    _invalidate_state_cache()
+
+
+def _clear_runtime_failure_evidence(*, clear_placement: bool = True, endpoints: list[str] | None = None) -> None:
+    _clear_cached_worker_failure_entries(endpoints)
+    with _lock:
+        cached = _cache.get("state")
+    scrubbed = _scrub_cached_protocol_evidence(cached, endpoints)
+    if scrubbed is not None:
+        with _lock:
+            _cache["state"] = scrubbed
+    if clear_placement:
+        _clear_cached_runtime_placement_evidence()
+    _invalidate_state_cache()
+
+
 def run_job(
     action: str,
     model: str = "",
@@ -9198,6 +11548,8 @@ def run_job(
             message = unload_llama()
         else:
             raise ValueError(action)
+        if action in {"llama_load", "llama_unload"}:
+            _clear_runtime_failure_evidence(clear_placement=(action == "llama_unload"))
         finished = time.time()
         with _lock:
             _job.update(
@@ -9285,6 +11637,7 @@ def run_job(
         _schedule_post_job_refresh()
     except (JobCancelled, LoadCancelled):
         _mark_job_cancelled()
+        _clear_runtime_failure_evidence(clear_placement=True)
         with _lock:
             cancelled_message = _job.get("message")
             cancelled_hint = _job.get("hint")
@@ -9308,6 +11661,7 @@ def run_job(
         _invalidate_state_cache()
         _schedule_post_job_refresh()
     except Exception as exc:  # noqa: BLE001 - surface the failure in the dashboard
+        _clear_runtime_failure_evidence(clear_placement=True)
         message = str(exc)
         with _lock:
             current_stage = _job.get("stage") or load_lifecycle.STAGE_VALIDATING_MODEL
@@ -9852,7 +12206,19 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/workers/qualifications":
             store = mobile_qualification.load_store()
-            records = dict(store.get("endpoints") or {})
+            records = {}
+            for endpoint, record in dict(store.get("endpoints") or {}).items():
+                item = dict(record)
+                gates = mobile_qualification.normalize_gates(item.get("gates"))
+                item["gates"] = gates
+                item["gate_breakdown"] = mobile_qualification.gate_breakdown(gates)
+                item["gates_passed"] = (
+                    mobile_qualification.gates_all_passed(gates)
+                    if gates
+                    else bool(item.get("gates_passed"))
+                )
+                item["required_gates"] = list(mobile_qualification.REQUIRED_GATE_IDS)
+                records[endpoint] = item
             self._send(
                 200,
                 {
@@ -9863,17 +12229,28 @@ class Handler(BaseHTTPRequestHandler):
                     "records": records,
                     "endpoints": records,
                     "items": list(records.values()),
+                    "required_gates": list(mobile_qualification.REQUIRED_GATE_IDS),
                     "count": len(records),
                 },
                 "application/json",
             )
             return
         if path == "/api/v1/workers":
-            self._send(200, {"schema_version": 1, "workers": WORKER_REGISTRY.snapshot()}, "application/json")
+            workers = _worker_registry_view()
+            self._send(
+                200,
+                {
+                    "schema_version": 1,
+                    "workers": workers,
+                    "registered_count": sum(1 for row in workers if not row.get("hydrated")),
+                    "hydrated_count": sum(1 for row in workers if row.get("hydrated")),
+                },
+                "application/json",
+            )
             return
         if path.startswith("/api/v1/workers/"):
             device_id = urllib.parse.unquote(path.rsplit("/", 1)[-1])
-            row = next((item for item in WORKER_REGISTRY.snapshot() if item.get("device_id") == device_id), None)
+            row = next((item for item in _worker_registry_view() if item.get("device_id") == device_id), None)
             if row is None:
                 self._send(404, {"error": "worker not found"}, "application/json")
             else:
@@ -9904,6 +12281,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, {"error": "not found"}, "application/json")
                 return
             self._send_file(track, _AUDIO_TYPES[track.suffix.lower()])
+            return
+        if path == "/api/backend_info":
+            self._send(200, backend_info_payload(), "application/json")
             return
         if path == "/api/state":
             try:
@@ -10235,11 +12615,30 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, {"error": "worker id is required"}, "application/json")
                 return
             if path.endswith("/heartbeat"):
-                row = WORKER_REGISTRY.heartbeat(device_id, token=token, observed_at=data.get("observed_at"), state=str(data.get("state") or "ready"))
+                row = WORKER_REGISTRY.heartbeat(
+                    device_id,
+                    token=token,
+                    observed_at=data.get("observed_at"),
+                    state=str(data.get("state") or "ready"),
+                    metadata=data,
+                )
             elif path.endswith("/metrics"):
-                row = WORKER_REGISTRY.metrics(device_id, data.get("metrics") or {}, token=token, observed_at=data.get("observed_at"))
+                row = WORKER_REGISTRY.metrics(
+                    device_id,
+                    data.get("metrics") or {},
+                    token=token,
+                    observed_at=data.get("observed_at"),
+                    metadata=data,
+                )
+            elif path.endswith("/rotate-token"):
+                row = WORKER_REGISTRY.rotate_token(device_id, token=token)
             elif path.endswith("/unregister"):
                 row = WORKER_REGISTRY.unregister(device_id, token=token)
+                endpoints = _registry_row_endpoints(row)
+                if endpoints:
+                    _clear_rpc_probe_failures(endpoints)
+                    _scrub_cached_disconnected_worker(endpoints)
+                _invalidate_state_cache()
             else:
                 self._send(404, {"error": "worker route not found"}, "application/json")
                 return
@@ -10946,10 +13345,39 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
 
+def restore_coordinator_state_on_startup() -> dict:
+    """Restore persisted registry/qualifications and drop stale placement."""
+    expired_workers: list[dict] = []
+    try:
+        expired_workers = WORKER_REGISTRY.expire_stale()
+    except Exception:  # noqa: BLE001
+        expired_workers = []
+    applied = apply_persisted_mobile_qualifications()
+    cleared_failures = _rpc_probe_failures_snapshot(include_stale=True)
+    _clear_cached_worker_failure_entries()
+    try:
+        status = llama_status()
+    except Exception:  # noqa: BLE001
+        status = {}
+    if not isinstance(status, Mapping) or not status.get("running"):
+        try:
+            distributed._clear_persisted_coordinator_state()  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001
+            pass
+        _clear_cached_runtime_placement_evidence()
+    return {
+        "expired_workers": expired_workers,
+        "applied_qualifications": applied,
+        "cleared_cached_failures": sorted(cleared_failures),
+        "worker_registry_path": WORKER_REGISTRY_PATH,
+        "qualification_path": str(mobile_qualification.qualification_store_path()),
+    }
+
+
 def main() -> None:
     validate_bind_configuration(HOST, AUTH_TOKEN)
     validate_tls_configuration(HOST, TLS_CERT, TLS_KEY)
-    apply_persisted_mobile_qualifications()
+    restore_coordinator_state_on_startup()
     try:
         DEPLOYMENT_HISTORY.mark_interrupted()
     except Exception:  # noqa: BLE001 - history cleanup must not block startup

@@ -136,3 +136,66 @@ setting.
 
 Use `LAN_MIGRATION_RUNBOOK.md` for the controlled transport change and rollback
 sequence. It requires a maintenance window while an active RPC session exists.
+
+## Release metadata and `/api/backend_info`
+
+The dashboard serves `GET /api/backend_info` (viewer/read-only, same auth
+policy as `/api/state`) and embeds the identical payload at
+`/api/state.backend_info`. Schema v2 reports `schema_version` /
+`api_schema_version` = 2, `release_id`, `release_version`, `git_commit` /
+`git_revision`, `runtime_version`, `llama_runtime_version`, expected
+`rpc_protocol` (`12.0.0`), `build_timestamp` / `source_build_timestamp`,
+`started_at`, `source_stale`, `transport_mode`, and `release_metadata_source`.
+Missing values stay `null`; the server never fabricates a commit.
+
+Deploy/updater metadata contract (precedence: environment > manifest >
+fallback `RELEASE_VERSION` / local `.git` / source mtime):
+
+* Write `release_metadata.json` beside `server.py` (or point
+  `COMPUTE_KOMBINAT_RELEASE_METADATA_PATH` at one) with any of
+  `release_id`, `release_version`, `git_commit` (or `git_revision`) and
+  `build_timestamp` (or `source_build_timestamp`).
+* Or supply `COMPUTE_KOMBINAT_RELEASE_ID`, `COMPUTE_KOMBINAT_RELEASE_VERSION`,
+  `COMPUTE_KOMBINAT_GIT_COMMIT` and `COMPUTE_KOMBINAT_BUILD_TIMESTAMP` to the
+  updater; it merges them into the staged immutable release manifest.
+* `compute-kombinat-admin deploy` passes the staged `release_id` and
+  `RELEASE_VERSION` to the updater. Supply `COMPUTE_KOMBINAT_GIT_COMMIT`
+  directly to `compute-kombinat-update` (or include `release_metadata.json` in
+  the staged source tree) so the deployed release reports an exact commit.
+* Updater health now verifies both `/api/state` and `/api/backend_info` schema
+  v2 (and release/commit equality when `COMPUTE_KOMBINAT_EXPECTED_RELEASE_ID`
+  / `COMPUTE_KOMBINAT_EXPECTED_GIT_COMMIT` are set), rolling back on failure.
+
+## Worker registry persistence and mobile payload
+
+The coordinator persists the worker registry at
+`/var/lib/compute-kombinat/worker_registry.json` (override with
+`COMPUTE_KOMBINAT_WORKER_REGISTRY_PATH` or `WORKER_REGISTRY_PATH`), atomically
+reloading it on restart. Registration tokens are stored only as SHA-256 hashes,
+expire after `COMPUTE_KOMBINAT_WORKER_TOKEN_TTL_S` (default 30 days), can be
+rotated with `POST /api/v1/workers/<id>/rotate-token`, and are never exposed in
+`GET /api/v1/workers` or `/api/v1/workers/<id>`. Expired/offline entries remain
+listed with explicit `stale`/`token_expired`/`fresh` fields.
+
+Expected phone registration body (`POST /api/v1/workers/register`) includes
+`device_id`, `name`, `platform`, `endpoints` (`lan`, `tailscale`, optional
+`rpc`), optional top-level `rpc_endpoint`, `rpc_protocol`,
+`expected_rpc_protocol`, `runtime_version`, `allocatable_mib`,
+`memory_total_mib`, `memory_available_mib`, `transport`/`transport_mode`, and
+`observed_at`. Heartbeats/metrics use the issued `registration_token`.
+`GET /api/v1/workers` also hydrates fresh mDNS advertisements (source `mdns`,
+`hydrated: true`, explicit age/observed_at) without inventing a registration
+token when a phone has not yet called the HTTP registry.
+
+## Mobile qualification gates
+
+`POST /api/workers/qualify` persists structured gates:
+`direct_list_devices`, `rpc_protocol`, `memory_admission` (explicit
+`allocatable_mib` or measured free memory minus measured mobile overhead and
+safety reserve from `mobile_rpc_policy`), `small_model_canary`, and
+`latency_bandwidth`. Missing/not-run gate evidence stays `not_run` with
+`passed: false` and `evidence: null`; qualification fails closed (HTTP 422)
+unless all required gates pass. Operators may submit gate evidence in the POST
+body (for example `evidence.canary` with `ok: true` and `evidence.latency`
+with measured `latency_ms` and `bandwidth_gbps`, plus `allocatable_mib` when
+available). Never infer canary/latency values server-side.

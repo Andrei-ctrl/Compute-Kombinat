@@ -1423,13 +1423,24 @@ class ClusterCapacitySummary:
     def as_dict(self) -> dict[str, Any]:
         deployable = self.deployable_endpoints
         reserves = ReserveBreakdown(0, 0, 0, 0, 0)
+        seen_unified_pools: set[str] = set()
         for row in deployable:
+            group = str(row.shared_group or "")
+            dedup_pool = group.startswith("unified:") and group in seen_unified_pools
+            if group.startswith("unified:"):
+                seen_unified_pools.add(group)
             reserves = ReserveBreakdown(
-                reserves.safety_reserve_mib + row.reserves.safety_reserve_mib,
+                reserves.safety_reserve_mib
+                + (0.0 if dedup_pool else row.reserves.safety_reserve_mib),
                 reserves.kv_reserve_mib + row.reserves.kv_reserve_mib,
                 reserves.compute_buffers_mib + row.reserves.compute_buffers_mib,
                 reserves.rpc_overhead_mib + row.reserves.rpc_overhead_mib,
-                reserves.mobile_worker_overhead_mib + row.reserves.mobile_worker_overhead_mib,
+                reserves.mobile_worker_overhead_mib
+                + (
+                    0.0
+                    if dedup_pool
+                    else row.reserves.mobile_worker_overhead_mib
+                ),
             )
         excluded = [e.as_dict() for e in self.endpoints if not e.deployable]
         mobile = self.mobile_candidates
@@ -1447,6 +1458,7 @@ class ClusterCapacitySummary:
             for endpoint in self.endpoints
             if endpoint.memory_cap is not None
         ]
+        policy_meta = mobile_rpc_policy.policy_metadata()
         return {
             "physical_total_mib": round(
                 sum(e.physical_total_mib for e in self.endpoints),
@@ -1472,7 +1484,11 @@ class ClusterCapacitySummary:
             "compute_buffers_mib": round(reserves.compute_buffers_mib, 2),
             "rpc_overhead_mib": round(reserves.rpc_overhead_mib, 2),
             "mobile_worker_overhead_mib": round(reserves.mobile_worker_overhead_mib, 2),
-            "mobile_rpc_policy": mobile_rpc_policy.policy_metadata(),
+            "mobile_rpc_policy": policy_meta,
+            "mobile_min_layer_share": policy_meta.get("mobile_min_layer_share"),
+            "mobile_min_layer_share_source": policy_meta.get(
+                "mobile_min_layer_share_source"
+            ),
             "memory_sources": memory_sources,
             "memory_cap_evidence": cap_evidence,
             "host_memory": dict(self.host_memory),

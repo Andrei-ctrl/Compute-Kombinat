@@ -166,10 +166,16 @@ class PlacementPlan:
     phone_quota_total_layers: int = 0
     profile: str = ""
     mobile_rpc_policy: dict[str, Any] = field(default_factory=dict)
+    mobile_min_layer_share: float = 0.0
+    mobile_min_layer_share_source: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         mobile_policy = dict(
             self.mobile_rpc_policy or mobile_rpc_policy.policy_metadata()
+        )
+        mobile_policy["mobile_min_layer_share"] = self.mobile_min_layer_share
+        mobile_policy["mobile_min_layer_share_source"] = (
+            self.mobile_min_layer_share_source
         )
         return {
             "ok": self.ok,
@@ -196,11 +202,15 @@ class PlacementPlan:
                 "percent_per_phone": self.phone_quota_percent,
                 "min_layers_per_phone": self.phone_min_layers,
                 "total_min_layers": self.phone_quota_total_layers,
+                "min_layer_share": self.mobile_min_layer_share,
+                "min_layer_share_source": self.mobile_min_layer_share_source,
             },
             "mobile_rpc_policy": mobile_policy,
             "mobile_rpc_enabled": bool(mobile_policy.get("enabled")),
             "mobile_worker_overhead_mib": mobile_policy.get("worker_overhead_mib"),
             "mobile_worker_overhead_source": mobile_policy.get("overhead_source"),
+            "mobile_min_layer_share": self.mobile_min_layer_share,
+            "mobile_min_layer_share_source": self.mobile_min_layer_share_source,
             "predicted": True,
         }
 
@@ -372,12 +382,16 @@ def _apply_shared_memory_caps(budgets: list[BackendBudget]) -> None:
             (float(m.mobile_worker_overhead_mib) for m in members),
             default=0.0,
         )
+        # Safety reserve and measured mobile worker overhead are charged once
+        # per physical unified pool. Compute/RPC buffers are charged per
+        # logical backend slot, matching memory_admission's shared-pool math.
+        member_count = len(members)
         pool_usable = mobile_rpc_policy.compute_usable_weight_budget_mib(
             memory_basis_mib=float(pool),
             safety_reserve_mib=safety_margin_mib(members[0].kind),
             kv_reserve_mib=0.0,
-            compute_buffers_mib=COMPUTE_BUFFER_MIB,
-            rpc_overhead_mib=RPC_OVERHEAD_MIB,
+            compute_buffers_mib=COMPUTE_BUFFER_MIB * member_count,
+            rpc_overhead_mib=RPC_OVERHEAD_MIB * member_count,
             mobile_worker_overhead_mib=pool_overhead,
         )
         current = sum(m.usable_mib for m in members)
@@ -947,19 +961,92 @@ def schedule_layers(
         ],
     )
 
+    mobile_enabled = bool((plan.mobile_rpc_policy or {}).get("enabled"))
+    excluded_no_memory_phones = [
+        b
+        for b in excluded
+        if b.mobile
+        and b.qualified
+        and b.excluded_code == "no_usable_memory"
+    ]
+    if mobile_enabled and excluded_no_memory_phones:
+        count_excluded = len(excluded_no_memory_phones)
+        share_excluded = mobile_rpc_policy.mobile_min_layer_share(count_excluded)
+        source_excluded = mobile_rpc_policy.mobile_min_layer_share_source(
+            count_excluded
+        )
+        pct_excluded = mobile_rpc_policy.mobile_min_layer_share_percent(
+            count_excluded
+        )
+        min_excluded = max(
+            1,
+            mobile_rpc_policy.mobile_min_layer_share_layers(
+                count_excluded, n_layers
+            ),
+        )
+        policy_meta = plan.mobile_rpc_policy or mobile_rpc_policy.policy_metadata()
+        plan.qualified_phones = count_excluded
+        plan.phone_min_layers = min_excluded
+        plan.phone_quota_percent = pct_excluded
+        plan.phone_quota_total_layers = min_excluded * count_excluded
+        plan.mobile_min_layer_share = share_excluded
+        plan.mobile_min_layer_share_source = source_excluded
+        if isinstance(plan.mobile_rpc_policy, dict):
+            plan.mobile_rpc_policy["mobile_min_layer_share"] = share_excluded
+            plan.mobile_rpc_policy["mobile_min_layer_share_source"] = source_excluded
+        smallest_layers = sorted(sizes)
+        minimum_weight = sum(smallest_layers[:min_excluded])
+        plan.error = (
+            "Phone layer quota memory deficit: qualified phone(s) "
+            f"{[b.endpoint for b in excluded_no_memory_phones]} have 0.0 MiB "
+            "usable memory after reserves and measured mobile worker overhead "
+            f"{float(policy_meta.get('worker_overhead_mib') or 0):.0f} MiB "
+            f"(source {policy_meta.get('overhead_source')}); "
+            f"{pct_excluded}% min share source {source_excluded} requires at "
+            f"least {min_excluded} layer(s) per phone "
+            f"(~{minimum_weight:.1f} MiB minimum weight; "
+            f"{min_excluded * count_excluded} required of {n_layers} available "
+            "layers) but only 0.0 MiB is available. Free memory, reduce "
+            "context/KV, or remove/disable phone placement before deployment."
+        )
+        return plan
+
     qualified_phones = [b for b in eligible if b.mobile]
     qualified_phone_count = len(qualified_phones)
-    per_phone_min = (
-        phone_minimum_layers(qualified_phone_count, n_layers)
-        if qualified_phone_count
-        else 0
-    )
-    quota_percent = phone_quota_percent(qualified_phone_count)
+    phone_min_active = bool(qualified_phone_count and mobile_enabled)
+    if phone_min_active:
+        share_fraction = mobile_rpc_policy.mobile_min_layer_share(
+            qualified_phone_count
+        )
+        share_source = mobile_rpc_policy.mobile_min_layer_share_source(
+            qualified_phone_count
+        )
+        quota_percent = phone_quota_percent(qualified_phone_count)
+        per_phone_min = (
+            max(
+                1,
+                mobile_rpc_policy.mobile_min_layer_share_layers(
+                    qualified_phone_count, n_layers
+                ),
+            )
+            if n_layers > 0
+            else 0
+        )
+    else:
+        share_fraction = 0.0
+        share_source = mobile_rpc_policy.mobile_min_layer_share_source(0)
+        quota_percent = 0
+        per_phone_min = 0
     total_phone_min = per_phone_min * qualified_phone_count
     plan.qualified_phones = qualified_phone_count
     plan.phone_min_layers = per_phone_min
     plan.phone_quota_percent = quota_percent
     plan.phone_quota_total_layers = total_phone_min
+    plan.mobile_min_layer_share = share_fraction
+    plan.mobile_min_layer_share_source = share_source
+    if isinstance(plan.mobile_rpc_policy, dict):
+        plan.mobile_rpc_policy["mobile_min_layer_share"] = share_fraction
+        plan.mobile_rpc_policy["mobile_min_layer_share_source"] = share_source
     min_layers_by_key = {
         b.device_key: per_phone_min for b in qualified_phones
     }
@@ -982,6 +1069,17 @@ def schedule_layers(
                 f"MiB (source {policy_meta.get('overhead_source')}); shortfall "
                 f"{max(0.0, weight - have):.1f} MiB after overhead."
             ).strip()
+            if phone_min_active:
+                usable_phone_summary = ", ".join(
+                    f"{phone.endpoint}={phone.usable_mib:.1f} MiB"
+                    for phone in qualified_phones
+                )
+                detail = (
+                    f"{detail} Phone min share {quota_percent}% (source {share_source}) "
+                    f"requires at least {per_phone_min} layer(s) per qualified phone "
+                    f"({total_phone_min} required of {n_layers} available layers); "
+                    f"usable phone memory: {usable_phone_summary}."
+                ).strip()
         elif any(
             b.mobile and b.excluded_code == mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE
             for b in excluded
@@ -994,23 +1092,27 @@ def schedule_layers(
         plan.error = str(InsufficientCapacity(weight, have, detail))
         return plan
 
-    if qualified_phone_count:
+    if phone_min_active:
         # Mandatory floors are validated before enumeration so deployment gets
         # an actionable deficit rather than silently dropping a qualified phone.
         if total_phone_min > n_layers:
             plan.error = (
                 "Mandatory phone layer quota exceeds model layers: "
                 f"{qualified_phone_count} qualified phone(s) x {per_phone_min} layer(s) "
-                f"({quota_percent}% rounded up) = {total_phone_min} layers, but the model "
-                f"has {n_layers} deployable layers. Free/qualify fewer phones or use a "
-                "model with more layers."
+                f"({quota_percent}% rounded up; min share source {share_source}) = "
+                f"{total_phone_min} required layers, but only {n_layers} deployable "
+                f"layers are available. Free/qualify fewer phones, lower "
+                f"{mobile_rpc_policy.MIN_SHARE_ENV_KEYS[0]}, or use a model with more layers."
             )
             return plan
         if non_phone_eligible and total_phone_min + 1 > n_layers:
             plan.error = (
                 "Mandatory phone layer quota leaves no layer for desktop/Linux workers: "
-                f"{qualified_phone_count} qualified phone(s) require {total_phone_min} of "
-                f"{n_layers} layers. Reduce the phone count/quota or use a deeper model."
+                f"{qualified_phone_count} qualified phone(s) require {per_phone_min} "
+                f"layer(s) each = {total_phone_min} required of {n_layers} available "
+                f"layers ({quota_percent}% min share source {share_source}), leaving "
+                f"{max(0, n_layers - total_phone_min)} layer(s) for desktop workers. "
+                "Reduce the phone count/quota or use a deeper model."
             )
             return plan
         smallest_layers = sorted(sizes)
@@ -1031,8 +1133,9 @@ def schedule_layers(
                     f"{phone.endpoint} ({phone.kind}) requires at least {per_phone_min} "
                     f"layer(s) (~{minimum_weight:.1f} MiB minimum weight) but only "
                     f"{phone.usable_mib:.1f} MiB is usable after reserves{overhead_note} (shortfall "
-                    f"{deficit:.1f} MiB). Free memory, reduce context/KV, or remove the "
-                    "phone before deployment."
+                    f"{deficit:.1f} MiB); {quota_percent}% min share source "
+                    f"{share_source}; {n_layers} layer(s) available in model. Free "
+                    "memory, reduce context/KV, or remove the phone before deployment."
                 )
                 return plan
 
@@ -1073,13 +1176,18 @@ def schedule_layers(
 
     if result is None and mode == "collective":
         if qualified_phone_count:
+            usable_phone_summary = ", ".join(
+                f"{phone.endpoint}={phone.usable_mib:.1f} MiB"
+                for phone in qualified_phones
+            )
             plan.error = (
                 "Collective mode cannot satisfy mandatory phone layer quota and "
                 f"all-qualified participation: {qualified_phone_count} phone(s) require "
-                f"at least {per_phone_min} layer(s) each ({total_phone_min} layers of "
-                f"{n_layers}), but no contiguous memory-safe partition fits every "
-                "qualified machine. Free memory, reduce context/KV, or reduce the "
-                "qualified phone count."
+                f"at least {per_phone_min} layer(s) each ({total_phone_min} required of "
+                f"{n_layers} available layers; {quota_percent}% min share source "
+                f"{share_source}), but no contiguous memory-safe partition fits every "
+                f"qualified machine (usable phone memory: {usable_phone_summary}). "
+                "Free memory, reduce context/KV, or reduce the qualified phone count."
             )
         else:
             plan.error = (
@@ -1103,12 +1211,18 @@ def schedule_layers(
 
     if result is None:
         if qualified_phone_count:
+            usable_phone_summary = ", ".join(
+                f"{phone.endpoint}={phone.usable_mib:.1f} MiB"
+                for phone in qualified_phones
+            )
             plan.error = (
                 "Phone layer quota cannot be satisfied: no contiguous memory-safe "
                 f"partition assigns at least {per_phone_min} layer(s) to each of "
-                f"{qualified_phone_count} qualified phone(s) (deficit: mandatory "
-                "phone floors exceed contiguous usable-memory placement). Free memory, "
-                "reduce context/KV, or remove phones before deployment."
+                f"{qualified_phone_count} qualified phone(s) ({total_phone_min} required "
+                f"of {n_layers} available layers; {quota_percent}% min share source "
+                f"{share_source}; usable phone memory: {usable_phone_summary}). "
+                "Mandatory phone floors exceed contiguous usable-memory placement. "
+                "Free memory, reduce context/KV, or remove phones before deployment."
             )
         else:
             plan.error = str(InsufficientCapacity(weight, have, "No valid contiguous partition."))
@@ -1164,6 +1278,8 @@ def schedule_layers(
                 "mobile_worker_overhead_source": b.mobile_worker_overhead_source,
                 "qualified_phone": bool(b.mobile),
                 "phone_min_layers": per_phone_min if b.mobile else 0,
+                "mobile_min_layer_share": share_fraction if b.mobile else 0.0,
+                "mobile_min_layer_share_source": share_source if b.mobile else "",
                 "status": "Available",
                 "lifecycle_stage": "Available",
                 "participation": "Scheduled",

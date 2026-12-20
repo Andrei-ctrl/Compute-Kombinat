@@ -481,6 +481,85 @@ def device_rpc_qualification(
     obs = device if isinstance(device, Mapping) else {}
     mobile = _device_is_mobile(obs, phone_hosts)
     protocol = assess_rpc_protocol_metadata(obs, expected_protocol)
+    structured_protocol = obs.get("protocol")
+    if isinstance(structured_protocol, Mapping) and (
+        structured_protocol.get("detected") is not None
+        or str(structured_protocol.get("status") or "").strip().lower()
+        in {"compatible", "mismatch", "incompatible", "failed"}
+    ):
+        required = (
+            normalize_rpc_protocol(structured_protocol.get("required"))
+            or normalize_rpc_protocol(structured_protocol.get("expected_protocol"))
+            or normalize_rpc_protocol(expected_protocol)
+            or DEFAULT_EXPECTED_RPC_PROTOCOL
+        )
+        structured_detected = normalize_rpc_protocol(
+            structured_protocol.get("detected")
+            or structured_protocol.get("worker_protocol")
+            or structured_protocol.get("detected_protocol")
+        )
+        structured_status = str(
+            structured_protocol.get("status") or ""
+        ).strip().lower()
+        if structured_detected is not None:
+            if rpc_protocol_compatible(structured_detected, required):
+                protocol = {
+                    "detected": structured_detected,
+                    "required": required,
+                    "worker_protocol": structured_detected,
+                    "expected_protocol": required,
+                    "compatible": True,
+                    "mismatch": False,
+                    "status": "compatible",
+                    "detail": f"RPC {structured_detected} compatible with RPC {required}",
+                    "reason": "",
+                    "code": "",
+                }
+            else:
+                reason = _protocol_mismatch_reason(structured_detected, required)
+                protocol = {
+                    "detected": structured_detected,
+                    "required": required,
+                    "worker_protocol": structured_detected,
+                    "expected_protocol": required,
+                    "compatible": False,
+                    "mismatch": True,
+                    "status": "mismatch",
+                    "detail": str(structured_protocol.get("detail") or reason),
+                    "reason": str(structured_protocol.get("reason") or reason),
+                    "code": "rpc_protocol_mismatch",
+                }
+        elif structured_status == "compatible":
+            protocol = {
+                "detected": None,
+                "required": required,
+                "worker_protocol": None,
+                "expected_protocol": required,
+                "compatible": True,
+                "mismatch": False,
+                "status": "compatible",
+                "detail": str(structured_protocol.get("detail") or "RPC protocol compatible"),
+                "reason": "",
+                "code": "",
+            }
+        elif structured_status in {"mismatch", "incompatible", "failed"}:
+            reason = str(
+                structured_protocol.get("reason")
+                or structured_protocol.get("detail")
+                or "RPC protocol incompatible"
+            )
+            protocol = {
+                "detected": structured_detected,
+                "required": required,
+                "worker_protocol": structured_detected,
+                "expected_protocol": required,
+                "compatible": False,
+                "mismatch": True,
+                "status": "mismatch",
+                "detail": reason,
+                "reason": reason,
+                "code": "rpc_protocol_mismatch",
+            }
     if protocol.get("status") == "unknown":
         metadata_bits = [
             obs.get(key)
@@ -497,7 +576,17 @@ def device_rpc_qualification(
             )
             if isinstance(obs.get(key), str) and str(obs.get(key)).strip()
         ]
-        parsed = parse_rpc_protocol_mismatch("\n".join(metadata_bits), expected_protocol)
+        structured_compatible = bool(
+            isinstance(structured_protocol, Mapping)
+            and (
+                structured_protocol.get("compatible") is True
+                or str(structured_protocol.get("status") or "").strip().lower()
+                == "compatible"
+            )
+        )
+        parsed = None if structured_compatible else parse_rpc_protocol_mismatch(
+            "\n".join(metadata_bits), expected_protocol
+        )
         if parsed is not None:
             protocol = {
                 "detected": parsed.get("detected_protocol"),
@@ -514,33 +603,49 @@ def device_rpc_qualification(
 
     explicit_incompatible = False
     explicit_compatible = False
-    for key in (
-        "rpc_compatible",
-        "protocol_compatible",
-        "rpc_protocol_compatible",
-        "protocol_ok",
-    ):
-        if key in obs and obs.get(key) is not None:
-            if _truthy_flag(obs.get(key)):
-                explicit_compatible = True
-            else:
-                explicit_incompatible = True
-    for key in ("protocol_mismatch", "rpc_protocol_mismatch", "handshake_failed"):
-        if _truthy_flag(obs.get(key)):
-            explicit_incompatible = True
-    status_text = _normalize_plain(
-        obs.get("protocol_status")
-        or obs.get("rpc_protocol_status")
-        or obs.get("rpc_status")
-        or ""
+    structured_authoritative = bool(
+        isinstance(structured_protocol, Mapping)
+        and protocol.get("status") in {"compatible", "mismatch"}
+        and structured_protocol.get("fresh") is not False
+        and (
+            structured_protocol.get("detected") is not None
+            or str(structured_protocol.get("status") or "").strip().lower()
+            in {"compatible", "mismatch"}
+        )
     )
-    if status_text in {"mismatch", "incompatible", "failed", "handshake_failed", "error"}:
-        explicit_incompatible = True
+    if not structured_authoritative:
+        for key in (
+            "rpc_compatible",
+            "protocol_compatible",
+            "rpc_protocol_compatible",
+            "protocol_ok",
+        ):
+            if key in obs and obs.get(key) is not None:
+                if _truthy_flag(obs.get(key)):
+                    explicit_compatible = True
+                else:
+                    explicit_incompatible = True
+        for key in ("protocol_mismatch", "rpc_protocol_mismatch", "handshake_failed"):
+            if _truthy_flag(obs.get(key)):
+                explicit_incompatible = True
+        status_text = _normalize_plain(
+            obs.get("protocol_status")
+            or obs.get("rpc_protocol_status")
+            or obs.get("rpc_status")
+            or ""
+        )
+        if status_text in {"mismatch", "incompatible", "failed", "handshake_failed", "error"}:
+            explicit_incompatible = True
+    else:
+        explicit_compatible = protocol.get("status") == "compatible"
+        explicit_incompatible = protocol.get("status") == "mismatch"
     qualification = obs.get("qualification")
     if isinstance(qualification, Mapping):
         proto = qualification.get("protocol")
         if isinstance(proto, Mapping):
-            if proto.get("compatible") is False or proto.get("mismatch") is True:
+            if (
+                proto.get("compatible") is False or proto.get("mismatch") is True
+            ) and not structured_authoritative:
                 explicit_incompatible = True
             if proto.get("message") and protocol.get("status") != "mismatch":
                 protocol = dict(protocol)
@@ -561,7 +666,7 @@ def device_rpc_qualification(
                 "code": "",
             }
         )
-    if explicit_incompatible and protocol.get("status") != "mismatch":
+    if explicit_incompatible and protocol.get("status") != "mismatch" and not structured_authoritative:
         detected = protocol.get("detected")
         required = protocol.get("required")
         reason = (
