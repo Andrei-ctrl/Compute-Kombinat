@@ -61,6 +61,7 @@ CATEGORY_COORDINATOR_FAILURE = "coordinator_failure"
 CATEGORY_TIMEOUT = "timeout"
 CATEGORY_CANCELLED = "cancelled"
 CATEGORY_IDLE = "idle"
+CATEGORY_SUCCEEDED = "succeeded"
 
 # Existing loader/server failure categories are preserved when supplied and no
 # stronger observed signal overrides them.
@@ -92,6 +93,7 @@ NON_RECOVERY_CATEGORIES = frozenset(
         CATEGORY_STALE_DASHBOARD_PROGRESS,
         CATEGORY_CANCELLED,
         CATEGORY_IDLE,
+        CATEGORY_SUCCEEDED,
     }
 )
 
@@ -119,6 +121,7 @@ CATEGORY_LABELS: dict[str, str] = {
     CATEGORY_TIMEOUT: "Load timeout",
     CATEGORY_CANCELLED: "Cancelled by operator",
     CATEGORY_IDLE: "No active load",
+    CATEGORY_SUCCEEDED: "Load completed",
 }
 
 TCP_STATE_NAMES: dict[str, str] = {
@@ -2467,6 +2470,7 @@ __all__ = [
     "CATEGORY_STALLED_RPC_ENDPOINT",
     "CATEGORY_STALLED_UNATTRIBUTED",
     "CATEGORY_STALE_DASHBOARD_PROGRESS",
+    "CATEGORY_SUCCEEDED",
     "CATEGORY_TIMEOUT",
     "DEFAULT_LOAD_INACTIVITY_TIMEOUT_S",
     "DEFAULT_STALL_QUEUE_MIN_DURATION_S",

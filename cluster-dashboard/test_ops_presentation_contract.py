@@ -1572,6 +1572,107 @@ class IdleExclusionRegressionTests(unittest.TestCase):
         self.assertFalse(disabled_rows["cluster-server"]["excluded"])
         self.assertFalse(disabled_rows["cluster-pc"]["excluded"])
 
+    def test_measured_mobile_memory_deficit_prefers_memory_limited_over_stale_quarantine(self):
+        state = _add_phone_machines(_qwen35_preview_state())
+        state["placement_preview"] = None
+        state["schedule_plan"] = None
+        state["excluded_devices"] = []
+        state["memory_accounting"] = {
+            "mobile_rpc_policy": {
+                "enabled": True,
+                "worker_overhead_mib": 4403.0,
+                "mobile_worker_overhead_mib": 4403.0,
+                "mobile_min_reserve_mib": 0.0,
+            }
+        }
+        state["workers_status"] = []
+        state["mobile_runtime_monitor"] = {
+            "devices": [
+                {
+                    "endpoint": "192.168.250.17:50052",
+                    "state": "quarantined",
+                    "excluded": True,
+                    "unavailable": True,
+                    "exclusion_code": "unavailable_telemetry",
+                    "exclusion_reason": "unavailable telemetry for phone: allocatable mobile memory telemetry unavailable",
+                    "code": "unavailable_telemetry",
+                    "reason": "unavailable telemetry for phone: allocatable mobile memory telemetry unavailable",
+                }
+            ]
+        }
+        for machine in state["machines"]:
+            if machine.get("name") == "galaxy-s10":
+                machine.update(
+                    {
+                        "allocatable_mib": 3451.0,
+                        "telemetry_quality": "measured",
+                        "excluded": False,
+                        "serving": False,
+                        "qualified": True,
+                        "candidate": True,
+                        "standby": False,
+                        "planned_layers": 0,
+                        "actual_layers": None,
+                        "layer_parts": [],
+                        "layer_actual_parts": [],
+                    }
+                )
+                for device in machine.get("devices") or []:
+                    if isinstance(device, dict):
+                        device.update(
+                            {
+                                "excluded": False,
+                                "not_selected": False,
+                                "selected": False,
+                                "selection_state": "",
+                                "planned_layers": 0,
+                                "layers": 0,
+                                "allocatable_mib": 3451.0,
+                                "telemetry_quality": "measured",
+                            }
+                        )
+        state["llama"] = {"running": False, "ready": False, "healthy": False}
+        ops = dp.build_operations(state)
+        row = next(w for w in ops["summary"]["workers"] if w["name"] == "galaxy-s10")
+        self.assertTrue(row["excluded"])
+        self.assertEqual(row["exclusion_category"], "memory_limited")
+        self.assertIn("memory", row["exclusion_reason"].lower())
+        self.assertIsNone(row["allocation"]["planned_layers"])
+        detail = ops["details"]["workers"][row["id"]]
+        self.assertEqual(detail["exclusion_code"], "insufficient_allocatable_memory")
+        self.assertIn("3451", detail["exclusion_reason"])
+        self.assertIn("4403", detail["exclusion_reason"])
+        self.assertEqual(detail.get("allocatable_mib"), 3451.0)
+
+    def test_completed_history_omits_stale_failed_phase_and_last_progress(self):
+        record = {
+            "request_id": "dep-ok",
+            "model": "stories15M-q4_0",
+            "status": "completed",
+            "stage": "READY",
+            "started_at": "2026-12-20T12:00:00Z",
+            "finished_at": "2026-12-20T12:00:05Z",
+            "extra": {
+                "attempts": [
+                    {
+                        "attempt": 1,
+                        "stage": "CONNECTING_WORKERS",
+                        "finished_at": 10.0,
+                    }
+                ]
+            },
+        }
+        summary = dp.history_summary(record)
+        self.assertEqual(summary["status"], "completed")
+        self.assertIsNone(summary["failed_phase"])
+        self.assertIsNone(summary["last_progress"])
+        self.assertIsNone(summary["failure_category"])
+        self.assertIsNone(summary["failed_endpoint"])
+        self.assertIsNone(summary["retry_result"])
+        detail = dp.history_detail(record)
+        self.assertIsNone(detail["failed_phase"])
+        self.assertIsNone(detail["last_progress"])
+
 
 
 if __name__ == "__main__":

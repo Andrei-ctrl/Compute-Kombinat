@@ -609,6 +609,66 @@ def _classify_exclusion(
     }
 
 
+def _mobile_runtime_budget_values(state: Mapping[str, Any]) -> dict[str, Any]:
+    """Return observed mobile overhead/min-reserve policy values, if reported."""
+    overhead: float | None = None
+    min_reserve: float | None = None
+    for container_name in ("placement_preview", "schedule_plan", "memory_accounting"):
+        container = _mapping(state.get(container_name))
+        if not container:
+            continue
+        sources: list[Mapping[str, Any]] = [
+            _mapping(container.get("mobile_rpc_policy")),
+            _mapping(container.get("mobile_policy")),
+            _mapping(container.get("effective_policy")),
+            container,
+        ]
+        for source in sources:
+            if not isinstance(source, Mapping) or not source:
+                continue
+            if overhead is None:
+                for key in ("mobile_worker_overhead_mib", "worker_overhead_mib"):
+                    value = _number(source.get(key))
+                    if value is not None and value > 0:
+                        overhead = float(value)
+                        break
+            if min_reserve is None:
+                for key in ("mobile_min_reserve_mib", "min_reserve_mib"):
+                    value = _number(source.get(key))
+                    if value is not None and value >= 0:
+                        min_reserve = float(value)
+                        break
+            settings = _mapping(source.get("settings"))
+            if settings:
+                if overhead is None:
+                    for key in ("mobile_worker_overhead_mib", "worker_overhead_mib"):
+                        value = _number(settings.get(key))
+                        if value is not None and value > 0:
+                            overhead = float(value)
+                            break
+                if min_reserve is None:
+                    value = _number(settings.get("mobile_min_reserve_mib"))
+                    if value is not None and value >= 0:
+                        min_reserve = float(value)
+    if overhead is None or min_reserve is None:
+        top = _mapping(state.get("mobile_policy"))
+        settings = _mapping(top.get("settings"))
+        if overhead is None:
+            for key in ("mobile_worker_overhead_mib", "worker_overhead_mib"):
+                value = _number(top.get(key) or settings.get(key))
+                if value is not None and value > 0:
+                    overhead = float(value)
+                    break
+        if min_reserve is None:
+            value = _number(settings.get("mobile_min_reserve_mib"))
+            if value is not None and value >= 0:
+                min_reserve = float(value)
+    return {
+        "worker_overhead_mib": overhead,
+        "mobile_min_reserve_mib": min_reserve,
+    }
+
+
 def _mobile_policy_disabled(state: Mapping[str, Any]) -> dict[str, Any]:
     metas: list[Mapping[str, Any]] = []
 
@@ -2913,6 +2973,50 @@ def _collect_context_exclusions(
             if _worker_row_has_exclusion_signal(row):
                 consume_row(row, "worker_row")
 
+        # Current measured mobile budget: a fresh measured/estimated
+        # allocatable value below worker overhead is a precise memory-limited
+        # (or min-reserve) exclusion, even if an older admission monitor still
+        # carries a stale unavailable-telemetry quarantine event. Policy-disabled
+        # mode keeps the explicit mobile_placement_disabled category.
+        if mobile and not serving and not has_selected and not mobile_policy.get("disabled"):
+            budget_telemetry = _telemetry_info(context)
+            allocatable_now = _number(budget_telemetry.get("allocatable_mib"))
+            quality_now = str(budget_telemetry.get("telemetry_quality") or "").strip().lower()
+            if (
+                allocatable_now is not None
+                and quality_now in {"measured", "estimated"}
+                and budget_telemetry.get("stale") is not True
+            ):
+                budget = _mobile_runtime_budget_values(state)
+                overhead = budget.get("worker_overhead_mib")
+                min_reserve = budget.get("mobile_min_reserve_mib") or 0.0
+                if overhead is not None:
+                    remaining = float(allocatable_now) - float(overhead)
+                    if remaining <= 0:
+                        add_candidate(
+                            code_raw="insufficient_allocatable_memory",
+                            reason_raw=(
+                                f"insufficient allocatable memory: allocatable {float(allocatable_now):g} MiB, "
+                                f"worker overhead {float(overhead):g} MiB, deficit {abs(remaining):g} MiB"
+                            ),
+                            source="memory_budget",
+                            priority=_EXCLUSION_PRIORITY["memory_limited"],
+                            force_category="memory_limited",
+                        )
+                    elif float(min_reserve) > 0 and remaining < float(min_reserve):
+                        add_candidate(
+                            code_raw="min_reserve",
+                            reason_raw=(
+                                f"minimum reserve not met: remaining {remaining:g} MiB < "
+                                f"min reserve {float(min_reserve):g} MiB "
+                                f"(allocatable {float(allocatable_now):g} MiB, "
+                                f"worker overhead {float(overhead):g} MiB)"
+                            ),
+                            source="memory_budget",
+                            priority=_EXCLUSION_PRIORITY["min_reserve"],
+                            force_category="min_reserve",
+                        )
+
         # Global mobile placement policy applies to every mobile machine.
         if mobile and mobile_policy.get("disabled"):
             add_candidate(
@@ -4847,6 +4951,17 @@ def _history_failure_fields(
             break
     if load_diagnostics is None and load_sources:
         load_diagnostics = load_sources[0]
+
+    # A normal completed load has no failed phase/progress even though its
+    # attempt records carried live stage names. Preserve failure fields for
+    # successful recovery retries that explicitly recorded retry evidence.
+    if is_success and not is_failed and not is_cancelled:
+        if not any(
+            value not in (None, "", [], {})
+            for value in (retry_full, failed_endpoint_full, failure_category_full)
+        ):
+            failed_phase_full = None
+            last_progress_full = None
 
     if compact:
         failed_phase: Any = _clean_text(failed_phase_full, limit=120)

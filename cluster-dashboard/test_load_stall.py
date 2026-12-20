@@ -849,6 +849,25 @@ class LoadProgressMonitorTests(unittest.TestCase):
         self.assertIsNone(monitor.stop_reason)
         json.dumps(snapshot)
 
+    def test_finish_success_classifies_completed_not_active_slow_transfer(self):
+        monitor = lp.LoadProgressMonitor(
+            clock=self.clock,
+            process_sampler=lambda pid: None,
+            socket_sampler=lambda: {"available": False, "sockets": []},
+            config={"inactivity_timeout_s": 10.0, "stall_replan_retries": 1, "stall_recovery_enabled": True},
+        )
+        monitor.begin_load(deployment_id="dep-ok", model="stories", started_at=1000.0)
+        monitor.record_log_line("0.01.000.000 I HTTP server is listening")
+        snapshot = monitor.finish_success(now=1001.0)
+        self.assertFalse(snapshot["active"])
+        self.assertEqual(snapshot["status"], "succeeded")
+        self.assertEqual(snapshot["stage"], lp._load_lifecycle.STAGE_READY)
+        self.assertEqual(snapshot["classification"]["category"], ls.CATEGORY_SUCCEEDED)
+        self.assertEqual(snapshot["classification"]["label"], "Load completed")
+        self.assertNotEqual(snapshot["classification"]["category"], ls.CATEGORY_ACTIVE_SLOW_TRANSFER)
+        self.assertIsNone(snapshot["final_failure_category"])
+        json.dumps(snapshot)
+
     def test_finish_failure_and_cancel_finalize_classification(self):
         monitor = lp.LoadProgressMonitor(
             clock=self.clock,

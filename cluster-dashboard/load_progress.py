@@ -2759,8 +2759,22 @@ class LoadProgressMonitor:
             self._active = False
             self._status = "succeeded"
             self._finished_at = at
-            classification = self._evaluate_classification_locked(at, store=True)
-            self._classification = _copy_json(classification)
+            self._classification = _copy_json(
+                {
+                    "category": load_stall.CATEGORY_SUCCEEDED,
+                    "label": load_stall.CATEGORY_LABELS.get(
+                        load_stall.CATEGORY_SUCCEEDED, "Load completed"
+                    ),
+                    "reason": "Load completed successfully",
+                    "stalled_endpoint": None,
+                    "evidence": {
+                        "stage": self._stage,
+                        "status": "succeeded",
+                        "log_phase": self._tracker.phase,
+                    },
+                    "at": at,
+                }
+            )
             self._classification_finalized = True
             self._final_failure_category = None
             return self._snapshot_locked(at)
