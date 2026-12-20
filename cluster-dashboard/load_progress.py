@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import inspect
 import math
+from pathlib import Path
 import re
 import threading
 import time
@@ -179,6 +180,11 @@ def _json_safe(value: Any, *, _depth: int = 0) -> Any:
         return str(value)
     if value is None or isinstance(value, (str, bool, int)):
         return value
+    if isinstance(value, Path):
+        # Keep artifact paths portable in API snapshots.  ``str(Path(...))``
+        # uses the host separator on Windows, while dashboard consumers expect
+        # stable POSIX-style paths in persisted evidence.
+        return value.as_posix()
     if isinstance(value, float):
         return value if math.isfinite(value) else None
     if isinstance(value, (bytes, bytearray)):
@@ -2182,8 +2188,13 @@ class LoadProgressMonitor:
             else None
         )
 
-        # Progress: use observed bytes/buffers when present; otherwise label the
-        # stage-derived percentage explicitly and keep observed counters null.
+        # Progress: use observed bytes/buffers when present.  During llama.cpp
+        # RPC buffer allocation there is no per-buffer callback, but the
+        # coordinator process sampler still exposes cumulative file I/O.  Use
+        # that as an explicitly labelled estimate instead of presenting the
+        # fixed stage percentage (55.6% for rpc_buffers) as if it were transfer
+        # progress.
+        coordinator = self._coordinator_snapshot_locked(at, base)
         bytes_completed = metrics.get("bytes_completed")
         bytes_total = metrics.get("bytes_total")
         buffers_completed = metrics.get("buffers_completed")
@@ -2208,6 +2219,22 @@ class LoadProgressMonitor:
                 max(0.0, min(100.0, (buffers_completed / buffers_total) * 100.0)), 1
             )
             progress_source = "observed_buffers"
+        elif (
+            isinstance(coordinator.get("read_bytes"), int)
+            and coordinator.get("read_bytes", 0) >= 0
+        ):
+            model_path = base.get("model_path") or self._model_path
+            try:
+                model_size = Path(str(model_path)).stat().st_size if model_path else 0
+            except (OSError, TypeError, ValueError):
+                model_size = 0
+            if model_size > 0:
+                bytes_completed = int(coordinator["read_bytes"])
+                bytes_total = int(model_size)
+                progress_pct = round(
+                    max(0.0, min(100.0, (bytes_completed / bytes_total) * 100.0)), 1
+                )
+                progress_source = "process_io_estimate"
         elif normalized_stage:
             fraction = _load_lifecycle.stage_progress(normalized_stage)
             if fraction is not None:
@@ -2217,7 +2244,6 @@ class LoadProgressMonitor:
             round(progress_pct / 100.0, 4) if progress_pct is not None else None
         )
 
-        coordinator = self._coordinator_snapshot_locked(at, base)
         endpoint_rows = self._endpoint_rows_locked(at, last_progress_at)
         # Build disk evidence from the latest observed process state.
         disk_evidence: dict[str, Any] | None = None
@@ -2335,8 +2361,13 @@ class LoadProgressMonitor:
                 "observed_at": coordinator.get("sampled_at"),
             },
             "bytes_progress": {
-                "source": "observed" if isinstance(bytes_completed, int) and isinstance(bytes_total, int) else "unavailable",
-                "observed": bool(isinstance(bytes_completed, int) and isinstance(bytes_total, int)),
+                "source": (
+                    "observed"
+                    if progress_source == "observed_bytes"
+                    else ("process_io_estimate" if progress_source == "process_io_estimate" else "unavailable")
+                ),
+                "observed": progress_source == "observed_bytes",
+                "estimated": progress_source == "process_io_estimate",
             },
             "buffers_progress": {
                 "source": "observed" if isinstance(buffers_completed, int) and isinstance(buffers_total, int) else "unavailable",
@@ -2643,10 +2674,18 @@ class LoadProgressMonitor:
             "coordinator": coordinator,
             "error": base.get("error"),
             "error_kind": base.get("error_kind"),
-            "progress_pct": self._snapshot_progress_pct_locked(stage, metrics),
-            "progress_source": self._snapshot_progress_source_locked(stage, metrics),
-            "bytes_completed": metrics.get("bytes_completed"),
-            "bytes_total": metrics.get("bytes_total"),
+            "progress_pct": self._snapshot_progress_pct_locked(stage, metrics, coordinator),
+            "progress_source": self._snapshot_progress_source_locked(stage, metrics, coordinator),
+            "bytes_completed": (
+                metrics.get("bytes_completed")
+                if isinstance(metrics.get("bytes_completed"), int)
+                else self._process_io_bytes_locked(coordinator)[0]
+            ),
+            "bytes_total": (
+                metrics.get("bytes_total")
+                if isinstance(metrics.get("bytes_total"), int)
+                else self._process_io_bytes_locked(coordinator)[1]
+            ),
             "buffers_completed": metrics.get("buffers_completed"),
             "buffers_total": metrics.get("buffers_total"),
             "inactivity_timeout_s": self._config["inactivity_timeout_s"],
@@ -2671,8 +2710,29 @@ class LoadProgressMonitor:
             evidence.update(dict(overrides))
         return evidence
 
+    def _process_io_bytes_locked(
+        self, coordinator: Mapping[str, Any] | None
+    ) -> tuple[int | None, int | None]:
+        if not isinstance(coordinator, Mapping):
+            return None, None
+        read_bytes = coordinator.get("read_bytes")
+        if not isinstance(read_bytes, int) or read_bytes < 0:
+            return None, None
+        base = self._tracker.snapshot()
+        model_path = base.get("model_path") or self._model_path
+        try:
+            model_size = Path(str(model_path)).stat().st_size if model_path else 0
+        except (OSError, TypeError, ValueError):
+            model_size = 0
+        if model_size <= 0:
+            return None, None
+        return int(read_bytes), int(model_size)
+
     def _snapshot_progress_pct_locked(
-        self, stage: str | None, metrics: Mapping[str, Any]
+        self,
+        stage: str | None,
+        metrics: Mapping[str, Any],
+        coordinator: Mapping[str, Any] | None = None,
     ) -> float | None:
         bytes_completed = metrics.get("bytes_completed")
         bytes_total = metrics.get("bytes_total")
@@ -2682,6 +2742,9 @@ class LoadProgressMonitor:
         buffers_total = metrics.get("buffers_total")
         if isinstance(buffers_completed, int) and isinstance(buffers_total, int) and buffers_total > 0:
             return round(max(0.0, min(100.0, (buffers_completed / buffers_total) * 100.0)), 1)
+        io_completed, io_total = self._process_io_bytes_locked(coordinator)
+        if io_completed is not None and io_total:
+            return round(max(0.0, min(100.0, (io_completed / io_total) * 100.0)), 1)
         normalized = _load_lifecycle.normalize_stage(stage) if stage else None
         if normalized:
             fraction = _load_lifecycle.stage_progress(normalized)
@@ -2690,12 +2753,18 @@ class LoadProgressMonitor:
         return None
 
     def _snapshot_progress_source_locked(
-        self, stage: str | None, metrics: Mapping[str, Any]
+        self,
+        stage: str | None,
+        metrics: Mapping[str, Any],
+        coordinator: Mapping[str, Any] | None = None,
     ) -> str:
         if isinstance(metrics.get("bytes_completed"), int) and isinstance(metrics.get("bytes_total"), int):
             return "observed_bytes"
         if isinstance(metrics.get("buffers_completed"), int) and isinstance(metrics.get("buffers_total"), int):
             return "observed_buffers"
+        io_completed, io_total = self._process_io_bytes_locked(coordinator)
+        if io_completed is not None and io_total:
+            return "process_io_estimate"
         normalized = _load_lifecycle.normalize_stage(stage) if stage else None
         if normalized and _load_lifecycle.stage_progress(normalized) is not None:
             return "stage_estimate"

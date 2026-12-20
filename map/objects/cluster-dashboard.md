@@ -116,6 +116,11 @@ The dashboard is the coordination boundary: it turns worker observations into sa
   run a short inference canary after placement verification, and only enter
   `READY` after the canary succeeds. Deployment history records request IDs,
   stages, placement verification, and verified actual layers.
+- `load_progress.py` reports cumulative coordinator file I/O as an explicitly
+  labelled `process_io_estimate` when llama.cpp exposes no per-buffer counters;
+  the dashboard must not present the fixed `rpc_buffers` stage estimate as
+  transfer progress. Placement preview remains RPC-slot-level while Operations
+  owns one row per physical machine.
 - `cluster-dashboard/layer_split.py::classify` recognizes configured server and
   PC endpoints so CPU/GPU pool kinds stay consistent between preview,
   accounting, and launch admission.

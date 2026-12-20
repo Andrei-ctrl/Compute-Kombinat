@@ -3707,6 +3707,16 @@ function workerRowStatusInfo(data,row,mobile){
   let stateLabel=compactWorkerStateLabel(w,m,data)
     .replace(/^RPC worker ready$/i,'RPC ready')
     .replace(/^RPC worker unavailable$/i,'RPC unavailable');
+  // A physical worker can carry a stale inventory exclusion while the current
+  // placement already assigns it layers.  The allocation is authoritative for
+  // this compact status cell: never show a planned/serving worker as
+  // `Excluded`; keep the detailed qualification reason in the drawer.
+  if(!mobileInfo.mobile && /^(excluded|not selected|unscheduled)$/i.test(stateLabel)){
+    const planned=workerPlannedAllocation(row,data);
+    const active=m.serving===true||w.serving===true||d.serving===true;
+    if(active) stateLabel='Serving';
+    else if(planned&&planned.total!=null&&Number(planned.total)>0) stateLabel='Planned';
+  }
   if(mobileInfo.mobile&&mobileInfo.planned&&!serving) stateLabel='Planned';
   if(mobileInfo.mobile&&!mobileInfo.planned&&!serving&&!stateLabel) stateLabel='Candidate';
   return {excluded:false,stateLabel:stateLabel||'State not reported',category:'',reason:'',serving:serving,detail:serving?'Serving':''};
@@ -4945,7 +4955,10 @@ function previewCollectDevices(preview,plan,data){
   addList(data&&data.memory_accounting&&data.memory_accounting.endpoints,false);
   addList(data&&data.memory_accounting&&data.memory_accounting.mobile_candidates,false);
   addList(data&&data.memory_accounting&&data.memory_accounting.excluded,true);
-  addList(data&&data.machines,false);
+  // `data&&data.machines` is the physical-device inventory.  Placement rows above
+  // already contain the RPC slots, so adding the inventory here creates a
+  // second set of alias rows (127.0.0.1:50053 + cluster-server, etc.).  Keep
+  // physical machines in Operations only; the preview is strictly slot-level.
   addList(data&&data.excluded_devices,true);
   return entries;
 }
