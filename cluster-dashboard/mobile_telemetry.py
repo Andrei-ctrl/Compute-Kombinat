@@ -36,6 +36,12 @@ QUALITY_UNAVAILABLE = "unavailable"
 VALID_QUALITIES = frozenset(
     {QUALITY_MEASURED, QUALITY_ESTIMATED, QUALITY_STALE, QUALITY_UNAVAILABLE}
 )
+# Mobile allocatable sources that are already worker-side model budgets rather
+# than raw system-available RAM.  The coordinator must not subtract the
+# historical fixed worker-overhead estimate from these values again.
+POST_OVERHEAD_ALLOCATABLE_SOURCES = frozenset(
+    {"mdns_txt_alloc", "mdns_txt_ios_usable_ram"}
+)
 
 DEFAULT_TELEMETRY_TTL_S = 45.0
 TELEMETRY_TTL_ENV_KEYS = (
@@ -326,6 +332,11 @@ def memory_contract(
             if row.get("stale") is True or stored.get("stale") is True:
                 quality = QUALITY_STALE
             allocatable = _nonneg(stored.get("allocatable_memory"))
+            stored_basis_source = str(
+                stored.get("allocatable_basis_source")
+                or stored.get("memory_basis_source")
+                or ""
+            )
             basis = str(stored.get("allocatable_basis") or ("explicit_alloc" if allocatable is not None else "none"))
             if quality in {QUALITY_STALE, QUALITY_UNAVAILABLE}:
                 capacity = 0.0
@@ -366,7 +377,7 @@ def memory_contract(
                 "allocatable_memory_mib": allocatable,
                 "allocatable_includes_worker_overhead": bool(
                     stored.get("allocatable_includes_worker_overhead", False)
-                    or stored.get("allocatable_basis_source") == "mdns_txt_alloc"
+                    or stored_basis_source in POST_OVERHEAD_ALLOCATABLE_SOURCES
                 ),
             }
             return out
@@ -375,14 +386,16 @@ def memory_contract(
     available, available_source, _ = _first_from_chain(chain, _AVAILABLE_KEYS)
     alloc_explicit, alloc_source, _ = _first_from_chain(chain, _ALLOC_KEYS)
     alloc_source_hint: str | None = None
+    container_includes_overhead = False
     for _label, _container in chain:
-        for _key in ("allocatable_mib_source", "allocatable_source", "memory_basis_source"):
-            _raw_source = _container.get(_key)
-            if _raw_source is not None and str(_raw_source).strip():
-                alloc_source_hint = str(_raw_source).strip()
-                break
-        if alloc_source_hint:
-            break
+        if _container.get("allocatable_includes_worker_overhead") is True:
+            container_includes_overhead = True
+        if alloc_source_hint is None:
+            for _key in ("allocatable_mib_source", "allocatable_source", "memory_basis_source"):
+                _raw_source = _container.get(_key)
+                if _raw_source is not None and str(_raw_source).strip():
+                    alloc_source_hint = str(_raw_source).strip()
+                    break
     rss, rss_source, _ = _first_from_chain(chain, _RSS_KEYS)
     native, native_source, _ = _first_from_chain(chain, _NATIVE_KEYS)
     cache, cache_source, _ = _first_from_chain(chain, _CACHE_KEYS)
@@ -488,10 +501,9 @@ def memory_contract(
         "worker_backend_cache_mib": cache,
         "allocatable_memory_mib": allocatable,
         "allocatable_includes_worker_overhead": bool(
-            row.get("allocatable_includes_worker_overhead", False)
-            if isinstance(row, Mapping)
-            else False
-        ) or basis_source == "mdns_txt_alloc",
+            container_includes_overhead
+            or basis_source in POST_OVERHEAD_ALLOCATABLE_SOURCES
+        ),
     }
 
 
@@ -511,6 +523,7 @@ def contract_flat_fields(contract: Mapping[str, Any] | None) -> dict[str, Any]:
         "telemetry_quality_reason",
         "allocatable_basis",
         "allocatable_basis_source",
+        "allocatable_includes_worker_overhead",
         "age_s",
         "reserve_mib",
     )
@@ -519,6 +532,7 @@ def contract_flat_fields(contract: Mapping[str, Any] | None) -> dict[str, Any]:
 
 __all__ = [
     "DEFAULT_TELEMETRY_TTL_S",
+    "POST_OVERHEAD_ALLOCATABLE_SOURCES",
     "QUALITY_ESTIMATED",
     "QUALITY_MEASURED",
     "QUALITY_STALE",

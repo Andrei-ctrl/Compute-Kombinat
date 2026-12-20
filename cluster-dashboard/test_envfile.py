@@ -40,6 +40,25 @@ class EnvFileTests(unittest.TestCase):
                 envfile.load_env()
                 self.assertEqual(os.environ["LLAMA_FLASH_ATTN"], "auto")
 
+    def test_runtime_env_is_loaded_before_dotenv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "runtime.env").write_text(
+                "COMPUTE_KOMBINAT_MOBILE_MIN_LAYER_SHARE=0.05\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(envfile, "_LOADED", False), mock.patch.object(
+                envfile, "Path", side_effect=lambda _path: root / "envfile.py"
+            ), mock.patch.dict(
+                os.environ,
+                {"COMPUTE_KOMBINAT_MOBILE_MIN_LAYER_SHARE": ""},
+                clear=False,
+            ):
+                envfile.load_env()
+                self.assertEqual(
+                    os.environ["COMPUTE_KOMBINAT_MOBILE_MIN_LAYER_SHARE"], "0.05"
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

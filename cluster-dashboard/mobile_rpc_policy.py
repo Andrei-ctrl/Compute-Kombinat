@@ -344,7 +344,12 @@ def _parse_min_layer_share(raw: str) -> tuple[float | None, bool]:
 def _configured_min_layer_share(
     environ: Mapping[str, Any] | None = None,
 ) -> tuple[float | None, str]:
-    """Return (configured_share_or_None, source_label)."""
+    """Return (configured_share_or_None, source_label).
+
+    Environment keys take precedence; an unset environment can use the
+    persistent dashboard policy setting ``mobile_min_layer_share``. Without
+    either override the built-in 15%/10% defaults apply.
+    """
     for key in MIN_SHARE_ENV_KEYS:
         raw = _env_get(environ, key)
         if raw:
@@ -354,6 +359,14 @@ def _configured_min_layer_share(
             if clamped:
                 return parsed, f"{key}:clamped_to_{parsed:.4g}"
             return parsed, key
+    settings = mobile_policy.policy_settings(environ)
+    stored = settings.get("mobile_min_layer_share")
+    if stored is not None:
+        parsed, clamped = _parse_min_layer_share(str(stored))
+        if parsed is not None:
+            if clamped:
+                return parsed, f"mobile_policy:mobile_min_layer_share:clamped_to_{parsed:.4g}"
+            return parsed, "mobile_policy:mobile_min_layer_share"
     return None, ""
 
 
@@ -694,12 +707,14 @@ def mobile_admission_budget(
         overhead_margin_mib=margin_setting,
         now=now,
     )
-    # An explicit PrivateLM ``alloc`` advertisement is already post-reserve
-    # model capacity.  Applying the historical worker overhead again would
-    # double-subtract the same memory and incorrectly exclude current phones.
+    # An explicit PrivateLM ``alloc`` advertisement (or the iOS worker's
+    # usable-``ram`` contract) is already post-reserve model capacity.
+    # Applying the historical worker overhead again would double-subtract the
+    # same memory and incorrectly exclude current phones.
     alloc_includes_overhead = bool(
         contract.get("allocatable_includes_worker_overhead")
-        or contract.get("allocatable_basis_source") == "mdns_txt_alloc"
+        or contract.get("allocatable_basis_source")
+        in mobile_telemetry.POST_OVERHEAD_ALLOCATABLE_SOURCES
     )
     reported_peak_overhead = float(overhead.get("peak_overhead_mib") or 0.0)
     reported_effective_overhead = float(overhead.get("worker_overhead_mib") or 0.0)

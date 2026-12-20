@@ -130,7 +130,10 @@ INT_SETTINGS = frozenset({"mobile_canary_context"})
 STRING_SETTINGS = frozenset(
     {"mobile_canary_size", "mobile_canary_unit", "mobile_canary_model"}
 )
-KNOWN_SETTINGS = frozenset(DEFAULTS)
+# Optional operator override for the per-phone minimum layer share.  Leaving
+# it unset keeps the built-in 15% (1-2 phones) / 10% (3+ phones) defaults.
+OPTIONAL_SETTINGS = frozenset({"mobile_min_layer_share"})
+KNOWN_SETTINGS = frozenset(DEFAULTS) | OPTIONAL_SETTINGS
 
 _TRUTHY = frozenset({"1", "true", "yes", "y", "on", "enable", "enabled", "allow", "allowed"})
 _FALSEY = frozenset({"0", "false", "no", "n", "off", "disable", "disabled", "deny", "denied"})
@@ -196,7 +199,7 @@ def _coerce_stored(key: str, value: Any) -> Any:
         if isinstance(value, (int, float)):
             return bool(value)
         raise ValueError(f"{key} must be boolean")
-    if key in SHARE_SETTINGS:
+    if key in SHARE_SETTINGS or key in OPTIONAL_SETTINGS:
         return _parse_share(value, key)
     if key in INT_SETTINGS:
         if isinstance(value, bool) or not isinstance(value, (int, float, str)):

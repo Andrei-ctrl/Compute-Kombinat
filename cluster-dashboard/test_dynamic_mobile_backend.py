@@ -152,6 +152,92 @@ class TelemetryContractTests(unittest.TestCase):
         self.assertEqual(budget["reported_mobile_worker_overhead_mib"], 4403.0)
         self.assertAlmostEqual(budget["usable_mib"], 3451.0, places=2)
 
+    def test_ios_usable_ram_txt_is_post_overhead_capacity(self):
+        txt = {
+            "id": "worker-iphone",
+            "ram": "2917",
+            "total": "5688",
+            "bw": "28.8",
+            "model": "iPhone",
+            "backends": "cpu,metal,rpc",
+            "proto": "12.0.0",
+        }
+        records = [
+            {"name": "_privatelm._tcp.local", "type": mdns_discovery._TYPE_PTR, "target": "PrivateLM iPhone._privatelm._tcp.local"},
+            {"name": "PrivateLM iPhone._privatelm._tcp.local", "type": mdns_discovery._TYPE_SRV, "target": "iPhone.local", "port": 50052},
+            {"name": "PrivateLM iPhone._privatelm._tcp.local", "type": mdns_discovery._TYPE_TXT, "txt": txt},
+            {"name": "iPhone.local", "type": mdns_discovery._TYPE_A, "address": "192.168.250.8"},
+        ]
+        service = mdns_discovery.records_to_services(records)[0]
+        self.assertEqual(service["allocatable_mib"], 2917.0)
+        self.assertEqual(service["allocatable_mib_source"], "mdns_txt_ios_usable_ram")
+        self.assertTrue(service["allocatable_includes_worker_overhead"])
+        self.assertEqual(service["telemetry_quality"], "estimated")
+        contract = mobile_telemetry.memory_contract(service)
+        self.assertEqual(contract["allocatable_memory"], 2917.0)
+        self.assertEqual(contract["allocatable_basis_source"], "mdns_txt_ios_usable_ram")
+        self.assertTrue(contract["allocatable_includes_worker_overhead"])
+        budget = mobile_rpc_policy.mobile_admission_budget(
+            service,
+            kv_mib=0.0,
+            compute_buffers_mib=192.0,
+            rpc_overhead_mib=128.0,
+            safety_margin_mib=768.0,
+            now=time.time(),
+        )
+        self.assertEqual(budget["excluded_code"], "", budget["excluded_reason"])
+        self.assertTrue(budget["allocatable_includes_worker_overhead"])
+        self.assertEqual(budget["mobile_worker_overhead_mib"], 0.0)
+        self.assertEqual(budget["reported_mobile_worker_overhead_mib"], 4403.0)
+        self.assertAlmostEqual(budget["usable_mib"], 2917.0 - 768.0 - 192.0 - 128.0, places=2)
+
+        # Android raw ``ram`` without an explicit ``alloc`` remains raw
+        # available memory (not post-overhead capacity).
+        android_txt = dict(txt, model="SM-G973F", backends="cpu,rpc")
+        android_records = [
+            {
+                **record,
+                "target": str(record.get("target") or "").replace("iPhone", "SM-G973F"),
+                "txt": android_txt if record["type"] == mdns_discovery._TYPE_TXT else record.get("txt"),
+            }
+            for record in records
+        ]
+        android_records[0]["target"] = "PrivateLM SM-G973F._privatelm._tcp.local"
+        android_records[1]["name"] = "PrivateLM SM-G973F._privatelm._tcp.local"
+        android_records[1]["target"] = "Android.local"
+        android_records[2]["name"] = "PrivateLM SM-G973F._privatelm._tcp.local"
+        android_records[3]["name"] = "Android.local"
+        android_service = mdns_discovery.records_to_services(android_records)[0]
+        self.assertIsNone(android_service["allocatable_mib"])
+        self.assertFalse(android_service["allocatable_includes_worker_overhead"])
+
+    def test_persistent_min_layer_share_override_and_env_precedence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with _tmp_env(tmp):
+                settings, ok = mobile_policy.update_policy_settings(
+                    {"mobile_min_layer_share": 0.05}
+                )
+                self.assertTrue(ok)
+                self.assertEqual(settings["mobile_min_layer_share"], 0.05)
+                self.assertEqual(mobile_rpc_policy.mobile_min_layer_share(3), 0.05)
+                self.assertEqual(
+                    mobile_rpc_policy.mobile_min_layer_share_source(3),
+                    "mobile_policy:mobile_min_layer_share",
+                )
+                self.assertEqual(
+                    mobile_rpc_policy.mobile_min_layer_share_layers(3, 40), 2
+                )
+                with mock.patch.dict(
+                    os.environ, {"MOBILE_MIN_LAYER_SHARE": "25%"}
+                ):
+                    self.assertEqual(
+                        mobile_rpc_policy.mobile_min_layer_share(3), 0.25
+                    )
+                    self.assertEqual(
+                        mobile_rpc_policy.mobile_min_layer_share_source(3),
+                        "MOBILE_MIN_LAYER_SHARE",
+                    )
+
     def test_mdns_txt_parses_alloc_reserve_rss_native_and_cache(self):
         txt = {
             "id": "worker-s10",

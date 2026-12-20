@@ -215,7 +215,7 @@ def records_to_services(
         short_name = display_instance[: -(len(service_type.rstrip(".")) + 1)] if display_instance.lower().endswith("." + service_suffix) else display_instance
         ram_mb = _number(txt_values, "ram", "availableram", "available_ram", "memory_available_mib")
         total_mb = _number(txt_values, "total", "ramtotal", "total_ram", "memory_total_mib")
-        allocatable_mb = _number(
+        explicit_alloc_mb = _number(
             txt_values,
             "alloc",
             "allocatable",
@@ -224,9 +224,39 @@ def records_to_services(
             "allocatable_ram_mib",
             "allocatable_memory_mib",
         )
-        # PrivateLM's ``alloc`` advertisement is already the budget available
-        # to a model after the worker has reserved its own memory.  Preserve
-        # this explicitly so the coordinator does not subtract the historical
+        allocatable_source = "mdns_txt_alloc" if explicit_alloc_mb is not None else None
+        allocatable_mb = explicit_alloc_mb
+        # The current iOS PrivateLM worker computes ``ram`` from
+        # ``usableMemoryMb() = min(os_proc_available_memory(),
+        # metal_worker_set_limit)``; unlike Android's system-wide MemAvailable
+        # it is already a worker-usable model budget and it does not advertise
+        # a separate ``alloc`` TXT key yet.  Recognize that explicit iOS
+        # advertisement so the conservative historical Android overhead is not
+        # subtracted a second time.  Android ``ram`` stays raw-available unless
+        # the new build advertises an explicit ``alloc`` value.
+        identity_text = " ".join(
+            str(value or "")
+            for value in (
+                txt_values.get("model"),
+                display_instance,
+                short_name,
+                host,
+            )
+        ).lower()
+        ios_worker = any(
+            token in identity_text for token in ("iphone", "ipad", "ios")
+        )
+        if (
+            allocatable_mb is None
+            and ram_mb is not None
+            and ios_worker
+        ):
+            allocatable_mb = float(ram_mb)
+            allocatable_source = "mdns_txt_ios_usable_ram"
+        # PrivateLM's ``alloc`` advertisement (and the iOS worker's usable
+        # ``ram`` contract above) is already the budget available to a model
+        # after the worker has accounted for its own memory.  Preserve this
+        # explicitly so the coordinator does not subtract the historical
         # worker-overhead estimate a second time.
         alloc_overhead_flag = (
             txt_values.get("alloc_includes_worker_overhead")
@@ -294,7 +324,7 @@ def records_to_services(
                 "allocatable_mib": allocatable_mb,
                 "alloc_mib": allocatable_mb,
                 "allocatable_memory_mib": allocatable_mb,
-                "allocatable_mib_source": "mdns_txt_alloc" if allocatable_mb is not None else None,
+                "allocatable_mib_source": allocatable_source,
                 "allocatable_includes_worker_overhead": alloc_includes_overhead,
                 "reserve_mib": reserve_mb,
                 "rss_mib": rss_mb,
@@ -307,8 +337,12 @@ def records_to_services(
                 "system_available_memory_mib": ram_mb,
                 "telemetry_quality": (
                     "measured"
-                    if allocatable_mb is not None
-                    else ("estimated" if ram_mb is not None else "unavailable")
+                    if explicit_alloc_mb is not None
+                    else (
+                        "estimated"
+                        if (ram_mb is not None or allocatable_mb is not None)
+                        else "unavailable"
+                    )
                 ),
                 "ram_mb": int(ram_mb) if ram_mb is not None else None,
                 "total_ram_mb": int(total_mb) if total_mb is not None else None,

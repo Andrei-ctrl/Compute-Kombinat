@@ -5645,7 +5645,37 @@ def refresh_rpc(
 
     with _lock:
         if devices:
-            _cache["rpc"] = devices
+            cache_devices = list(devices)
+            if scope in {"core", SERVER_ONLY_PROFILE_NAME}:
+                # A scoped refresh (for example the core profile used for a
+                # baseline deployment) only probed its own endpoints. Preserve
+                # cached rows for other endpoints (qualified mobile standby
+                # workers, sibling profiles) so the global inventory and
+                # replacement previews do not lose them.
+                scoped_endpoints = {
+                    _normalized_endpoint(str(ep))
+                    for ep in endpoints
+                    if str(ep or "").strip()
+                }
+                existing_endpoints = {
+                    _normalized_endpoint(str(row.get("endpoint") or ""))
+                    for row in cache_devices
+                    if isinstance(row, Mapping)
+                }
+                for cached_row in list(_cache.get("rpc") or []):
+                    if not isinstance(cached_row, Mapping):
+                        continue
+                    cached_endpoint = _normalized_endpoint(
+                        str(cached_row.get("endpoint") or "")
+                    )
+                    if (
+                        cached_endpoint
+                        and cached_endpoint not in scoped_endpoints
+                        and cached_endpoint not in existing_endpoints
+                    ):
+                        cache_devices.append(dict(cached_row))
+                        existing_endpoints.add(cached_endpoint)
+            _cache["rpc"] = cache_devices
             _cache["rpc_at"] = time.time()
             if did_probe and probed:
                 _cache["rpc_observed_at"] = time.time()

@@ -46,6 +46,45 @@ class LiveRefreshScopeTests(unittest.TestCase):
             server.get_core_profile().rpc_csv(),
         )
 
+    def test_core_refresh_preserves_cached_non_core_worker_rows(self):
+        core_device = {
+            "id": "RPC0",
+            "endpoint": "192.168.250.3:50052",
+            "kind": "gpu",
+            "total_mib": 2047,
+            "free_mib": 1600,
+        }
+        cached_phone = {
+            "id": "RPC5",
+            "endpoint": "192.168.250.16:50052",
+            "kind": "phone",
+            "mobile": True,
+            "total_mib": 7072,
+            "free_mib": 3493,
+            "allocatable_mib": 2469.0,
+        }
+        with server._lock:
+            server._cache["rpc"] = [cached_phone]
+            server._cache["rpc_at"] = 0.0
+            server._cache["live"] = []
+        with (
+            mock.patch.object(
+                server,
+                "_list_rpc_devices_resilient",
+                return_value=[core_device],
+            ),
+        ):
+            result = server.refresh_rpc(force=True, scope="core")
+        self.assertEqual([row["endpoint"] for row in result], ["192.168.250.3:50052"])
+        with server._lock:
+            cached_endpoints = {
+                row["endpoint"] for row in server._cache["rpc"]
+            }
+        self.assertEqual(
+            cached_endpoints,
+            {"192.168.250.3:50052", "192.168.250.16:50052"},
+        )
+
     def test_core_discovery_uses_only_named_profile_endpoints(self):
         rows = [
             {
