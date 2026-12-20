@@ -475,10 +475,12 @@ class UiMobilePlacementContractTests(unittest.TestCase):
             "data&&data.memory_accounting&&data.memory_accounting.endpoints",
             "data&&data.memory_accounting&&data.memory_accounting.mobile_candidates",
             "data&&data.mobile_placement&&data.mobile_placement.devices",
-            "data&&data.machines",
             "preview&&preview.mobile_placement&&preview.mobile_placement.devices",
         ):
             self.assertIn(key, collect)
+        # Physical machine inventory belongs to Operations, not the placement
+        # preview; including it duplicates RPC slots and stale status rows.
+        self.assertNotIn("data&&data.machines", collect)
         self.assertIn("llama.placement_match===false", actual)
         self.assertIn("actualUnverified?'Not measured (unverified)'", row + " ")
         self.assertIn("Not measured", self._function_body("mobileActualInfo"))
