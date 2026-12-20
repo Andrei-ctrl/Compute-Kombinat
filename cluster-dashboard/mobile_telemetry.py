@@ -364,12 +364,25 @@ def memory_contract(
                 "worker_native_allocations_mib": _nonneg(stored.get("worker_native_allocations")),
                 "worker_backend_cache_mib": _nonneg(stored.get("worker_backend_cache")),
                 "allocatable_memory_mib": allocatable,
+                "allocatable_includes_worker_overhead": bool(
+                    stored.get("allocatable_includes_worker_overhead", False)
+                    or stored.get("allocatable_basis_source") == "mdns_txt_alloc"
+                ),
             }
             return out
     chain = _container_chain(row)
     physical, physical_source, _ = _first_from_chain(chain, _PHYSICAL_KEYS)
     available, available_source, _ = _first_from_chain(chain, _AVAILABLE_KEYS)
     alloc_explicit, alloc_source, _ = _first_from_chain(chain, _ALLOC_KEYS)
+    alloc_source_hint: str | None = None
+    for _label, _container in chain:
+        for _key in ("allocatable_mib_source", "allocatable_source", "memory_basis_source"):
+            _raw_source = _container.get(_key)
+            if _raw_source is not None and str(_raw_source).strip():
+                alloc_source_hint = str(_raw_source).strip()
+                break
+        if alloc_source_hint:
+            break
     rss, rss_source, _ = _first_from_chain(chain, _RSS_KEYS)
     native, native_source, _ = _first_from_chain(chain, _NATIVE_KEYS)
     cache, cache_source, _ = _first_from_chain(chain, _CACHE_KEYS)
@@ -394,7 +407,7 @@ def memory_contract(
     if alloc_explicit is not None:
         allocatable = float(alloc_explicit)
         basis = "explicit_alloc"
-        basis_source = alloc_source or "row.allocatable_mib"
+        basis_source = str(alloc_source_hint or alloc_source or "row.allocatable_mib")
         quality = explicit_quality or QUALITY_MEASURED
     elif available is not None and available > 0:
         allocatable = float(available)
@@ -474,6 +487,11 @@ def memory_contract(
         "worker_native_allocations_mib": native,
         "worker_backend_cache_mib": cache,
         "allocatable_memory_mib": allocatable,
+        "allocatable_includes_worker_overhead": bool(
+            row.get("allocatable_includes_worker_overhead", False)
+            if isinstance(row, Mapping)
+            else False
+        ) or basis_source == "mdns_txt_alloc",
     }
 
 

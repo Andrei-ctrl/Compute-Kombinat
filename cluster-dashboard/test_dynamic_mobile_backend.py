@@ -141,6 +141,17 @@ class FakeHandler:
 
 
 class TelemetryContractTests(unittest.TestCase):
+    def test_explicit_mdns_alloc_is_post_overhead_model_budget(self):
+        phone = _phone(
+            allocatable=3451.0,
+            allocatable_mib_source="mdns_txt_alloc",
+        )
+        budget = mobile_rpc_policy.mobile_admission_budget(phone)
+        self.assertTrue(budget["allocatable_includes_worker_overhead"])
+        self.assertEqual(budget["mobile_worker_overhead_mib"], 0.0)
+        self.assertEqual(budget["reported_mobile_worker_overhead_mib"], 4403.0)
+        self.assertAlmostEqual(budget["usable_mib"], 3451.0, places=2)
+
     def test_mdns_txt_parses_alloc_reserve_rss_native_and_cache(self):
         txt = {
             "id": "worker-s10",

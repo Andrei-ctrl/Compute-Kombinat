@@ -694,9 +694,23 @@ def mobile_admission_budget(
         overhead_margin_mib=margin_setting,
         now=now,
     )
+    # An explicit PrivateLM ``alloc`` advertisement is already post-reserve
+    # model capacity.  Applying the historical worker overhead again would
+    # double-subtract the same memory and incorrectly exclude current phones.
+    alloc_includes_overhead = bool(
+        contract.get("allocatable_includes_worker_overhead")
+        or contract.get("allocatable_basis_source") == "mdns_txt_alloc"
+    )
+    reported_peak_overhead = float(overhead.get("peak_overhead_mib") or 0.0)
+    reported_effective_overhead = float(overhead.get("worker_overhead_mib") or 0.0)
+    applied_peak_overhead = 0.0 if alloc_includes_overhead else reported_peak_overhead
+    applied_effective_overhead = 0.0 if alloc_includes_overhead else reported_effective_overhead
     reserves = {
-        "peak_worker_overhead_mib": float(overhead.get("peak_overhead_mib") or 0.0),
-        "mobile_worker_overhead_mib": float(overhead.get("worker_overhead_mib") or 0.0),
+        "peak_worker_overhead_mib": applied_peak_overhead,
+        "mobile_worker_overhead_mib": applied_effective_overhead,
+        "reported_peak_worker_overhead_mib": reported_peak_overhead,
+        "reported_mobile_worker_overhead_mib": reported_effective_overhead,
+        "allocatable_includes_worker_overhead": alloc_includes_overhead,
         "overhead_margin_mib": float(overhead.get("overhead_margin_mib") or 0.0),
         "safety_reserve_mib": float(safety_margin_mib or 0.0),
         "kv_reserve_mib": float(kv_mib or 0.0),
@@ -768,7 +782,7 @@ def mobile_admission_budget(
                 "insufficient allocatable memory: "
                 f"allocatable {allocatable_value:.1f} MiB, reserves "
                 f"{reserves['reserves_total_mib']:.1f} MiB "
-                f"(peak mobile worker overhead {reserves['peak_worker_overhead_mib']:.0f} MiB, "
+                f"(applied mobile worker overhead {reserves['mobile_worker_overhead_mib']:.0f} MiB, "
                 f"margin {reserves['overhead_margin_mib']:.0f} MiB, "
                 f"safety {reserves['safety_reserve_mib']:.0f} MiB, "
                 f"kv {reserves['kv_reserve_mib']:.0f} MiB, "
@@ -810,6 +824,9 @@ def mobile_admission_budget(
         "reserves": reserves,
         "peak_worker_overhead_mib": reserves["peak_worker_overhead_mib"],
         "mobile_worker_overhead_mib": reserves["mobile_worker_overhead_mib"],
+        "reported_peak_worker_overhead_mib": reserves["reported_peak_worker_overhead_mib"],
+        "reported_mobile_worker_overhead_mib": reserves["reported_mobile_worker_overhead_mib"],
+        "allocatable_includes_worker_overhead": reserves["allocatable_includes_worker_overhead"],
         "overhead_margin_mib": reserves["overhead_margin_mib"],
         "mobile_worker_overhead_source": overhead.get("overhead_source") or "",
         "overhead_source": overhead.get("overhead_source") or "",

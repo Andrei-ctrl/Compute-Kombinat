@@ -1815,6 +1815,10 @@ def _telemetry_info(context: _Context) -> dict[str, Any]:
         telemetry_observed_at = _first_field(context, "telemetry_observed_at", "last_seen")
     allocatable = _first_field(context, "allocatable_mib")
     allocatable_source = _first_field(context, "allocatable_mib_source")
+    allocatable_includes_overhead = bool(
+        _first_field(context, "allocatable_includes_worker_overhead")
+        or allocatable_source == "mdns_txt_alloc"
+    )
     if allocatable is None:
         device_values: list[float] = []
         for row in _device_inventory_rows(machine):
@@ -1877,6 +1881,7 @@ def _telemetry_info(context: _Context) -> dict[str, Any]:
         "telemetry_quality": telemetry_quality,
         "allocatable_mib": allocatable,
         "allocatable_mib_source": allocatable_source,
+        "allocatable_includes_worker_overhead": allocatable_includes_overhead,
         "ram_total_bytes": machine.get("ram_total"),
         "ram_free_bytes": machine.get("ram_free"),
         "ram_total_mib": _bytes_to_mib(machine.get("ram_total")),
@@ -2991,13 +2996,16 @@ def _collect_context_exclusions(
                 overhead = budget.get("worker_overhead_mib")
                 min_reserve = budget.get("mobile_min_reserve_mib") or 0.0
                 if overhead is not None:
-                    remaining = float(allocatable_now) - float(overhead)
+                    applied_overhead = 0.0 if budget_telemetry.get(
+                        "allocatable_includes_worker_overhead"
+                    ) else float(overhead)
+                    remaining = float(allocatable_now) - applied_overhead
                     if remaining <= 0:
                         add_candidate(
                             code_raw="insufficient_allocatable_memory",
                             reason_raw=(
                                 f"insufficient allocatable memory: allocatable {float(allocatable_now):g} MiB, "
-                                f"worker overhead {float(overhead):g} MiB, deficit {abs(remaining):g} MiB"
+                                f"worker overhead {applied_overhead:g} MiB, deficit {abs(remaining):g} MiB"
                             ),
                             source="memory_budget",
                             priority=_EXCLUSION_PRIORITY["memory_limited"],
@@ -3010,7 +3018,7 @@ def _collect_context_exclusions(
                                 f"minimum reserve not met: remaining {remaining:g} MiB < "
                                 f"min reserve {float(min_reserve):g} MiB "
                                 f"(allocatable {float(allocatable_now):g} MiB, "
-                                f"worker overhead {float(overhead):g} MiB)"
+                                f"worker overhead {applied_overhead:g} MiB)"
                             ),
                             source="memory_budget",
                             priority=_EXCLUSION_PRIORITY["min_reserve"],
