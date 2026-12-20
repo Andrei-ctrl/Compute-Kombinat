@@ -504,6 +504,7 @@ def resources_from_record(record: Mapping[str, Any]) -> dict[str, Any]:
             "telemetry_quality",
             "allocatable_basis",
             "allocatable_basis_source",
+            "allocatable_includes_worker_overhead",
         ):
             if contract.get(key) is not None:
                 resources[key] = contract.get(key)
