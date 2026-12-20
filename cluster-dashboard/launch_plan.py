@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from gguf_inspect import runtime_tensor_split_for_layer_counts
+import mobile_rpc_policy
 
 SCHEMA_VERSION = 1
 
@@ -448,6 +449,7 @@ class PlacementObservation:
     free_mib: float | None = None
     total_mib: float | None = None
     usable_mib: float | None = None
+    allocatable_mib: float | None = None
     online: bool = True
     eligible: bool = True
     sample_id: str = ""
@@ -1703,6 +1705,32 @@ def _assemble_plan(
         },
         "total_budget_mib": total_budget,
     }
+    mobile_slot_provenance = [
+        dict(slot.sample_provenance)
+        for slot in annotated_slots
+        if isinstance(slot.sample_provenance, Mapping)
+        and bool(slot.sample_provenance.get("mobile"))
+    ]
+    if mobile_slot_provenance:
+        overheads = {
+            slot.backend_id: float(slot.sample_provenance.get("mobile_worker_overhead_mib") or 0.0)
+            for slot in annotated_slots
+            if isinstance(slot.sample_provenance, Mapping)
+            and bool(slot.sample_provenance.get("mobile"))
+        }
+        sources = {
+            str(slot.sample_provenance.get("mobile_worker_overhead_source") or "")
+            for slot in annotated_slots
+            if isinstance(slot.sample_provenance, Mapping)
+            and bool(slot.sample_provenance.get("mobile"))
+        }
+        provenance_summary["mobile_rpc_policy"] = {
+            "enabled": True,
+            "worker_overhead_mib_by_backend": overheads,
+            "overhead_source": next((item for item in sorted(sources) if item), ""),
+            "enabled_env_keys": list(mobile_rpc_policy.ENABLED_ENV_KEYS),
+            "overhead_env_keys": list(mobile_rpc_policy.OVERHEAD_ENV_KEYS),
+        }
 
     plan_id = _derive_plan_id(
         request, annotated_slots, assumption_tuple, eligible, eligible
@@ -1774,6 +1802,15 @@ def _coerce_observation(raw: PlacementObservation | Mapping[str, Any]) -> Placem
         if any(key in raw for key in ("usable_mib", "budget_mib", "weight_budget_mib"))
         else provenance.get("usable_mib")
     )
+    allocatable_mib = (
+        pick("allocatable_mib")
+        if "allocatable_mib" in raw
+        else (
+            metadata.get("allocatable_mib")
+            if metadata.get("allocatable_mib") is not None
+            else provenance.get("allocatable_mib")
+        )
+    )
     online_raw = pick("online")
     eligible_raw = pick("eligible")
     online = True if online_raw is None else _truthy(online_raw)
@@ -1811,6 +1848,7 @@ def _coerce_observation(raw: PlacementObservation | Mapping[str, Any]) -> Placem
         free_mib=None if free_mib is None else free_mib,
         total_mib=None if total_mib is None else total_mib,
         usable_mib=None if usable_mib is None else usable_mib,
+        allocatable_mib=None if allocatable_mib is None else allocatable_mib,
         online=online,
         eligible=eligible,
         sample_id=str(sample_id),
@@ -1831,6 +1869,12 @@ def _observation_has_measured_evidence(obs: PlacementObservation) -> bool:
     source = str(obs.sample_source or "measured").strip().lower()
     if source in UNMEASURED_SOURCES:
         return False
+    if _observation_is_phone(obs) and obs.allocatable_mib is not None and obs.usable_mib is None:
+        return (
+            _is_number(obs.allocatable_mib)
+            and math.isfinite(float(obs.allocatable_mib))
+            and float(obs.allocatable_mib) >= 0
+        )
     if obs.free_mib is None:
         return False
     return (
@@ -1846,6 +1890,7 @@ def _observation_provenance(
     measured: bool,
     assumed_free_mib: float | None = None,
     reserve_mib: float = 0.0,
+    extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     provenance: dict[str, Any] = {
         "source": obs.sample_source or "measured",
@@ -1855,10 +1900,16 @@ def _observation_provenance(
         "total_mib": obs.total_mib,
         "measured": bool(measured),
     }
+    if obs.allocatable_mib is not None:
+        provenance["allocatable_mib"] = obs.allocatable_mib
     if assumed_free_mib is not None:
         provenance["assumed_free_mib"] = float(assumed_free_mib)
     if reserve_mib:
         provenance["reserved_mib"] = float(reserve_mib)
+    if isinstance(extra, Mapping):
+        for key, value in extra.items():
+            if value is not None and value != "":
+                provenance[str(key)] = value
     return provenance
 
 
@@ -1868,8 +1919,9 @@ def _observation_budget(
     *,
     reserve_mib_by_kind: Mapping[str, float] | None,
     default_reserve_mib: float,
-) -> tuple[float, bool, float | None]:
-    """Return (usable_budget_mib, measured_evidence, assumed_free_mib)."""
+    mobile_enabled: bool | None = None,
+) -> tuple[float, bool, float | None, dict[str, Any]]:
+    """Return (usable_budget_mib, measured_evidence, assumed_free_mib, meta)."""
     measured = _observation_has_measured_evidence(obs)
     reserve = float(default_reserve_mib or 0.0)
     if reserve_mib_by_kind and obs.kind in reserve_mib_by_kind:
@@ -1877,14 +1929,60 @@ def _observation_budget(
     if not math.isfinite(reserve) or reserve < 0:
         raise PlanValidationError("reserve memory values must be finite and >= 0")
 
+    is_phone = _observation_is_phone(obs)
+    mobile_on = (
+        mobile_rpc_policy.mobile_rpc_enabled()
+        if mobile_enabled is None
+        else bool(mobile_enabled)
+    )
+    configured_overhead = (
+        float(mobile_rpc_policy.mobile_worker_overhead_mib())
+        if is_phone and mobile_on
+        else 0.0
+    )
+    overhead_source = (
+        mobile_rpc_policy.mobile_worker_overhead_source()
+        if is_phone and mobile_on
+        else ""
+    )
+    meta: dict[str, Any] = {
+        "memory_basis_mib": None,
+        "memory_basis_source": "",
+        "mobile_worker_overhead_mib": 0.0,
+        "mobile_worker_overhead_source": "",
+    }
+    if is_phone:
+        meta["mobile"] = True
+        meta["phone"] = True
+        meta["mobile_rpc_enabled"] = bool(mobile_on)
+
     assumed: float | None = None
     if measured:
         if obs.usable_mib is not None:
             base = _positive_number(obs.usable_mib, f"usable_mib for {obs.backend_id}")
             budget = base
+            meta["memory_basis_mib"] = float(obs.usable_mib)
+            meta["memory_basis_source"] = "usable_mib"
         else:
-            base = float(obs.free_mib)  # type: ignore[arg-type]
-            budget = base - reserve
+            if (
+                is_phone
+                and obs.allocatable_mib is not None
+                and _is_number(obs.allocatable_mib)
+                and math.isfinite(float(obs.allocatable_mib))
+                and float(obs.allocatable_mib) >= 0
+            ):
+                basis = float(obs.allocatable_mib)
+                basis_source = "allocatable_mib"
+            else:
+                basis = float(obs.free_mib)  # type: ignore[arg-type]
+                basis_source = "free_mib"
+            overhead = configured_overhead if is_phone and mobile_on else 0.0
+            budget = basis - reserve - overhead
+            meta["memory_basis_mib"] = basis
+            meta["memory_basis_source"] = basis_source
+            meta["mobile_worker_overhead_mib"] = overhead
+            if overhead:
+                meta["mobile_worker_overhead_source"] = overhead_source
     else:
         if not _allows_missing_memory_policy(request.policy_flags):
             raise PlanValidationError(
@@ -1893,6 +1991,8 @@ def _observation_budget(
             )
         if obs.usable_mib is not None:
             budget = _positive_number(obs.usable_mib, f"usable_mib for {obs.backend_id}")
+            meta["memory_basis_mib"] = float(obs.usable_mib)
+            meta["memory_basis_source"] = "usable_mib"
         else:
             assumed = _assumed_free_mib_for(request, obs.backend_id)
             if assumed is None:
@@ -1900,13 +2000,25 @@ def _observation_budget(
                     f"missing measured free-memory evidence for backend {obs.backend_id!r} "
                     "and no explicit assumed_free_mib policy value was supplied"
                 )
-            budget = assumed - reserve
+            overhead = configured_overhead if is_phone and mobile_on else 0.0
+            budget = assumed - reserve - overhead
+            meta["memory_basis_mib"] = float(assumed)
+            meta["memory_basis_source"] = "assumed_free_mib"
+            meta["mobile_worker_overhead_mib"] = overhead
+            if overhead:
+                meta["mobile_worker_overhead_source"] = overhead_source
     if not math.isfinite(budget) or budget <= 0:
+        overhead_note = ""
+        if is_phone and meta.get("mobile_worker_overhead_mib"):
+            overhead_note = (
+                f" (mobile worker overhead {float(meta['mobile_worker_overhead_mib']):.0f} MiB, "
+                f"source {meta.get('mobile_worker_overhead_source')})"
+            )
         raise PlacementPlanningError(
             f"backend {obs.backend_id!r} has no usable memory budget after reserves"
+            f"{overhead_note}"
         )
-    return budget, measured, assumed
-
+    return budget, measured, assumed, meta
 
 def _allocate_layers(
     budgets: Sequence[float],
@@ -2079,6 +2191,10 @@ def _observation_device_row(obs: PlacementObservation) -> dict[str, Any]:
         "online": obs.online,
         "eligible": obs.eligible,
     }
+    if obs.allocatable_mib is not None:
+        row["allocatable_mib"] = obs.allocatable_mib
+    elif metadata.get("allocatable_mib") is not None:
+        row["allocatable_mib"] = metadata.get("allocatable_mib")
     probe_id = metadata.get("probe_id") or metadata.get("rpc_id") or metadata.get("id")
     if probe_id:
         row["id"] = str(probe_id)
@@ -2205,7 +2321,9 @@ def plan_placement(
                 f"required/pinned backend {backend_id!r} is not eligible"
             )
 
+    mobile_enabled = mobile_rpc_policy.mobile_rpc_enabled()
     candidates = []
+    policy_excluded_phones: list[str] = []
     for obs in obs_list:
         if not (obs.online and obs.eligible and obs.backend_id in by_backend):
             continue
@@ -2218,6 +2336,15 @@ def plan_placement(
                     raise PlacementPlanningError(
                         f"required/pinned phone backend {obs.backend_id!r} is not eligible: {reason}"
                     )
+                continue
+            if not mobile_enabled:
+                if obs.backend_id in explicit:
+                    raise PlacementPlanningError(
+                        f"required/pinned phone backend {obs.backend_id!r} is not eligible: "
+                        f"{mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
+                        f"({mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE})"
+                    )
+                policy_excluded_phones.append(obs.backend_id)
                 continue
         candidates.append(obs)
     if candidate_backend_ids is not None:
@@ -2249,8 +2376,16 @@ def plan_placement(
             keep.add(obs.backend_id)
         selected = [obs for obs in selected if obs.backend_id in keep]
     if len(selected) < min_devices:
+        policy_note = ""
+        if policy_excluded_phones:
+            policy_note = (
+                f"; excluded phone backend(s) {policy_excluded_phones} by mobile RPC policy: "
+                f"{mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
+                f"({mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE})"
+            )
         raise PlacementPlanningError(
             f"only {len(selected)} eligible backend(s) available; need at least {min_devices}"
+            f"{policy_note}"
         )
     if len(selected) > n_layers:
         excess = len(selected) - n_layers
@@ -2290,16 +2425,19 @@ def plan_placement(
     measured_flags: list[bool] = []
     assumed_values: list[float | None] = []
     reserves: list[float] = []
+    mobile_metas: list[dict[str, Any]] = []
     for obs in selected:
-        budget, measured, assumed = _observation_budget(
+        budget, measured, assumed, mobile_meta = _observation_budget(
             request,
             obs,
             reserve_mib_by_kind=reserve_mib_by_kind,
             default_reserve_mib=default_reserve_mib,
+            mobile_enabled=mobile_enabled,
         )
         budgets.append(budget)
         measured_flags.append(measured)
         assumed_values.append(assumed)
+        mobile_metas.append(mobile_meta)
         reserve = float(default_reserve_mib or 0.0)
         if reserve_mib_by_kind and obs.kind in reserve_mib_by_kind:
             reserve = float(reserve_mib_by_kind[obs.kind])
@@ -2330,17 +2468,49 @@ def plan_placement(
             if minimum_weight > budgets[index] + 1e-6:
                 obs = selected[index]
                 deficit = minimum_weight - budgets[index]
+                meta = mobile_metas[index]
+                overhead_note = ""
+                if meta.get("mobile_worker_overhead_mib"):
+                    overhead_note = (
+                        f"; mobile worker overhead "
+                        f"{float(meta['mobile_worker_overhead_mib']):.0f} MiB "
+                        f"(source {meta.get('mobile_worker_overhead_source') or 'configured'}) "
+                        f"and memory basis {meta.get('memory_basis_source')} "
+                        f"{float(meta.get('memory_basis_mib') or 0):.0f} MiB"
+                    )
                 raise PlacementPlanningError(
                     f"phone quota memory deficit for {obs.backend_id!r}: requires "
                     f"at least {min_layers[index]} layer(s) (~{minimum_weight:.1f} MiB) "
                     f"but only {budgets[index]:.1f} MiB is usable (shortfall "
-                    f"{deficit:.1f} MiB); free memory or reduce context/model"
+                    f"{deficit:.1f} MiB{overhead_note}); free memory or reduce context/model"
                 )
     try:
         counts = _allocate_layers(
             budgets, layer_weights, n_layers, min_layers=min_layers
         )
     except PlacementPlanningError as exc:
+        if phone_indices and "exceeds selected budget" in str(exc):
+            phone_overhead = max(
+                (
+                    float(mobile_metas[i].get("mobile_worker_overhead_mib") or 0.0)
+                    for i in phone_indices
+                ),
+                default=0.0,
+            )
+            source = next(
+                (
+                    str(mobile_metas[i].get("mobile_worker_overhead_source") or "")
+                    for i in phone_indices
+                    if mobile_metas[i].get("mobile_worker_overhead_source")
+                ),
+                "",
+            )
+            shortfall = max(0.0, sum(layer_weights) - sum(budgets))
+            raise PlacementPlanningError(
+                f"{exc}; phone mobile worker memory overhead {phone_overhead:.0f} MiB "
+                f"(source {source or 'configured'}) is subtracted per phone before "
+                f"allocation (shortfall {shortfall:.1f} MiB after overhead)"
+            ) from exc
         if phone_indices and "exceeds measured memory budget" in str(exc):
             raise PlacementPlanningError(
                 "phone quota memory deficit: contiguous layer allocation cannot "
@@ -2362,8 +2532,15 @@ def plan_placement(
     raw_slots: list[PlannedSlot] = []
     cursor = 0
     extra_assumptions: list[str] = []
-    for obs, budget, measured, assumed, reserve, amount, runtime_split in zip(
-        selected, budgets, measured_flags, assumed_values, reserves, counts, runtime_counts
+    for obs, budget, measured, assumed, reserve, mobile_meta, amount, runtime_split in zip(
+        selected,
+        budgets,
+        measured_flags,
+        assumed_values,
+        reserves,
+        mobile_metas,
+        counts,
+        runtime_counts,
     ):
         start = cursor
         cursor += amount
@@ -2372,6 +2549,7 @@ def plan_placement(
             measured=measured,
             assumed_free_mib=assumed,
             reserve_mib=reserve,
+            extra=mobile_meta,
         )
         raw_slots.append(
             PlannedSlot(
@@ -2522,6 +2700,23 @@ def placement_plan_from_dict(
     rows = [row for row in (raw_rows or []) if isinstance(row, Mapping)]
     if not rows:
         raise PlacementPlanningError("placement has no device slots")
+    if not mobile_rpc_policy.mobile_rpc_enabled():
+        mobile_rows = [
+            row
+            for row in rows
+            if mobile_rpc_policy.is_mobile_row(row)
+            or str(row.get("kind") or "").strip().lower() in {"phone", "unified"}
+        ]
+        if mobile_rows:
+            endpoints = [
+                str(row.get("endpoint") or row.get("backend_id") or row.get("id") or "")
+                for row in mobile_rows
+            ]
+            raise PlacementPlanningError(
+                f"{mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
+                f"({mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE}); rejected mobile "
+                f"placement slot(s): {endpoints}"
+            )
 
     observation_list = (
         list(observations) if observations is not None else None

@@ -396,6 +396,9 @@ def resources_from_record(record: Mapping[str, Any]) -> dict[str, Any]:
         resources["memory_total_mib"] = total
     if isinstance(free, (int, float)) and not isinstance(free, bool):
         resources["memory_available_mib"] = free
+    allocatable = memory.get("allocatable_mib")
+    if isinstance(allocatable, (int, float)) and not isinstance(allocatable, bool):
+        resources["allocatable_mib"] = allocatable
     vram_total = memory.get("vram_total_mib")
     vram_free = memory.get("vram_available_mib")
     if isinstance(vram_total, (int, float)) and not isinstance(vram_total, bool):

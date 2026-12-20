@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Mapping
 
 import membership_policy as _membership_policy
+import mobile_rpc_policy
 from envfile import env
 from launch_plan import canonical_device_sort_key
 
@@ -379,9 +380,13 @@ def filter_to_collective_devices(
     """Keep every qualified machine; candidate phones remain excluded.
 
     Explicit qualification/protocol evidence is required for mobile workers.
-    Non-mobile RPC workers are kept unless explicitly unqualified/incompatible.
+    Mobile workers are additionally excluded by default while the measured
+    phone worker overhead fix is pending; set COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED
+    after verification to opt in. Non-mobile RPC workers are kept unless
+    explicitly unqualified/incompatible.
     """
     del profile
+    mobile_enabled = mobile_rpc_policy.mobile_rpc_enabled()
     kept: list[dict] = []
     for raw in devices:
         row = dict(raw)
@@ -390,6 +395,8 @@ def filter_to_collective_devices(
             strict_phone_qualification=True,
         )
         if not assessment.get("qualified"):
+            continue
+        if bool(assessment.get("mobile")) and not mobile_enabled:
             continue
         kept.append(row)
     return kept
@@ -531,7 +538,9 @@ def _migrate_launch_profile(
     )
     pins = tuple(_text(pin) for pin in operator_pins if _text(pin))
     if name == "collective":
-        return _membership_policy.migrate_collective_profile(operator_pins=pins)
+        return _gate_collective_mobile_policy(
+            _membership_policy.migrate_collective_profile(operator_pins=pins)
+        )
     if name == "core":
         policy = _membership_policy.migrate_core_profile(
             profile,
@@ -562,6 +571,24 @@ def _migrate_launch_profile(
     raise ValueError(f"unsupported legacy profile: {name!r}")
 
 
+def _gate_collective_mobile_policy(
+    policy: _membership_policy.MembershipPolicy,
+) -> _membership_policy.MembershipPolicy:
+    """Disable mobile membership unless the explicit opt-in gate is enabled."""
+    if policy.name != COLLECTIVE_PROFILE_NAME:
+        return policy
+    if mobile_rpc_policy.mobile_rpc_enabled():
+        return policy
+    return replace(
+        policy,
+        allow_mobile=False,
+        description=(
+            "all qualified machines (mobile RPC placement paused by policy: "
+            "measured phone worker memory overhead fix not yet verified)"
+        ),
+    )
+
+
 def collective_membership_policy(
     *,
     operator_pins: Iterable[str] = (),
@@ -570,7 +597,9 @@ def collective_membership_policy(
 ) -> _membership_policy.MembershipPolicy:
     """Build the dynamic all-qualified-machines membership policy."""
     pins = tuple(_text(pin) for pin in operator_pins if _text(pin))
-    policy = _membership_policy.migrate_collective_profile(operator_pins=pins)
+    policy = _gate_collective_mobile_policy(
+        _membership_policy.migrate_collective_profile(operator_pins=pins)
+    )
     if server_only_fallback:
         fallback_endpoint = (
             server_endpoint

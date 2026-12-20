@@ -42,6 +42,45 @@ The model coordinator remains an explicit dashboard action until runtime
 placement evidence and recovery checks pass. `compute-kombinat-rpc.service`
 only starts the local worker.
 
+## Mobile RPC placement policy (paused by default)
+
+Mobile/phone RPC placement, launch membership and capacity are disabled by
+default (`COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED=0`; alias `MOBILE_RPC_ENABLED`).
+The Galaxy S23 PrivateLM cluster worker was measured with a fixed ~4.3 GiB
+memory overhead on top of model weights (493 MB model → ~4.8 GB lmkd kill;
+1.27 GB model → ~5.6 GB kill), about 12× the previously assumed ~0.35 GiB, and
+was killed mid-transfer during a Qwen3.5-35B load. While paused, qualified or
+persisted phone qualifications can still be discovered and shown as candidates,
+but every planner, preview, lifecycle and admission surface excludes phones
+with code `mobile_rpc_disabled_worker_overhead` and reason
+"Mobile RPC placement paused until phone worker memory-overhead fix is verified
+(measured ~4.3 GiB overhead)"; collective launches proceed desktop/Linux-only
+without a mandatory phone quota.
+
+After the phone-side worker memory-overhead fix is verified, opt in explicitly:
+
+```text
+COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED=1
+COMPUTE_KOMBINAT_MOBILE_WORKER_OVERHEAD_MIB=4403
+```
+
+The overhead is configurable (`COMPUTE_KOMBINAT_MOBILE_WORKER_OVERHEAD_MIB` or
+`MOBILE_WORKER_OVERHEAD_MIB`, default 4403 MiB) so it can be updated with new
+measurements. When enabled, a phone is budgeted as
+`weights <= allocatable_mib - mobile_worker_overhead - safety - KV - compute -
+RPC`, preferring an explicit `allocatable_mib` field from the phone row or its
+mDNS/registry metadata and falling back to `free_mib` only when absent. The
+active overhead value/source and evidence are recorded in planner, preview,
+accounting and admission metadata. Unqualified or protocol-mismatched phones
+remain excluded even when enabled, and mandatory qualified-phone layer quotas
+still apply.
+
+After updating the admin allowlist in `deploy/linux/compute-kombinat-admin`,
+reinstall/refresh the deployed root-owned admin wrapper (via the reviewed
+updater/release staging path) before using `config set` for the new keys; add
+the two settings to `/etc/compute-kombinat/compute-kombinat.env` (or the
+template) and restart the dashboard service.
+
 The default inference profile is `core`, which requires the configured PC and
 Linux server endpoints. Set `COMPUTE_KOMBINAT_LAUNCH_PROFILE=server-only`
 for a controlled diagnostic load that probes and launches only the Linux

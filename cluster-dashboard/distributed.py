@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping
 
 from envfile import env
+import mobile_rpc_policy
 import launch_plan as _launch_plan
 from layer_split import schedule_layers
 import load_lifecycle as _load_lifecycle
@@ -955,6 +956,23 @@ def estimate_placement(
         "phone_quota_percent": payload.get("phone_quota_percent", 0),
         "phone_quota_total_layers": payload.get("phone_quota_total_layers", 0),
         "phone_quota": payload.get("phone_quota"),
+        "mobile_rpc_policy": payload.get("mobile_rpc_policy")
+        or mobile_rpc_policy.policy_metadata(),
+        "mobile_rpc_enabled": bool(
+            (payload.get("mobile_rpc_policy") or {}).get("enabled")
+            if isinstance(payload.get("mobile_rpc_policy"), Mapping)
+            else mobile_rpc_policy.mobile_rpc_enabled()
+        ),
+        "mobile_worker_overhead_mib": (
+            (payload.get("mobile_rpc_policy") or {}).get("worker_overhead_mib")
+            if isinstance(payload.get("mobile_rpc_policy"), Mapping)
+            else mobile_rpc_policy.mobile_worker_overhead_mib()
+        ),
+        "mobile_worker_overhead_source": (
+            (payload.get("mobile_rpc_policy") or {}).get("overhead_source")
+            if isinstance(payload.get("mobile_rpc_policy"), Mapping)
+            else mobile_rpc_policy.mobile_worker_overhead_source()
+        ),
         "profile": payload.get("profile", schedule_mode),
         "predicted": True,
     }
@@ -1530,6 +1548,12 @@ def build_placement_preview(
             devices=devices_top,
             phone_hosts=phone_set,
         )
+        mobile_policy = (
+            dict(plan.get("mobile_rpc_policy"))
+            if isinstance(plan, Mapping)
+            and isinstance(plan.get("mobile_rpc_policy"), Mapping)
+            else mobile_rpc_policy.policy_metadata()
+        )
         return {
             "ok": bool(ok),
             "available": bool(available),
@@ -1543,6 +1567,10 @@ def build_placement_preview(
             "devices": devices_top,
             "excluded": excluded_top,
             "capacity": capacity,
+            "mobile_rpc_policy": mobile_policy,
+            "mobile_rpc_enabled": bool(mobile_policy.get("enabled")),
+            "mobile_worker_overhead_mib": mobile_policy.get("worker_overhead_mib"),
+            "mobile_worker_overhead_source": mobile_policy.get("overhead_source"),
             "fingerprint": fingerprint,
             "computed_at": computed_at,
         }
@@ -1807,12 +1835,39 @@ def freeze_launch_membership(
                 derived.append(ep)
         endpoints = derived
         if not scoped:
+            if (
+                not mobile_rpc_policy.mobile_rpc_enabled()
+                and any(
+                    mobile_rpc_policy.is_mobile_row(d)
+                    or str(d.get("kind") or "").strip().lower() in {"phone", "unified"}
+                    for d in devices
+                )
+            ):
+                raise RuntimeError(
+                    f"{mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
+                    f"({mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE})"
+                )
             raise RuntimeError(
                 "No qualified devices in collective launch membership "
                 "(candidate/unqualified phones are excluded)."
             )
     else:
         scoped = [dict(d) for d in devices]
+
+    if not mobile_rpc_policy.mobile_rpc_enabled() and scoped:
+        scoped = [
+            row
+            for row in scoped
+            if not (
+                mobile_rpc_policy.is_mobile_row(row)
+                or str(row.get("kind") or "").strip().lower() in {"phone", "unified"}
+            )
+        ]
+        if not scoped:
+            raise RuntimeError(
+                f"{mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
+                f"({mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE})"
+            )
 
     if profile_name == COLLECTIVE_PROFILE_NAME and scoped:
         ordered = scoped
@@ -4059,6 +4114,40 @@ def prepare_launch_plan(
         rpc = ",".join(endpoints)
         if not rpc:
             raise RuntimeError("Core profile has no launch endpoints configured.")
+
+    if rpc and not mobile_rpc_policy.mobile_rpc_enabled():
+        mobile_hosts = {
+            str(host).strip().strip("[]").lower()
+            for host in (phone_hosts or set())
+            if str(host).strip()
+        }
+        mobile_endpoints = {
+            normalize_endpoint(str(row.get("endpoint") or ""))
+            for row in (refreshed_rows or [])
+            if isinstance(row, Mapping)
+            and (
+                mobile_rpc_policy.is_mobile_row(row)
+                or str(row.get("kind") or "").strip().lower() in {"phone", "unified"}
+            )
+            and str(row.get("endpoint") or "").strip()
+        }
+        kept_targets: list[str] = []
+        for raw_target in [part.strip() for part in rpc.split(",") if part.strip()]:
+            normalized_target = normalize_endpoint(raw_target)
+            host = _launch_plan.endpoint_host(normalized_target)
+            if host and host in mobile_hosts:
+                continue
+            if normalized_target and normalized_target in mobile_endpoints:
+                continue
+            kept_targets.append(raw_target)
+        if len(kept_targets) != len([part for part in rpc.split(",") if part.strip()]):
+            rpc = ",".join(kept_targets)
+            if not rpc:
+                raise RuntimeError(
+                    f"{mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
+                    f"({mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE}): no non-mobile "
+                    "RPC launch targets remain."
+                )
 
     if joint_list_devices is None:
         raise RuntimeError(

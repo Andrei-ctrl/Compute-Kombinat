@@ -169,6 +169,7 @@ from watchdog import (  # noqa: E402
 )
 import worker_states  # noqa: E402
 import mobile_qualification  # noqa: E402
+import mobile_rpc_policy  # noqa: E402
 from recovery import LOSS_MID_GENERATION  # noqa: E402
 from envfile import env  # noqa: E402
 from layer_split import SERVER_HOSTS, schedule_layers  # noqa: E402
@@ -1184,6 +1185,72 @@ def rpc_targets(*, scope: str = "all") -> str:
                 selected.append(endpoint)
         return ",".join(selected)
     return saved
+
+
+def launch_rpc_targets(*, scope: str = "all") -> str:
+    """RPC targets permitted for a concrete model launch.
+
+    Discovery may still probe qualified phones so they remain visible as
+    candidates/standby, but concrete launches exclude every mobile/phone
+    endpoint unless the explicit mobile RPC placement gate is enabled.
+    """
+    targets = rpc_targets(scope=scope)
+    if mobile_rpc_policy.mobile_rpc_enabled() or not targets:
+        return targets
+    if scope in {"core", SERVER_ONLY_PROFILE_NAME}:
+        return targets
+    qualified_mobile = {
+        _normalized_endpoint(ep) for ep in _qualified_mobile_endpoints()
+    }
+    mobile_hosts: set[str] = set()
+    for value in (PHONE_HOST, PHONE_PROBE_HOST):
+        host = str(value or "").strip().strip("[]").lower()
+        if host:
+            mobile_hosts.add(host)
+    if PHONE_ENDPOINT:
+        parsed = endpoint_host_port(str(PHONE_ENDPOINT))
+        if parsed:
+            mobile_hosts.add(parsed[0].strip("[]").lower())
+    with _lock:
+        live_rows = [dict(row) for row in (_cache.get("live") or []) if isinstance(row, Mapping)]
+        cached_state = _cache.get("state")
+    if isinstance(cached_state, Mapping):
+        mobile_hosts |= {
+            str(host).strip().strip("[]").lower()
+            for host in _state_phone_hosts(cached_state)
+            if str(host).strip()
+        }
+    live_mobile_endpoints: set[str] = set()
+    for row in live_rows:
+        if not (
+            row.get("mobile")
+            or row.get("phone")
+            or is_mobile_os(row.get("os") or row.get("platform"))
+        ):
+            continue
+        endpoint = str(row.get("endpoint") or "")
+        if endpoint:
+            live_mobile_endpoints.add(_normalized_endpoint(endpoint))
+            parsed = endpoint_host_port(endpoint)
+            if parsed:
+                mobile_hosts.add(parsed[0].strip("[]").lower())
+    kept: list[str] = []
+    for raw_target in [part.strip() for part in targets.split(",") if part.strip()]:
+        normalized = _normalized_endpoint(raw_target)
+        parsed = endpoint_host_port(raw_target)
+        host = (parsed[0] if parsed else "").strip("[]").lower()
+        if normalized in qualified_mobile or normalized in live_mobile_endpoints:
+            continue
+        if host and host in mobile_hosts:
+            continue
+        kept.append(raw_target)
+    if not kept:
+        raise RuntimeError(
+            f"{mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
+            f"({mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE}): no non-mobile "
+            "RPC launch targets remain."
+        )
+    return ",".join(kept)
 
 
 def local_llama_cli() -> Path | None:
@@ -2780,6 +2847,10 @@ def _annotate_rpc_device_qualification(
                 protocol = _device_policy.extract_worker_rpc_protocol(mdns_row)
                 if protocol and not item.get("rpc_protocol"):
                     item["rpc_protocol"] = protocol
+                mdns_allocatable = mobile_rpc_policy.explicit_allocatable_mib(mdns_row)
+                if mdns_allocatable is not None and item.get("allocatable_mib") is None:
+                    item["allocatable_mib"] = mdns_allocatable
+                    item["allocatable_mib_source"] = "mdns"
                 item.setdefault("mdns", {
                     "version": mdns_row.get("version"),
                     "txt": dict(mdns_row.get("txt") or {}),
@@ -2824,6 +2895,10 @@ def _annotate_rpc_device_qualification(
                     protocol = _device_policy.extract_worker_rpc_protocol(registry_row)
                     if protocol and not item.get("rpc_protocol"):
                         item["rpc_protocol"] = protocol
+                    registry_allocatable = mobile_rpc_policy.explicit_allocatable_mib(registry_row)
+                    if registry_allocatable is not None and item.get("allocatable_mib") is None:
+                        item["allocatable_mib"] = registry_allocatable
+                        item["allocatable_mib_source"] = "worker_registry"
                     break
             if ladder is not None:
                 state = str(ladder.get("state") or "")
@@ -2837,6 +2912,13 @@ def _annotate_rpc_device_qualification(
                 )
                 if qualification_info is not None:
                     item["qualification"] = qualification_info
+                    if item.get("allocatable_mib") is None:
+                        qual_allocatable = mobile_rpc_policy.explicit_allocatable_mib(
+                            qualification_info
+                        )
+                        if qual_allocatable is not None:
+                            item["allocatable_mib"] = qual_allocatable
+                            item["allocatable_mib_source"] = "qualification"
                     protocol_meta = qualification_info.get("protocol")
                     if isinstance(protocol_meta, Mapping):
                         detected = protocol_meta.get("detected") or protocol_meta.get(
@@ -2905,8 +2987,39 @@ def describe_machine_lifecycle(
     obs["worker"] = item.get("worker")
     if isinstance(failure, Mapping):
         _attach_probe_failure_observation(obs, dict(failure))
-    # Mobile protocol metadata stored under mdns/registry already works with
-    # the pure lifecycle parser; normalize top-level memory units.
+    # Mobile protocol metadata stored under mdns/registry/protocol already
+    # works with the pure lifecycle parser; promote nested evidence to the
+    # top-level fields it reads and normalize memory units.
+    protocol_meta = item.get("protocol") if isinstance(item.get("protocol"), Mapping) else {}
+    qualification = item.get("qualification") if isinstance(item.get("qualification"), Mapping) else {}
+    qual_protocol = (
+        qualification.get("protocol")
+        if isinstance(qualification.get("protocol"), Mapping)
+        else {}
+    )
+    protocol_source = protocol_meta or qual_protocol
+    if protocol_source:
+        detected = (
+            protocol_source.get("detected")
+            or protocol_source.get("worker_protocol")
+        )
+        required = (
+            protocol_source.get("required")
+            or protocol_source.get("expected_protocol")
+        )
+        if detected and not obs.get("rpc_protocol"):
+            obs["rpc_protocol"] = detected
+        if required and not obs.get("expected_protocol"):
+            obs["expected_protocol"] = required
+        if protocol_source.get("compatible") is True and obs.get("rpc_compatible") is None:
+            obs["rpc_compatible"] = True
+        if (
+            protocol_source.get("compatible") is False
+            or protocol_source.get("mismatch") is True
+            or str(protocol_source.get("status") or "").strip().lower() == "mismatch"
+        ):
+            obs["rpc_compatible"] = False
+            obs["protocol_mismatch"] = True
     lifecycle = _device_policy.device_lifecycle(
         obs,
         phone_hosts=_state_phone_hosts({"phone_hosts": item.get("phone_hosts") or []}),
@@ -2984,6 +3097,25 @@ def describe_worker_lifecycle(
         # the serving evidence unless an explicit protocol mismatch exists.
         obs["qualified"] = True
         obs["rpc_compatible"] = True
+    if qualification_protocol:
+        detected = (
+            qualification_protocol.get("detected")
+            or qualification_protocol.get("worker_protocol")
+        )
+        required = (
+            qualification_protocol.get("required")
+            or qualification_protocol.get("expected_protocol")
+        )
+        if detected and not obs.get("rpc_protocol") and not item.get("rpc_protocol"):
+            obs["rpc_protocol"] = detected
+        elif item.get("rpc_protocol") and not obs.get("rpc_protocol"):
+            obs["rpc_protocol"] = item.get("rpc_protocol")
+        if required and not obs.get("expected_protocol") and not item.get("expected_protocol"):
+            obs["expected_protocol"] = required
+        elif item.get("expected_protocol") and not obs.get("expected_protocol"):
+            obs["expected_protocol"] = item.get("expected_protocol")
+        if qualification_protocol.get("compatible") is True and not explicit_mismatch:
+            obs["rpc_compatible"] = True
     resources = item.get("resources") if isinstance(item.get("resources"), dict) else {}
     available = resources.get("memory_available_mib")
     if isinstance(available, (int, float)) and not isinstance(available, bool) and float(available) > 0:
@@ -4795,8 +4927,41 @@ def _preview_for_state(
                     seen_mobile.add(key)
                     continue
                 if assessment.get("explicit_qualified") or lifecycle.get("qualified"):
-                    # Qualified phones belong to deployable capacity, never the
-                    # mobile_candidates "awaiting qualification" list.
+                    # Qualified phones belong to deployable capacity only while
+                    # the mobile RPC gate is enabled. While paused by policy,
+                    # surface an explicit exclusion instead of an "awaiting
+                    # qualification" or protocol-mismatch claim.
+                    if not mobile_rpc_policy.mobile_rpc_enabled():
+                        reason = mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON
+                        code = mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE
+                        policy_meta = mobile_rpc_policy.policy_metadata()
+                        out = {
+                            "endpoint": endpoint,
+                            "kind": candidate.get("kind") or "phone",
+                            "id": candidate.get("id") or "",
+                            "mobile": True,
+                            "phone": True,
+                            "candidate": True,
+                            "qualified": True,
+                            "participation": "Excluded",
+                            "lifecycle_stage": "RPC qualified",
+                            "code": code,
+                            "reason": reason,
+                            "excluded_reason": reason,
+                            "protocol": protocol,
+                            "protocol_status": str(protocol.get("status") or "unknown"),
+                            "memory_basis_mib": candidate.get("memory_basis_mib"),
+                            "memory_basis_source": candidate.get("memory_basis_source"),
+                            "mobile_worker_overhead_mib": 0.0,
+                            "mobile_worker_overhead_source": policy_meta.get(
+                                "overhead_source"
+                            ),
+                        }
+                        if detected is not None:
+                            out["rpc_protocol"] = detected
+                        excluded.append(out)
+                        seen_mobile.add(key)
+                        continue
                     seen_mobile.add(key)
                     continue
                 lc_code = str(lifecycle.get("exclusion_code") or "")
@@ -5034,6 +5199,8 @@ def _enrich_preview_capacity(
             "kv_reserve_mib",
             "compute_buffers_mib",
             "rpc_overhead_mib",
+            "mobile_worker_overhead_mib",
+            "mobile_rpc_policy",
             "memory_sources",
         ):
             value = accounting.get(key)
@@ -5611,6 +5778,8 @@ def _device_state_inventory(item: Mapping) -> list[dict]:
             "provenance": device.get("provenance"),
             "observed_at": device.get("observed_at"),
             "memory_source": device.get("memory_source") or item.get("memory_source"),
+            "allocatable_mib": device.get("allocatable_mib"),
+            "allocatable_mib_source": device.get("allocatable_mib_source"),
         }
         out.append(summary)
     return out
@@ -5815,6 +5984,10 @@ def _apply_mobile_telemetry(
         if isinstance(total_mb, (int, float)) and total_mb > 0:
             item["ram_total"] = int(total_mb) * 1024 * 1024
             item["ram_total_source"] = "mdns_stale" if stale else "mdns_txt"
+        mdns_allocatable = mobile_rpc_policy.explicit_allocatable_mib(mdns)
+        if mdns_allocatable is not None:
+            item["allocatable_mib"] = mdns_allocatable
+            item["allocatable_mib_source"] = "mdns"
         item_mdns = {
             "service_name": mdns.get("service_name"),
             "worker_id": mdns.get("worker_id"),
@@ -5827,6 +6000,8 @@ def _apply_mobile_telemetry(
             "stale": stale,
             "age_s": mdns.get("age_s"),
         }
+        if mdns_allocatable is not None:
+            item_mdns["allocatable_mib"] = mdns_allocatable
         if mdns.get("worker_id"):
             item["worker_id"] = mdns.get("worker_id")
         if mdns.get("bandwidth_gbps") is not None:
@@ -5848,6 +6023,10 @@ def _apply_mobile_telemetry(
             item["ram_free"] = int(available_mib) * 1024 * 1024
             item["ram_free_source"] = "worker_registry"
             item["memory_source"] = "worker_registry"
+        registry_allocatable = mobile_rpc_policy.explicit_allocatable_mib(row)
+        if registry_allocatable is not None:
+            item["allocatable_mib"] = registry_allocatable
+            item["allocatable_mib_source"] = "worker_registry"
         item["worker_id"] = row.get("device_id") or item.get("worker_id")
         item_mdns["registry"] = {
             "device_id": row.get("device_id"),
@@ -5857,6 +6036,8 @@ def _apply_mobile_telemetry(
             "capabilities": dict(row.get("capabilities") or {}),
             "rpc_protocol": row.get("rpc_protocol"),
         }
+        if registry_allocatable is not None:
+            item_mdns["registry"]["allocatable_mib"] = registry_allocatable
     if item_mdns:
         item["mdns"] = item_mdns
 
@@ -6186,6 +6367,8 @@ _DEVICE_ROW_STATUS_FIELDS = (
     "provenance",
     "observed_at",
     "memory_source",
+    "allocatable_mib",
+    "allocatable_mib_source",
     "qualified",
     "protocol_status",
 )
@@ -6986,6 +7169,14 @@ def build_state(*, refresh_scope: str = "all") -> dict:
                 # back to estimating from this peer's OS if raw heap leaked through.
                 total_mib = int(source_device.get("total_mib") or 0)
                 free_mib = int(source_device.get("free_mib") or 0)
+                if (
+                    source_device.get("allocatable_mib") is not None
+                    and item.get("allocatable_mib") is None
+                ):
+                    item["allocatable_mib"] = source_device.get("allocatable_mib")
+                    item["allocatable_mib_source"] = source_device.get(
+                        "allocatable_mib_source"
+                    ) or "rpc_row"
                 free_mib = estimate_mobile_available_mib(
                     total_mib, free_mib, peer.get("os")
                 )
@@ -7421,6 +7612,39 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         primary_ladder = matching_ladder[0] if matching_ladder else None
         ladder_state = str((primary_ladder or {}).get("state") or "") or None
         lifecycle_machine = dict(item)
+        if not isinstance(lifecycle_machine.get("protocol"), Mapping):
+            worker_protocol = next(
+                (
+                    row.get("protocol")
+                    for row in matching_worker_rows
+                    if isinstance(row.get("protocol"), Mapping)
+                ),
+                None,
+            )
+            if isinstance(worker_protocol, Mapping):
+                lifecycle_machine["protocol"] = dict(worker_protocol)
+        if not isinstance(lifecycle_machine.get("qualification"), Mapping):
+            worker_qualification = next(
+                (
+                    row.get("qualification")
+                    for row in matching_worker_rows
+                    if isinstance(row.get("qualification"), Mapping)
+                ),
+                None,
+            )
+            if worker_qualification is None and isinstance(primary_ladder, Mapping):
+                ladder_qualification = primary_ladder.get("qualification")
+                if isinstance(ladder_qualification, Mapping):
+                    worker_qualification = ladder_qualification
+            if isinstance(worker_qualification, Mapping):
+                lifecycle_machine["qualification"] = dict(worker_qualification)
+                qual_protocol = (
+                    worker_qualification.get("protocol")
+                    if isinstance(worker_qualification.get("protocol"), Mapping)
+                    else None
+                )
+                if qual_protocol and not isinstance(lifecycle_machine.get("protocol"), Mapping):
+                    lifecycle_machine["protocol"] = dict(qual_protocol)
         lifecycle_machine["serving"] = bool(item.get("serving")) or active_verified
         lifecycle_machine["standby"] = device_state_name == "standby"
         lifecycle_machine["device_state"] = device_state_name
@@ -7526,6 +7750,10 @@ def build_state(*, refresh_scope: str = "all") -> dict:
                 unified["free_mib"] = int(float(unified["free"]) / (1024 * 1024))
             if item.get("memory_source"):
                 unified["memory_source"] = item.get("memory_source")
+            if item.get("allocatable_mib") is not None and unified.get("allocatable_mib") is None:
+                unified["allocatable_mib"] = item.get("allocatable_mib")
+                if item.get("allocatable_mib_source"):
+                    unified["allocatable_mib_source"] = item.get("allocatable_mib_source")
             if item.get("resource_observed_at") and not unified.get("observed_at"):
                 unified["observed_at"] = item.get("resource_observed_at")
             item["devices"] = [unified]
@@ -8897,7 +9125,7 @@ def run_job(
                 load_lifecycle.STAGE_PLANNING_ALLOCATION,
                 "Planning layer allocation and validating admission…",
             )
-            core_rpc_targets = lambda: rpc_targets(scope=refresh_scope)
+            core_rpc_targets = lambda: launch_rpc_targets(scope=refresh_scope)
             core_refresh_rpc = lambda force=False: refresh_rpc(
                 force=force, scope=refresh_scope
             )

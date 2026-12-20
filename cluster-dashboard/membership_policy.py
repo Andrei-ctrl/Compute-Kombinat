@@ -30,6 +30,8 @@ import math
 import re
 from typing import Any, Iterable, Mapping
 
+import mobile_rpc_policy
+
 
 # ---------------------------------------------------------------------------
 # Stable defaults / reason vocabulary
@@ -684,6 +686,7 @@ def device_lifecycle(
     expected_protocol: Any = None,
     phone_hosts: Iterable[str] | None = None,
     required_memory_mib: float | None = None,
+    mobile_rpc_enabled: bool | None = None,
 ) -> dict[str, Any]:
     """Explain one device through the unified lifecycle/exclusion ladder.
 
@@ -939,13 +942,37 @@ def device_lifecycle(
             reason=reason,
         )
 
-    add_stage(
-        LIFECYCLE_AVAILABLE,
-        not previous_failed,
-        "available for placement" if not previous_failed else "not available",
-        code=failure_code or "unavailable",
-        reason=failure_reason or "Not available",
+    active_serving_evidence = bool(
+        _truthy_flag(obs.get("serving"))
+        or _truthy_flag(obs.get("active_member"))
+        or _truthy_flag(obs.get("active_placement"))
     )
+    policy_enabled = (
+        mobile_rpc_policy.mobile_rpc_enabled()
+        if mobile_rpc_enabled is None
+        else bool(mobile_rpc_enabled)
+    )
+    if (
+        mobile
+        and not previous_failed
+        and not policy_enabled
+        and not active_serving_evidence
+    ):
+        add_stage(
+            LIFECYCLE_AVAILABLE,
+            False,
+            mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON,
+            code=mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE,
+            reason=mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON,
+        )
+    else:
+        add_stage(
+            LIFECYCLE_AVAILABLE,
+            not previous_failed,
+            "available for placement" if not previous_failed else "not available",
+            code=failure_code or "unavailable",
+            reason=failure_reason or "Not available",
+        )
 
     if previous_failed:
         final_stage = LIFECYCLE_AVAILABLE
@@ -1020,6 +1047,7 @@ def device_lifecycle(
         "reason": "" if available else failure_reason,
         "code": "" if available else failure_code,
         "detail": failure_detail if not available else "",
+        "mobile_rpc_enabled": bool(policy_enabled),
     }
 
 
@@ -1932,6 +1960,14 @@ def _base_exclusion(
             "candidate is not declared rpc_compatible",
         )
     if mobile and not policy.allow_mobile:
+        if (
+            policy.name == "collective"
+            and "paused by policy" in str(policy.description or "").lower()
+        ):
+            return (
+                mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE,
+                mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON,
+            )
         return (
             "mobile_not_allowed",
             f"mobile candidate excluded by policy '{policy.name}' "
@@ -2605,15 +2641,30 @@ def migrate_server_only_profile(
 def migrate_collective_profile(
     *,
     operator_pins: tuple[str, ...] = (),
+    allow_mobile: bool | None = None,
 ) -> MembershipPolicy:
     """Build the dynamic Collective policy: all qualified machines participate.
 
-    Mobile devices are allowed only when they carry rpc_compatible and
-    qualification evidence; candidate/reachable phones fail closed.
+    Mobile devices are allowed only when the explicit mobile RPC gate is
+    enabled AND they carry rpc_compatible + qualification evidence;
+    candidate/reachable/mismatched phones fail closed.
     """
+    mobile_allowed = (
+        mobile_rpc_policy.mobile_rpc_enabled()
+        if allow_mobile is None
+        else bool(allow_mobile)
+    )
+    description = (
+        "all qualified machines (including qualified phones)"
+        if mobile_allowed
+        else (
+            "all qualified machines (mobile RPC placement paused by policy: "
+            "measured phone worker memory overhead fix not yet verified)"
+        )
+    )
     return MembershipPolicy(
         name="collective",
-        description="all qualified machines (including qualified phones)",
+        description=description,
         selectors=(
             MemberSelector(
                 selector_id="collective",
@@ -2621,7 +2672,7 @@ def migrate_collective_profile(
                 count=None,
             ),
         ),
-        allow_mobile=True,
+        allow_mobile=mobile_allowed,
         require_rpc_compatible=True,
         require_qualified=True,
         operator_pins=_as_tuple_text(operator_pins),

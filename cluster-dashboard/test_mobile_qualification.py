@@ -595,21 +595,31 @@ class CollectiveLaunchQualificationTests(unittest.TestCase):
         self.assertTrue(by_endpoint[unqualified]["mobile"])
         self.assertFalse(by_endpoint[unqualified]["qualified"])
 
-        kept = core_profile.filter_to_collective_devices(annotated)
-        kept_endpoints = {row["endpoint"] for row in kept}
-        self.assertIn(desktop, kept_endpoints)
-        self.assertIn(qualified, kept_endpoints)
-        self.assertNotIn(unqualified, kept_endpoints)
-
-        membership = distributed.freeze_launch_membership(
-            annotated,
-            profile=core_profile.get_collective_profile(),
-            joint_ok=True,
-            require_all=False,
+        # Default disabled policy excludes even qualified phones from launch.
+        disabled_kept = core_profile.filter_to_collective_devices(annotated)
+        self.assertEqual(
+            {row["endpoint"] for row in disabled_kept},
+            {desktop},
         )
-        self.assertIn(qualified, membership["endpoints"])
-        self.assertIn(desktop, membership["endpoints"])
-        self.assertNotIn(unqualified, membership["endpoints"])
+
+        with mock.patch.dict(
+            os.environ, {"COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED": "1"}
+        ):
+            kept = core_profile.filter_to_collective_devices(annotated)
+            kept_endpoints = {row["endpoint"] for row in kept}
+            self.assertIn(desktop, kept_endpoints)
+            self.assertIn(qualified, kept_endpoints)
+            self.assertNotIn(unqualified, kept_endpoints)
+
+            membership = distributed.freeze_launch_membership(
+                annotated,
+                profile=core_profile.get_collective_profile(),
+                joint_ok=True,
+                require_all=False,
+            )
+            self.assertIn(qualified, membership["endpoints"])
+            self.assertIn(desktop, membership["endpoints"])
+            self.assertNotIn(unqualified, membership["endpoints"])
 
 
 class PreviewExcludedReasonTests(unittest.TestCase):
@@ -779,43 +789,44 @@ class PreviewExcludedReasonTests(unittest.TestCase):
         self.assertEqual(row["protocol"]["detected"], "9.0.0")
 
     def test_qualified_phone_not_falsely_added_by_mobile_candidates(self):
-        endpoint = "10.0.1.5:50052"
-        state = {
-            "rpc": [
-                {"endpoint": endpoint, "kind": "phone", "total_mib": 8000, "free_mib": 6000}
-            ],
-            "online_worker_endpoints": [endpoint],
-            "phone_hosts": ["10.0.1.5"],
-            "machines": [
-                {
-                    "name": "qualified",
-                    "ip": "10.0.1.5",
-                    "mobile": True,
-                    "os": "android",
-                    "qualified": True,
-                    "rpc_compatible": True,
-                    "protocol": {
-                        "detected": "12.0.0",
-                        "required": "12.0.0",
-                        "compatible": True,
-                        "status": "compatible",
-                    },
-                }
-            ],
-            "memory_accounting": {
-                "mobile_candidates": [
+        with mock.patch.dict(os.environ, {"COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED": "1"}):
+            endpoint = "10.0.1.5:50052"
+            state = {
+                "rpc": [
+                    {"endpoint": endpoint, "kind": "phone", "total_mib": 8000, "free_mib": 6000}
+                ],
+                "online_worker_endpoints": [endpoint],
+                "phone_hosts": ["10.0.1.5"],
+                "machines": [
                     {
-                        "endpoint": endpoint,
-                        "kind": "phone",
-                        "physical_total_mib": 8000,
-                        "reported_free_mib": 6000,
-                        "deployable": False,
+                        "name": "qualified",
+                        "ip": "10.0.1.5",
+                        "mobile": True,
+                        "os": "android",
+                        "qualified": True,
+                        "rpc_compatible": True,
+                        "protocol": {
+                            "detected": "12.0.0",
+                            "required": "12.0.0",
+                            "compatible": True,
+                            "status": "compatible",
+                        },
                     }
-                ]
-            },
-        }
-        preview = self._preview(state)
-        self.assertEqual(preview["excluded"], [])
+                ],
+                "memory_accounting": {
+                    "mobile_candidates": [
+                        {
+                            "endpoint": endpoint,
+                            "kind": "phone",
+                            "physical_total_mib": 8000,
+                            "reported_free_mib": 6000,
+                            "deployable": False,
+                        }
+                    ]
+                },
+            }
+            preview = self._preview(state)
+            self.assertEqual(preview["excluded"], [])
 
 
 if __name__ == "__main__":

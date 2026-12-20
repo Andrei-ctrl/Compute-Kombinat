@@ -34,6 +34,7 @@ import shlex
 from typing import Any
 
 import launch_plan as _launch_plan
+import mobile_rpc_policy
 from gguf_inspect import (
     GGUFInfo,
     ModelSizeTable,
@@ -1318,11 +1319,15 @@ def _resolve_reserve_settings(
         if rpc_overhead_mib is not None
         else float(RPC_OVERHEAD_MIB)
     )
+    mobile_policy = mobile_rpc_policy.policy_metadata()
     return {
         "safety_default": safety_default,
         "safety_map": dict(safety_map) if safety_map else {},
         "compute_buffer_mib": compute,
         "rpc_overhead_mib": rpc,
+        "mobile_rpc_policy": mobile_policy,
+        "mobile_rpc_enabled": bool(mobile_policy.get("enabled")),
+        "mobile_worker_overhead_mib": float(mobile_policy.get("worker_overhead_mib") or 0.0),
     }
 
 
@@ -1416,6 +1421,9 @@ def _build_deficit_row(
     budget_source: str,
     model_layer_bytes: Sequence[int],
     deficit_mib: float,
+    memory_basis_mib: float | None = None,
+    memory_basis_source: str = "",
+    mobile: bool = False,
 ) -> dict[str, Any]:
     start = layer_range[0] if layer_range else None
     end = layer_range[1] if layer_range else None
@@ -1428,7 +1436,7 @@ def _build_deficit_row(
         usable_mib=usable_mib,
     )
     runtime_id = str(row.get("runtime_device_id") or row.get("id") or f"RPC{index}")
-    return {
+    deficit_row = {
         "device_id": runtime_id,
         "runtime_device_id": runtime_id,
         "device_key": str(
@@ -1456,6 +1464,14 @@ def _build_deficit_row(
         "reserves_mib": {key: round(float(value), 2) for key, value in reserves.items()},
         "suggested_reduction": suggestion,
     }
+    if memory_basis_mib is not None:
+        deficit_row["memory_basis_mib"] = round(float(memory_basis_mib), 2)
+    if memory_basis_source:
+        deficit_row["memory_basis_source"] = memory_basis_source
+    if mobile:
+        deficit_row["mobile"] = True
+        deficit_row["phone"] = True
+    return deficit_row
 
 
 def _format_deficit_line(deficit: Mapping[str, Any]) -> str:
@@ -1471,6 +1487,11 @@ def _format_deficit_line(deficit: Mapping[str, Any]) -> str:
         f"compute={_fmt_mib(reserves.get('compute_buffers_mib', 0))}, "
         f"rpc={_fmt_mib(reserves.get('rpc_overhead_mib', 0))}"
     )
+    if float(reserves.get("mobile_worker_overhead_mib", 0) or 0) > 0:
+        reserve_text += (
+            f", mobile_worker_overhead="
+            f"{_fmt_mib(reserves.get('mobile_worker_overhead_mib', 0))}"
+        )
     line = (
         f"- {device_id} {endpoint} ({kind}): available {available_text} MiB, "
         f"usable {_fmt_mib(deficit.get('usable_mib', 0))} MiB ({reserve_text}), "
@@ -1986,6 +2007,29 @@ def validate_launch_admission(
         shared_group = _shared_group_for_row(
             row, kind=kind, endpoint=endpoint, device_id=device_id
         )
+        is_mobile = bool(
+            kind in {"phone", "unified"}
+            or mobile_rpc_policy.is_mobile_row(
+                row,
+                phone_hosts=set(phone_hosts or set()),
+            )
+        )
+        if is_mobile and not settings["mobile_rpc_enabled"]:
+            raise AdmissionError(
+                "Memory admission rejected launch: "
+                f"{mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
+                f"(code: {mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE})",
+                code=mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE,
+                evidence={
+                    "model": model_evidence,
+                    "command": command_info,
+                    "endpoint": endpoint,
+                    "device_id": device_id,
+                    "mobile_rpc_policy": dict(settings["mobile_rpc_policy"]),
+                    "reason": mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON,
+                    "exclusion_code": mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE,
+                },
+            )
         free_mib = _num_mib(
             row.get("free_mib", row.get("reported_free_mib", row.get("available_mib"))),
             f"free_mib for {device_id}",
@@ -1995,21 +2039,53 @@ def validate_launch_admission(
         placement_usable = _num_mib(
             placement_usable_raw, f"usable_mib for {device_id}"
         )
+        allocatable_mib = (
+            mobile_rpc_policy.explicit_allocatable_mib(row) if is_mobile else None
+        )
+        mobile_overhead = (
+            float(settings["mobile_worker_overhead_mib"]) if is_mobile else 0.0
+        )
         safety = _device_safety(kind, settings)
-        if free_mib is not None:
-            usable_mib = max(
-                0.0,
-                free_mib - safety - kv_per_row - compute_reserve - rpc_reserve,
+        if allocatable_mib is not None or free_mib is not None:
+            memory_basis = (
+                float(allocatable_mib)
+                if allocatable_mib is not None
+                else float(free_mib)  # type: ignore[arg-type]
             )
-            budget_source = "recomputed_from_free"
+            memory_basis_source = (
+                "allocatable_mib" if allocatable_mib is not None else "free_mib"
+            )
+            usable_mib = mobile_rpc_policy.compute_usable_weight_budget_mib(
+                memory_basis_mib=memory_basis,
+                safety_reserve_mib=safety,
+                kv_reserve_mib=kv_per_row,
+                compute_buffers_mib=compute_reserve,
+                rpc_overhead_mib=rpc_reserve,
+                mobile_worker_overhead_mib=mobile_overhead,
+            )
+            budget_source = (
+                "recomputed_from_allocatable"
+                if allocatable_mib is not None
+                else "recomputed_from_free"
+            )
+            reserves_total = (
+                safety
+                + kv_per_row
+                + compute_reserve
+                + rpc_reserve
+                + mobile_overhead
+            )
             reserves = {
                 "safety_reserve_mib": safety,
                 "kv_reserve_mib": kv_per_row,
                 "compute_buffers_mib": compute_reserve,
                 "rpc_overhead_mib": rpc_reserve,
-                "reserves_total_mib": safety + kv_per_row + compute_reserve + rpc_reserve,
+                "mobile_worker_overhead_mib": mobile_overhead,
+                "reserves_total_mib": reserves_total,
             }
         elif placement_usable is not None:
+            memory_basis = None
+            memory_basis_source = "placement_usable"
             usable_mib = max(0.0, placement_usable)
             budget_source = "placement_usable"
             reserves = {
@@ -2017,6 +2093,7 @@ def validate_launch_admission(
                 "kv_reserve_mib": 0.0,
                 "compute_buffers_mib": 0.0,
                 "rpc_overhead_mib": 0.0,
+                "mobile_worker_overhead_mib": 0.0,
                 "reserves_total_mib": 0.0,
             }
         else:
@@ -2042,8 +2119,11 @@ def validate_launch_admission(
                 "endpoint": endpoint,
                 "kind": kind,
                 "shared_group": shared_group,
+                "mobile": is_mobile,
                 "free_mib": free_mib,
                 "total_mib": total_mib,
+                "memory_basis_mib": memory_basis,
+                "memory_basis_source": memory_basis_source,
                 "usable_mib": usable_mib,
                 "placement_usable": placement_usable,
                 "budget_source": budget_source,
@@ -2054,7 +2134,6 @@ def validate_launch_admission(
                 "non_layer_bytes": non_layer_by_slot[index],
             }
         )
-
     # Shared/unified pools must be counted once and checked as one pool.
     grouped: dict[str, list[dict[str, Any]]] = {}
     for record in device_records:
@@ -2066,12 +2145,24 @@ def validate_launch_admission(
     deficits_by_index: dict[int, dict[str, Any]] = {}
 
     for group_key, members in grouped.items():
-        if len(members) > 1 and members[0]["free_mib"] is not None:
-            # Unified/shared pool: max free is a single physical pool; do not
-            # sum duplicate host free across backends.
-            pool_free = max(float(member["free_mib"]) for member in members)
+        if len(members) > 1 and any(member["memory_basis_mib"] is not None for member in members):
+            # Unified/shared pool: max basis is a single physical pool; do not
+            # sum duplicate host free/allocatable across backends. Mobile pools
+            # subtract the measured worker overhead once per physical worker.
+            pool_free = max(
+                float(member["memory_basis_mib"])
+                if member["memory_basis_mib"] is not None
+                else float(member["free_mib"])
+                for member in members
+            )
             pool_kind = str(members[0]["kind"])
             pool_safety = _device_safety(pool_kind, settings)
+            pool_mobile = any(bool(member["mobile"]) for member in members)
+            pool_overhead = (
+                float(settings["mobile_worker_overhead_mib"])
+                if pool_mobile and settings["mobile_rpc_enabled"]
+                else 0.0
+            )
             member_count = len(members)
             pool_compute = compute_reserve * member_count
             pool_rpc = rpc_reserve * member_count
@@ -2081,7 +2172,8 @@ def validate_launch_admission(
                 - pool_safety
                 - kv_total
                 - pool_compute
-                - pool_rpc,
+                - pool_rpc
+                - pool_overhead,
             )
             pool_requested = sum(int(member["requested_bytes"]) for member in members)
             pool_requested_mib = pool_requested / MIB
@@ -2100,8 +2192,14 @@ def validate_launch_admission(
                     "kv_reserve_mib": round(kv_total, 2),
                     "compute_buffers_mib": round(pool_compute, 2),
                     "rpc_overhead_mib": round(pool_rpc, 2),
+                    "mobile_worker_overhead_mib": round(pool_overhead, 2),
                     "reserves_total_mib": round(
-                        pool_safety + kv_total + pool_compute + pool_rpc, 2
+                        pool_safety
+                        + kv_total
+                        + pool_compute
+                        + pool_rpc
+                        + pool_overhead,
+                        2,
                     ),
                 },
             }
@@ -2197,6 +2295,9 @@ def validate_launch_admission(
                 budget_source=str(record["budget_source"]),
                 model_layer_bytes=model_table.layer_bytes,
                 deficit_mib=max(0.0, deficit_mib),
+                memory_basis_mib=record.get("memory_basis_mib"),
+                memory_basis_source=str(record.get("memory_basis_source") or ""),
+                mobile=bool(record.get("mobile")),
             )
             deficits.append(deficit_row)
             deficits_by_index[index] = deficit_row
@@ -2244,6 +2345,15 @@ def validate_launch_admission(
                 },
             }
         )
+        if record.get("memory_basis_mib") is not None:
+            device_evidence[-1]["memory_basis_mib"] = round(
+                float(record["memory_basis_mib"]), 2
+            )
+        if record.get("memory_basis_source"):
+            device_evidence[-1]["memory_basis_source"] = record["memory_basis_source"]
+        if record.get("mobile"):
+            device_evidence[-1]["mobile"] = True
+            device_evidence[-1]["phone"] = True
 
     if (
         coordinator_account is not None
@@ -2327,6 +2437,7 @@ def validate_launch_admission(
         "command": command_info,
         "devices": device_evidence,
         "shared_groups": group_evidence,
+        "mobile_rpc_policy": dict(settings["mobile_rpc_policy"]),
         "kv_mib": round(kv_total, 3),
         "kv_source": kv_source,
         "kv_cache": (
@@ -2378,6 +2489,7 @@ def validate_launch_admission(
         "command": command_info,
         "devices": device_evidence,
         "shared_groups": group_evidence,
+        "mobile_rpc_policy": dict(settings["mobile_rpc_policy"]),
         "kv_mib": round(kv_total, 3),
         "kv_source": kv_source,
         "kv_cache": (

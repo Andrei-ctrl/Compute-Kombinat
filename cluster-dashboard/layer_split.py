@@ -24,6 +24,7 @@ from typing import Any, Literal
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from envfile import env
 import membership_policy as _membership_policy
+import mobile_rpc_policy
 from launch_plan import (
     SCHEDULE_MODE_COLLECTIVE,
     SCHEDULE_MODE_CORE,
@@ -130,6 +131,10 @@ class BackendBudget:
     qualified: bool = True
     qualification_state: str = ""
     lifecycle_stage: str = ""
+    memory_basis_mib: float | None = None
+    memory_basis_source: str = ""
+    mobile_worker_overhead_mib: float = 0.0
+    mobile_worker_overhead_source: str = ""
 
     @property
     def device_key(self) -> str:
@@ -160,8 +165,12 @@ class PlacementPlan:
     phone_quota_percent: int = 0
     phone_quota_total_layers: int = 0
     profile: str = ""
+    mobile_rpc_policy: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
+        mobile_policy = dict(
+            self.mobile_rpc_policy or mobile_rpc_policy.policy_metadata()
+        )
         return {
             "ok": self.ok,
             "mode": self.mode,
@@ -188,6 +197,10 @@ class PlacementPlan:
                 "min_layers_per_phone": self.phone_min_layers,
                 "total_min_layers": self.phone_quota_total_layers,
             },
+            "mobile_rpc_policy": mobile_policy,
+            "mobile_rpc_enabled": bool(mobile_policy.get("enabled")),
+            "mobile_worker_overhead_mib": mobile_policy.get("worker_overhead_mib"),
+            "mobile_worker_overhead_source": mobile_policy.get("overhead_source"),
             "predicted": True,
         }
 
@@ -204,18 +217,29 @@ def usable_mib(
     kv_mib: float = 0.0,
     compute_buffers_mib: float = COMPUTE_BUFFER_MIB,
     rpc_overhead_mib: float = RPC_OVERHEAD_MIB,
+    mobile_worker_overhead_mib: float = 0.0,
+    memory_basis_mib: float | None = None,
 ) -> float:
     """Usable memory for model weights on one backend.
 
-    M = F - R - K - B  (free − safety − KV share − buffers/RPC)
-    Zero free stays zero; total is never a fallback. Page cache / swap are
-    not treated as guaranteed capacity.
+    M = basis - overhead - safety - KV share - buffers/RPC
+    The basis is ``free_mib`` for ordinary workers and the explicit
+    ``allocatable_mib`` (falling back to free) for mobile workers. Mobile
+    workers additionally subtract the measured fixed worker overhead. Zero
+    basis stays zero; total is never a fallback.
     """
     del total_mib
-    if free_mib <= 0:
+    basis = float(free_mib) if memory_basis_mib is None else float(memory_basis_mib)
+    if basis <= 0:
         return 0.0
-    reserve = safety_margin_mib(kind) + kv_mib + compute_buffers_mib + rpc_overhead_mib
-    return max(0.0, float(free_mib) - reserve)
+    return mobile_rpc_policy.compute_usable_weight_budget_mib(
+        memory_basis_mib=basis,
+        safety_reserve_mib=safety_margin_mib(kind),
+        kv_reserve_mib=kv_mib,
+        compute_buffers_mib=compute_buffers_mib,
+        rpc_overhead_mib=rpc_overhead_mib,
+        mobile_worker_overhead_mib=mobile_worker_overhead_mib,
+    )
 
 
 def ssh(remote: str, timeout: float = 120) -> subprocess.CompletedProcess:
@@ -333,16 +357,28 @@ def _apply_shared_memory_caps(budgets: list[BackendBudget]) -> None:
     for group, members in by_group.items():
         if len(members) <= 1:
             continue
-        # Cap the sum of usable budgets to the max free among members
-        # (single physical pool), then scale proportionally.
-        pool = max(m.free_mib for m in members)
-        # One safety pass for the pool
-        pool_usable = max(
-            0.0,
-            float(pool)
-            - safety_margin_mib(members[0].kind)
-            - COMPUTE_BUFFER_MIB
-            - RPC_OVERHEAD_MIB,
+        # Cap the sum of usable budgets to the max memory basis among members
+        # (single physical pool), then scale proportionally. Explicit
+        # allocatable_mib on mobile rows is preferred over raw free_mib.
+        pool = max(
+            float(m.memory_basis_mib)
+            if m.memory_basis_mib is not None
+            else float(m.free_mib)
+            for m in members
+        )
+        # One safety pass and one measured mobile worker overhead pass for the
+        # shared physical pool.
+        pool_overhead = max(
+            (float(m.mobile_worker_overhead_mib) for m in members),
+            default=0.0,
+        )
+        pool_usable = mobile_rpc_policy.compute_usable_weight_budget_mib(
+            memory_basis_mib=float(pool),
+            safety_reserve_mib=safety_margin_mib(members[0].kind),
+            kv_reserve_mib=0.0,
+            compute_buffers_mib=COMPUTE_BUFFER_MIB,
+            rpc_overhead_mib=RPC_OVERHEAD_MIB,
+            mobile_worker_overhead_mib=pool_overhead,
         )
         current = sum(m.usable_mib for m in members)
         if current <= pool_usable + 1e-6 or current <= 0:
@@ -370,9 +406,14 @@ def build_budgets(
     devices: list[BackendBudget] = []
     excluded: list[BackendBudget] = []
     seen_pc = 0
+    mobile_policy = mobile_rpc_policy.policy_metadata()
+    mobile_rpc_on = bool(mobile_policy.get("enabled"))
+    mobile_overhead_configured = float(mobile_policy.get("worker_overhead_mib") or 0.0)
+    mobile_overhead_source = str(mobile_policy.get("overhead_source") or "")
     n_online = 0
     # Split KV reserve across online devices later; first pass counts online.
     tentative: list[BackendBudget] = []
+    raw_by_budget: dict[int, dict] = {}
     for dev in raw:
         endpoint = str(dev["endpoint"])
         total = int(dev["total_mib"])
@@ -435,7 +476,11 @@ def build_budgets(
             canonical_sort_key=canonical_device_sort_key(
                 dev, endpoint=endpoint, kind=kind
             ),
-            mobile=bool(qualification.get("mobile") or kind == "phone"),
+            mobile=bool(
+                qualification.get("mobile")
+                or kind in {"phone", "unified"}
+                or mobile_rpc_policy.is_mobile_row(dev, phone_hosts=phone_hosts)
+            ),
             platform=str(
                 dev.get("platform") or dev.get("os") or dev.get("os_name") or ""
             ).strip(),
@@ -444,6 +489,7 @@ def build_budgets(
             qualification_state=str(qualification.get("qualification_state") or ""),
         )
         tentative.append(budget)
+        raw_by_budget[id(budget)] = dev
         if online:
             n_online += 1
 
@@ -480,20 +526,55 @@ def build_budgets(
             budget.usable_mib = 0.0
             excluded.append(budget)
             continue
+        if budget.mobile and not mobile_rpc_on:
+            budget.excluded_code = mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE
+            budget.excluded_reason = mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON
+            budget.lifecycle_stage = "RPC qualified"
+            budget.usable_mib = 0.0
+            budget.memory_basis_source = "mobile_rpc_disabled"
+            budget.mobile_worker_overhead_mib = 0.0
+            budget.mobile_worker_overhead_source = mobile_overhead_source
+            excluded.append(budget)
+            continue
+        basis_mib = float(budget.free_mib)
+        basis_source = "free_mib"
+        mobile_overhead = 0.0
+        overhead_source = ""
+        if budget.mobile:
+            basis_mib, basis_source = mobile_rpc_policy.mobile_memory_basis_mib(
+                raw_by_budget.get(id(budget), {}),
+                fallback_free_mib=budget.free_mib,
+            )
+            mobile_overhead = mobile_overhead_configured
+            overhead_source = mobile_overhead_source
+        budget.memory_basis_mib = basis_mib
+        budget.memory_basis_source = basis_source
+        budget.mobile_worker_overhead_mib = mobile_overhead
+        budget.mobile_worker_overhead_source = overhead_source
         budget.base_usable_mib = usable_mib(
             budget.free_mib,
             budget.total_mib,
             kind=budget.kind,
             kv_mib=0.0,
+            mobile_worker_overhead_mib=mobile_overhead,
+            memory_basis_mib=basis_mib,
         )
         budget.usable_mib = usable_mib(
             budget.free_mib,
             budget.total_mib,
             kind=budget.kind,
             kv_mib=kv_each,
+            mobile_worker_overhead_mib=mobile_overhead,
+            memory_basis_mib=basis_mib,
         )
         if budget.usable_mib <= 0:
-            budget.excluded_reason = "No usable memory after reserves"
+            if budget.mobile and mobile_rpc_on:
+                budget.excluded_reason = (
+                    "No usable memory after mobile worker overhead "
+                    f"({mobile_overhead:.0f} MiB) and reserves"
+                )
+            else:
+                budget.excluded_reason = "No usable memory after reserves"
             budget.excluded_code = "no_usable_memory"
             budget.lifecycle_stage = "Memory verified"
             excluded.append(budget)
@@ -840,6 +921,7 @@ def schedule_layers(
         need_mib=need,
         have_mib=have,
         min_devices=min_devices,
+        mobile_rpc_policy=mobile_rpc_policy.policy_metadata(),
         excluded=[
             {
                 "id": e.id,
@@ -856,6 +938,10 @@ def schedule_layers(
                 "protocol": dict(e.protocol),
                 "protocol_status": (e.protocol or {}).get("status", "unknown"),
                 "rpc_protocol": (e.protocol or {}).get("detected"),
+                "memory_basis_mib": e.memory_basis_mib,
+                "memory_basis_source": e.memory_basis_source,
+                "mobile_worker_overhead_mib": e.mobile_worker_overhead_mib,
+                "mobile_worker_overhead_source": e.mobile_worker_overhead_source,
             }
             for e in excluded
         ],
@@ -887,6 +973,24 @@ def schedule_layers(
                 "ALL WORKERS mode cannot place the model: combined usable memory "
                 "of every online worker is insufficient."
             )
+        mobile_eligible = [b for b in eligible if b.mobile]
+        if mobile_eligible:
+            policy_meta = plan.mobile_rpc_policy or mobile_rpc_policy.policy_metadata()
+            detail = (
+                f"{detail} Mobile workers are budgeted with a measured fixed worker "
+                f"memory overhead of {float(policy_meta.get('worker_overhead_mib') or 0):.0f} "
+                f"MiB (source {policy_meta.get('overhead_source')}); shortfall "
+                f"{max(0.0, weight - have):.1f} MiB after overhead."
+            ).strip()
+        elif any(
+            b.mobile and b.excluded_code == mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE
+            for b in excluded
+        ):
+            detail = (
+                f"{detail} Mobile RPC placement is disabled by policy: "
+                f"{mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
+                f"({mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE})."
+            ).strip()
         plan.error = str(InsufficientCapacity(weight, have, detail))
         return plan
 
@@ -914,11 +1018,19 @@ def schedule_layers(
             minimum_weight = sum(smallest_layers[:per_phone_min])
             if minimum_weight > phone.usable_mib + 1e-6:
                 deficit = minimum_weight - phone.usable_mib
+                overhead_note = ""
+                if phone.mobile_worker_overhead_mib:
+                    overhead_note = (
+                        f", mobile worker overhead {phone.mobile_worker_overhead_mib:.0f} MiB "
+                        f"({phone.mobile_worker_overhead_source or 'configured'})"
+                        f" applied to {phone.memory_basis_source or 'free_mib'} basis "
+                        f"{float(phone.memory_basis_mib or 0):.0f} MiB"
+                    )
                 plan.error = (
                     "Phone layer quota memory deficit: qualified phone "
                     f"{phone.endpoint} ({phone.kind}) requires at least {per_phone_min} "
                     f"layer(s) (~{minimum_weight:.1f} MiB minimum weight) but only "
-                    f"{phone.usable_mib:.1f} MiB is usable after reserves (shortfall "
+                    f"{phone.usable_mib:.1f} MiB is usable after reserves{overhead_note} (shortfall "
                     f"{deficit:.1f} MiB). Free memory, reduce context/KV, or remove the "
                     "phone before deployment."
                 )
@@ -1015,8 +1127,7 @@ def schedule_layers(
         part = max(0, layers)  # tensor-split uses relative weights; layer counts work
         split_parts.append(part)
         protocol = dict(b.protocol or {})
-        assigned.append(
-            {
+        assigned_row = {
                 "id": b.id,
                 "device_key": b.device_key,
                 "endpoint": b.endpoint,
@@ -1047,6 +1158,10 @@ def schedule_layers(
                 "protocol": protocol,
                 "protocol_status": protocol.get("status", "unknown"),
                 "rpc_protocol": protocol.get("detected"),
+                "memory_basis_mib": b.memory_basis_mib,
+                "memory_basis_source": b.memory_basis_source,
+                "mobile_worker_overhead_mib": b.mobile_worker_overhead_mib,
+                "mobile_worker_overhead_source": b.mobile_worker_overhead_source,
                 "qualified_phone": bool(b.mobile),
                 "phone_min_layers": per_phone_min if b.mobile else 0,
                 "status": "Available",
@@ -1055,7 +1170,9 @@ def schedule_layers(
                 "exclusion_reason": "",
                 "predicted": True,
             }
-        )
+        if b.mobile and b.memory_basis_source == "allocatable_mib" and b.memory_basis_mib is not None:
+            assigned_row["allocatable_mib"] = b.memory_basis_mib
+        assigned.append(assigned_row)
 
     # Devices not selected among eligible → excluded with reason
     selected_keys = {device_uid(d) for d in assigned}
@@ -1078,6 +1195,10 @@ def schedule_layers(
                     "protocol": protocol,
                     "protocol_status": protocol.get("status", "unknown"),
                     "rpc_protocol": protocol.get("detected"),
+                    "memory_basis_mib": b.memory_basis_mib,
+                    "memory_basis_source": b.memory_basis_source,
+                    "mobile_worker_overhead_mib": b.mobile_worker_overhead_mib,
+                    "mobile_worker_overhead_source": b.mobile_worker_overhead_source,
                 }
             )
 

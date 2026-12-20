@@ -9,6 +9,7 @@ reconciliation.
 from __future__ import annotations
 
 import copy
+import os
 import unittest
 from contextlib import ExitStack
 from unittest import mock
@@ -645,26 +646,33 @@ class MobileInventoryTests(InventoryPreservationBase):
                 "device_key": "phone|b",
             },
         ]
-        budgets, _excluded = layer_split.build_budgets(
-            phone_rows,
-            phone_hosts={"192.168.250.17"},
-            online_endpoints={PHONE_ENDPOINT},
-        )
-        self.assertEqual({budget.kind for budget in budgets}, {"phone"})
-        self.assertEqual(
-            {budget.shared_group for budget in budgets},
-            {"unified:192.168.250.17"},
-        )
-        accounts = memory_accounting.account_endpoints(
-            phone_rows,
-            phone_hosts={"192.168.250.17"},
-            online_endpoints={PHONE_ENDPOINT},
-        )
-        self.assertEqual({account.kind for account in accounts}, {"phone"})
-        self.assertEqual({account.shared_group for account in accounts}, {"unified:192.168.250.17"})
-        self.assertEqual(memory_accounting.unified_reported_free_mib(accounts), 4000)
-        for account in accounts:
-            self.assertEqual(account.reserves.safety_reserve_mib, 768)
+        with mock.patch.dict(
+            os.environ,
+            {
+                "COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED": "1",
+                "COMPUTE_KOMBINAT_MOBILE_WORKER_OVERHEAD_MIB": "0",
+            },
+        ):
+            budgets, _excluded = layer_split.build_budgets(
+                phone_rows,
+                phone_hosts={"192.168.250.17"},
+                online_endpoints={PHONE_ENDPOINT},
+            )
+            self.assertEqual({budget.kind for budget in budgets}, {"phone"})
+            self.assertEqual(
+                {budget.shared_group for budget in budgets},
+                {"unified:192.168.250.17"},
+            )
+            accounts = memory_accounting.account_endpoints(
+                phone_rows,
+                phone_hosts={"192.168.250.17"},
+                online_endpoints={PHONE_ENDPOINT},
+            )
+            self.assertEqual({account.kind for account in accounts}, {"phone"})
+            self.assertEqual({account.shared_group for account in accounts}, {"unified:192.168.250.17"})
+            self.assertEqual(memory_accounting.unified_reported_free_mib(accounts), 4000)
+            for account in accounts:
+                self.assertEqual(account.reserves.safety_reserve_mib, 768)
 
     def test_android_placement_machine_memory_summary_counts_unified_pool_once(self):
         phone_row = {
@@ -716,22 +724,29 @@ class PhoneKindNormalizationTests(unittest.TestCase):
         self.assertTrue(rows[0]["phone"])
 
     def test_phone_safety_reserve_768_and_shared_unified_group(self):
-        budgets, _excluded = layer_split.build_budgets(
-            [{
-                "id": "RPC0",
-                "endpoint": "10.0.1.10:50052",
-                "kind": "extra-gpu",
-                "total_mib": 8000,
-                "free_mib": 6000,
-                "mobile": True,
-            }],
-            phone_hosts={"10.0.1.10"},
-            online_endpoints={"10.0.1.10:50052"},
-        )
-        self.assertEqual(len(budgets), 1)
-        self.assertEqual(budgets[0].kind, "phone")
-        self.assertEqual(budgets[0].shared_group, "unified:10.0.1.10")
-        self.assertEqual(layer_split.safety_margin_mib(budgets[0].kind), 768)
+        with mock.patch.dict(
+            os.environ,
+            {
+                "COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED": "1",
+                "COMPUTE_KOMBINAT_MOBILE_WORKER_OVERHEAD_MIB": "0",
+            },
+        ):
+            budgets, _excluded = layer_split.build_budgets(
+                [{
+                    "id": "RPC0",
+                    "endpoint": "10.0.1.10:50052",
+                    "kind": "extra-gpu",
+                    "total_mib": 8000,
+                    "free_mib": 6000,
+                    "mobile": True,
+                }],
+                phone_hosts={"10.0.1.10"},
+                online_endpoints={"10.0.1.10:50052"},
+            )
+            self.assertEqual(len(budgets), 1)
+            self.assertEqual(budgets[0].kind, "phone")
+            self.assertEqual(budgets[0].shared_group, "unified:10.0.1.10")
+            self.assertEqual(layer_split.safety_margin_mib(budgets[0].kind), 768)
 
 
 class ActualAllocationMappingTests(unittest.TestCase):

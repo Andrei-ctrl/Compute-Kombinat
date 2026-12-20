@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import itertools
+import os
 import types
 import unittest
 from unittest import mock
@@ -18,6 +20,15 @@ from layer_split import schedule_layers
 import worker_states
 
 
+@contextmanager
+def _mobile_rpc_enabled(*, overhead_mib=None):
+    updates = {"COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED": "1"}
+    if overhead_mib is not None:
+        updates["COMPUTE_KOMBINAT_MOBILE_WORKER_OVERHEAD_MIB"] = str(overhead_mib)
+    with mock.patch.dict(os.environ, updates):
+        yield
+
+
 def _device(endpoint, total, free, ident="RPC0", **extra):
     row = {
         "id": ident,
@@ -29,10 +40,10 @@ def _device(endpoint, total, free, ident="RPC0", **extra):
     return row
 
 
-def _qualified_phone(index, *, free=7000, **extra):
+def _qualified_phone(index, *, free=12000, total=16000, **extra):
     row = _device(
         f"10.0.{index}.1:50052",
-        8000,
+        total,
         free,
         f"P{index}",
         kind="phone",
@@ -46,6 +57,13 @@ def _qualified_phone(index, *, free=7000, **extra):
 
 
 class PhoneQuotaSchedulingTests(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.dict(
+            os.environ, {"COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED": "1"}
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_quota_math_for_one_to_five_qualified_phones(self):
         self.assertEqual(
             [lp.phone_minimum_layers(n, 48) for n in range(1, 6)],
@@ -140,7 +158,7 @@ class PhoneQuotaSchedulingTests(unittest.TestCase):
                     )
                 ]
                 devices.extend(
-                    _qualified_phone(i, free=6000)
+                    _qualified_phone(i, free=12000)
                     for i in range(1, phone_count + 1)
                 )
                 plan = schedule_layers(
@@ -252,7 +270,7 @@ class PhoneQuotaSchedulingTests(unittest.TestCase):
                 "PC",
                 kind="server-cpu",
             ),
-            _qualified_phone(1, free=1500),
+            _qualified_phone(1, free=6000),
         ]
         plan = schedule_layers(
             devices,
@@ -433,135 +451,139 @@ class CollectiveProfileTests(unittest.TestCase):
         self.assertIn("manual", specs)
 
     def test_collective_membership_policy_includes_only_qualified_phones(self):
-        policy = core_profile.collective_membership_policy()
-        self.assertEqual(policy.name, "collective")
-        self.assertTrue(policy.allow_mobile)
-        candidates = [
-            mp.MembershipCandidate(
-                device_id="server",
-                backend_id="rpc0",
-                platform="linux",
-                endpoint_observation=mp.TransportObservation(
-                    endpoint="10.0.0.1:50052", transport="lan", observed_at=990.0
+        with _mobile_rpc_enabled():
+            policy = core_profile.collective_membership_policy()
+            self.assertEqual(policy.name, "collective")
+            self.assertTrue(policy.allow_mobile)
+            candidates = [
+                mp.MembershipCandidate(
+                    device_id="server",
+                    backend_id="rpc0",
+                    platform="linux",
+                    endpoint_observation=mp.TransportObservation(
+                        endpoint="10.0.0.1:50052", transport="lan", observed_at=990.0
+                    ),
+                    memory=mp.MemoryMeasurement(
+                        total_mib=32000,
+                        available_mib=24000,
+                        provenance="measured",
+                        quality="measured",
+                        observed_at=990.0,
+                    ),
+                    capabilities=mp.Capabilities(rpc_compatible=True, mobile=False, backends=("cpu",)),
+                    qualification=mp.QualificationEvidence(state="InferenceQualified", serving=True),
                 ),
-                memory=mp.MemoryMeasurement(
-                    total_mib=32000,
-                    available_mib=24000,
-                    provenance="measured",
-                    quality="measured",
-                    observed_at=990.0,
+                mp.MembershipCandidate(
+                    device_id="phone",
+                    backend_id="rpc0",
+                    platform="android",
+                    endpoint_observation=mp.TransportObservation(
+                        endpoint="10.0.1.1:50052", transport="lan", observed_at=990.0
+                    ),
+                    memory=mp.MemoryMeasurement(
+                        total_mib=8000,
+                        available_mib=5000,
+                        provenance="measured",
+                        quality="measured",
+                        observed_at=990.0,
+                    ),
+                    capabilities=mp.Capabilities(rpc_compatible=True, mobile=True, backends=("vulkan",)),
+                    qualification=mp.QualificationEvidence(state="InferenceQualified", serving=False),
                 ),
-                capabilities=mp.Capabilities(rpc_compatible=True, mobile=False, backends=("cpu",)),
-                qualification=mp.QualificationEvidence(state="InferenceQualified", serving=True),
-            ),
-            mp.MembershipCandidate(
-                device_id="phone",
-                backend_id="rpc0",
-                platform="android",
-                endpoint_observation=mp.TransportObservation(
-                    endpoint="10.0.1.1:50052", transport="lan", observed_at=990.0
+                mp.MembershipCandidate(
+                    device_id="candidate-phone",
+                    backend_id="rpc0",
+                    platform="android",
+                    endpoint_observation=mp.TransportObservation(
+                        endpoint="10.0.1.2:50052", transport="lan", observed_at=990.0
+                    ),
+                    memory=mp.MemoryMeasurement(
+                        total_mib=8000,
+                        available_mib=5000,
+                        provenance="measured",
+                        quality="measured",
+                        observed_at=990.0,
+                    ),
+                    capabilities=mp.Capabilities(rpc_compatible=True, mobile=True, backends=("vulkan",)),
+                    qualification=mp.QualificationEvidence(state="Reachable", serving=False),
                 ),
-                memory=mp.MemoryMeasurement(
-                    total_mib=8000,
-                    available_mib=5000,
-                    provenance="measured",
-                    quality="measured",
-                    observed_at=990.0,
+                mp.MembershipCandidate(
+                    device_id="bad-protocol-phone",
+                    backend_id="rpc0",
+                    platform="android",
+                    endpoint_observation=mp.TransportObservation(
+                        endpoint="10.0.1.3:50052", transport="lan", observed_at=990.0
+                    ),
+                    memory=mp.MemoryMeasurement(
+                        total_mib=8000,
+                        available_mib=5000,
+                        provenance="measured",
+                        quality="measured",
+                        observed_at=990.0,
+                    ),
+                    capabilities=mp.Capabilities(rpc_compatible=False, mobile=True, backends=("vulkan",)),
+                    qualification=mp.QualificationEvidence(state="InferenceQualified", serving=False),
                 ),
-                capabilities=mp.Capabilities(rpc_compatible=True, mobile=True, backends=("vulkan",)),
-                qualification=mp.QualificationEvidence(state="InferenceQualified", serving=False),
-            ),
-            mp.MembershipCandidate(
-                device_id="candidate-phone",
-                backend_id="rpc0",
-                platform="android",
-                endpoint_observation=mp.TransportObservation(
-                    endpoint="10.0.1.2:50052", transport="lan", observed_at=990.0
-                ),
-                memory=mp.MemoryMeasurement(
-                    total_mib=8000,
-                    available_mib=5000,
-                    provenance="measured",
-                    quality="measured",
-                    observed_at=990.0,
-                ),
-                capabilities=mp.Capabilities(rpc_compatible=True, mobile=True, backends=("vulkan",)),
-                qualification=mp.QualificationEvidence(state="Reachable", serving=False),
-            ),
-            mp.MembershipCandidate(
-                device_id="bad-protocol-phone",
-                backend_id="rpc0",
-                platform="android",
-                endpoint_observation=mp.TransportObservation(
-                    endpoint="10.0.1.3:50052", transport="lan", observed_at=990.0
-                ),
-                memory=mp.MemoryMeasurement(
-                    total_mib=8000,
-                    available_mib=5000,
-                    provenance="measured",
-                    quality="measured",
-                    observed_at=990.0,
-                ),
-                capabilities=mp.Capabilities(rpc_compatible=False, mobile=True, backends=("vulkan",)),
-                qualification=mp.QualificationEvidence(state="InferenceQualified", serving=False),
-            ),
-        ]
-        decision = mp.evaluate_membership(policy, candidates, {"now_seconds": 1000.0})
-        self.assertTrue(decision.ok)
-        self.assertEqual([m.device_id for m in decision.selected], ["server", "phone"])
-        reasons = {e.device_id: e.reason for e in decision.excluded}
-        self.assertEqual(reasons["candidate-phone"], "unqualified")
-        self.assertEqual(reasons["bad-protocol-phone"], "phone_not_rpc_compatible")
+            ]
+            decision = mp.evaluate_membership(policy, candidates, {"now_seconds": 1000.0})
+            self.assertTrue(decision.ok)
+            self.assertEqual([m.device_id for m in decision.selected], ["server", "phone"])
+            reasons = {e.device_id: e.reason for e in decision.excluded}
+            self.assertEqual(reasons["candidate-phone"], "unqualified")
+            self.assertEqual(reasons["bad-protocol-phone"], "phone_not_rpc_compatible")
+
 
     def test_collective_freeze_membership_is_order_independent_and_excludes_candidates(self):
-        devices = [
-            {
-                "id": "RPC0",
-                "endpoint": "10.0.0.1:50052",
-                "total_mib": 16000,
-                "free_mib": 12000,
-                "kind": "server-cpu",
-            },
-            {
-                "id": "RPC1",
-                "endpoint": "10.0.1.1:50052",
-                "total_mib": 8000,
-                "free_mib": 6000,
-                "kind": "phone",
-                "qualified": True,
-                "rpc_compatible": True,
-            },
-            {
-                "id": "RPC2",
-                "endpoint": "10.0.1.2:50052",
-                "total_mib": 8000,
-                "free_mib": 6000,
-                "kind": "phone",
-                "qualified": False,
-            },
-        ]
-        profile = core_profile.get_collective_profile()
-        results = set()
-        for permutation in itertools.permutations(devices):
-            membership = distributed.freeze_launch_membership(
-                [dict(row) for row in permutation],
-                profile=profile,
-                joint_ok=True,
-                require_all=False,
-            )
-            results.add(
-                (
-                    tuple(membership["endpoints"]),
-                    tuple(membership["device_keys"]),
-                    membership["profile"],
+        with _mobile_rpc_enabled():
+            devices = [
+                {
+                    "id": "RPC0",
+                    "endpoint": "10.0.0.1:50052",
+                    "total_mib": 16000,
+                    "free_mib": 12000,
+                    "kind": "server-cpu",
+                },
+                {
+                    "id": "RPC1",
+                    "endpoint": "10.0.1.1:50052",
+                    "total_mib": 8000,
+                    "free_mib": 6000,
+                    "kind": "phone",
+                    "qualified": True,
+                    "rpc_compatible": True,
+                },
+                {
+                    "id": "RPC2",
+                    "endpoint": "10.0.1.2:50052",
+                    "total_mib": 8000,
+                    "free_mib": 6000,
+                    "kind": "phone",
+                    "qualified": False,
+                },
+            ]
+            profile = core_profile.get_collective_profile()
+            results = set()
+            for permutation in itertools.permutations(devices):
+                membership = distributed.freeze_launch_membership(
+                    [dict(row) for row in permutation],
+                    profile=profile,
+                    joint_ok=True,
+                    require_all=False,
                 )
-            )
-        self.assertEqual(len(results), 1)
-        endpoints, keys, name = next(iter(results))
-        self.assertEqual(name, "collective")
-        self.assertEqual(len(endpoints), 2)
-        self.assertTrue(any("10.0.1.1:50052" in key for key in keys))
-        self.assertFalse(any("10.0.1.2:50052" in key for key in keys))
+                results.add(
+                    (
+                        tuple(membership["endpoints"]),
+                        tuple(membership["device_keys"]),
+                        membership["profile"],
+                    )
+                )
+            self.assertEqual(len(results), 1)
+            endpoints, keys, name = next(iter(results))
+            self.assertEqual(name, "collective")
+            self.assertEqual(len(endpoints), 2)
+            self.assertTrue(any("10.0.1.1:50052" in key for key in keys))
+            self.assertFalse(any("10.0.1.2:50052" in key for key in keys))
+
 
     def test_server_configured_launch_profile_supports_collective(self):
         profile = server.configured_launch_profile("collective")
@@ -727,33 +749,34 @@ class LifecycleAndProtocolTests(unittest.TestCase):
         self.assertEqual(lifecycle["exclusion_code"], "rpc_unqualified")
 
     def test_memory_accounting_qualified_phone_capacity(self):
-        unqualified = _device(
-            "10.0.1.1:50052",
-            8000,
-            6000,
-            "P0",
-            kind="phone",
-            qualified=False,
-        )
-        summary = memory_accounting.cluster_capacity(
-            [unqualified],
-            phone_hosts={"10.0.1.1"},
-            online_endpoints={"10.0.1.1:50052"},
-        )
-        self.assertEqual(summary.deployable_endpoints, [])
-        self.assertEqual(len(summary.mobile_candidates), 1)
+        with _mobile_rpc_enabled():
+            unqualified = _device(
+                "10.0.1.1:50052",
+                8000,
+                6000,
+                "P0",
+                kind="phone",
+                qualified=False,
+            )
+            summary = memory_accounting.cluster_capacity(
+                [unqualified],
+                phone_hosts={"10.0.1.1"},
+                online_endpoints={"10.0.1.1:50052"},
+            )
+            self.assertEqual(summary.deployable_endpoints, [])
+            self.assertEqual(len(summary.mobile_candidates), 1)
 
-        qualified = _qualified_phone(1, free=6000)
-        summary = memory_accounting.cluster_capacity(
-            [qualified],
-            phone_hosts={"10.0.1.1"},
-            online_endpoints={"10.0.1.1:50052"},
-        )
-        self.assertEqual(
-            [row.endpoint for row in summary.deployable_endpoints],
-            ["10.0.1.1:50052"],
-        )
-        self.assertEqual(len(summary.mobile_candidates), 0)
+            qualified = _qualified_phone(1, free=6000)
+            summary = memory_accounting.cluster_capacity(
+                [qualified],
+                phone_hosts={"10.0.1.1"},
+                online_endpoints={"10.0.1.1:50052"},
+            )
+            self.assertEqual(
+                [row.endpoint for row in summary.deployable_endpoints],
+                ["10.0.1.1:50052"],
+            )
+            self.assertEqual(len(summary.mobile_candidates), 0)
 
 
 if __name__ == "__main__":

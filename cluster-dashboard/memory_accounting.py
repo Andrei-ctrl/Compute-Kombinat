@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, Mapping
 
 import membership_policy as _device_policy
+import mobile_rpc_policy
 from layer_split import (
     COMPUTE_BUFFER_MIB,
     RPC_OVERHEAD_MIB,
@@ -36,6 +37,7 @@ ExclusionKind = Literal[
     "no_usable_memory",
     "shared_pool_exhausted",
     "mobile_candidate",
+    "mobile_rpc_disabled_worker_overhead",
     "",
 ]
 
@@ -200,6 +202,8 @@ def _exclusion_kind(reason: str) -> ExclusionKind:
         return "offline"
     if reason == MOBILE_CANDIDATE_REASON:
         return "mobile_candidate"
+    if reason == mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON:
+        return mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE  # type: ignore[return-value]
     if "usable memory" in reason.lower():
         return "no_usable_memory"
     if "shared" in reason.lower():
@@ -399,18 +403,25 @@ def partition_mobile_devices(
     *,
     phone_hosts: set[str] | None = None,
     endpoint_hosts: Mapping[str, str] | None = None,
+    mobile_rpc_enabled: bool | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """Split rows into (RPC capacity rows, mobile candidate telemetry rows).
 
     Candidate/unqualified phones always stay telemetry-only.  Only a phone
-    carrying explicit RPC-qualified + compatible evidence may enter capacity.
+    carrying explicit RPC-qualified + compatible evidence may enter capacity,
+    and only while the mobile RPC placement gate is explicitly enabled.
     """
+    enabled = (
+        mobile_rpc_policy.mobile_rpc_enabled()
+        if mobile_rpc_enabled is None
+        else bool(mobile_rpc_enabled)
+    )
     rpc_rows: list[dict] = []
     mobile_rows: list[dict] = []
     for dev in devices:
         row = dict(dev)
         if is_mobile_device(row, phone_hosts=phone_hosts, endpoint_hosts=endpoint_hosts):
-            if _qualified_mobile_device(row, phone_hosts=phone_hosts):
+            if enabled and _qualified_mobile_device(row, phone_hosts=phone_hosts):
                 rpc_rows.append(row)
             else:
                 mobile_rows.append(row)
@@ -924,6 +935,7 @@ class ReserveBreakdown:
     kv_reserve_mib: float
     compute_buffers_mib: float
     rpc_overhead_mib: float
+    mobile_worker_overhead_mib: float = 0.0
 
     @property
     def total_mib(self) -> float:
@@ -932,6 +944,7 @@ class ReserveBreakdown:
             + self.kv_reserve_mib
             + self.compute_buffers_mib
             + self.rpc_overhead_mib
+            + self.mobile_worker_overhead_mib
         )
 
     @property
@@ -945,6 +958,7 @@ class ReserveBreakdown:
             "kv_reserve_mib": round(self.kv_reserve_mib, 2),
             "compute_buffers_mib": round(self.compute_buffers_mib, 2),
             "rpc_overhead_mib": round(self.rpc_overhead_mib, 2),
+            "mobile_worker_overhead_mib": round(self.mobile_worker_overhead_mib, 2),
             "reserves_total_mib": round(self.total_mib, 2),
         }
 
@@ -967,6 +981,10 @@ class EndpointMemoryAccount:
     memory_fresh: bool | None = None
     memory_cap: dict[str, Any] | None = None
     mobile_candidate: bool = False
+    mobile: bool = False
+    memory_basis_mib: float | None = None
+    memory_basis_source: str = ""
+    mobile_worker_overhead_source: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         row: dict[str, Any] = {
@@ -980,6 +998,7 @@ class EndpointMemoryAccount:
             "shared_group": self.shared_group,
             "excluded_reason": self.excluded_reason,
             "exclusion": self.exclusion,
+            "exclusion_code": self.exclusion,
             **self.reserves.as_dict(),
         }
         if self.memory_source:
@@ -992,15 +1011,30 @@ class EndpointMemoryAccount:
             row["memory_cap"] = dict(self.memory_cap)
         if self.mobile_candidate:
             row["mobile_candidate"] = True
+        if self.mobile:
+            row["mobile"] = True
+            row["phone"] = True
+        if self.memory_basis_mib is not None:
+            row["memory_basis_mib"] = round(float(self.memory_basis_mib), 2)
+        if self.memory_basis_source:
+            row["memory_basis_source"] = self.memory_basis_source
+        if self.mobile_worker_overhead_source:
+            row["mobile_worker_overhead_source"] = self.mobile_worker_overhead_source
         return row
 
 
-def reserve_breakdown(kind: str, *, kv_mib: float = 0.0) -> ReserveBreakdown:
+def reserve_breakdown(
+    kind: str,
+    *,
+    kv_mib: float = 0.0,
+    mobile_worker_overhead_mib: float = 0.0,
+) -> ReserveBreakdown:
     return ReserveBreakdown(
         safety_reserve_mib=float(safety_margin_mib(kind)),
         kv_reserve_mib=float(kv_mib),
         compute_buffers_mib=float(COMPUTE_BUFFER_MIB),
         rpc_overhead_mib=float(RPC_OVERHEAD_MIB),
+        mobile_worker_overhead_mib=float(mobile_worker_overhead_mib),
     )
 
 
@@ -1068,10 +1102,14 @@ def _account_endpoints_impl(
             phone_hosts=phone_hosts,
         )
 
+    mobile_policy = mobile_rpc_policy.policy_metadata()
+    mobile_enabled = bool(mobile_policy.get("enabled"))
+    mobile_overhead_source = str(mobile_policy.get("overhead_source") or "")
     rpc_rows, _mobile_rows = partition_mobile_devices(
         prepared,
         phone_hosts=phone_hosts,
         endpoint_hosts=endpoint_hosts,
+        mobile_rpc_enabled=mobile_enabled,
     )
     eligible, excluded = build_budgets(
         rpc_rows,
@@ -1101,7 +1139,12 @@ def _account_endpoints_impl(
             phone_hosts=phone_hosts,
             endpoint_hosts=endpoint_hosts,
         )
-        if mobile and not _qualified_mobile_device(dev, phone_hosts=phone_hosts):
+        qualified_mobile = (
+            _qualified_mobile_device(dev, phone_hosts=phone_hosts)
+            if mobile
+            else False
+        )
+        if mobile and not (mobile_enabled and qualified_mobile):
             kind = str(dev.get("kind") or "").strip().lower() or "phone"
             if kind not in MOBILE_UNIFIED_KINDS:
                 kind = "phone"
@@ -1114,8 +1157,14 @@ def _account_endpoints_impl(
                 reason = HANDSHAKE_FAILED
             elif not worker_up:
                 reason = OFFLINE_REASON
-            else:
+            elif not qualified_mobile:
                 reason = MOBILE_CANDIDATE_REASON
+            else:
+                reason = mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON
+            basis_mib, basis_source = mobile_rpc_policy.mobile_memory_basis_mib(
+                dev,
+                fallback_free_mib=free,
+            )
             meta = _memory_metadata_for_row(dev)
             accounts.append(
                 EndpointMemoryAccount(
@@ -1131,6 +1180,14 @@ def _account_endpoints_impl(
                     excluded_reason=reason,
                     exclusion=_exclusion_kind(reason),
                     mobile_candidate=True,
+                    mobile=True,
+                    memory_basis_mib=basis_mib,
+                    memory_basis_source=basis_source,
+                    mobile_worker_overhead_source=(
+                        mobile_overhead_source
+                        if qualified_mobile and not hs and worker_up
+                        else ""
+                    ),
                     **meta,
                 )
             )
@@ -1142,7 +1199,11 @@ def _account_endpoints_impl(
         meta = _memory_metadata_for_row(dev)
         if budget is not None:
             kind = budget.kind
-            reserves = reserve_breakdown(kind, kv_mib=kv_each)
+            reserves = reserve_breakdown(
+                kind,
+                kv_mib=kv_each,
+                mobile_worker_overhead_mib=budget.mobile_worker_overhead_mib,
+            )
             deployable = budget in eligible
             reason = "" if deployable else budget.excluded_reason
             alloc = budget.usable_mib if deployable else 0.0
@@ -1159,6 +1220,10 @@ def _account_endpoints_impl(
                     shared_group=budget.shared_group,
                     excluded_reason=reason,
                     exclusion=_exclusion_kind(reason),
+                    mobile=bool(budget.mobile),
+                    memory_basis_mib=budget.memory_basis_mib,
+                    memory_basis_source=budget.memory_basis_source,
+                    mobile_worker_overhead_source=budget.mobile_worker_overhead_source,
                     **meta,
                 )
             )
@@ -1173,14 +1238,38 @@ def _account_endpoints_impl(
             reason = OFFLINE_REASON
         else:
             reason = ""
+        basis_mib = float(free)
+        basis_source = "free_mib"
+        overhead_mib = 0.0
+        overhead_source = ""
+        if mobile:
+            basis_mib, basis_source = mobile_rpc_policy.mobile_memory_basis_mib(
+                dev,
+                fallback_free_mib=free,
+            )
+            if mobile_enabled and qualified_mobile:
+                overhead_mib = float(mobile_policy.get("worker_overhead_mib") or 0.0)
+                overhead_source = mobile_overhead_source
         alloc = (
-            usable_mib(free, total, kind=kind, kv_mib=kv_each)
+            usable_mib(
+                free,
+                total,
+                kind=kind,
+                kv_mib=kv_each,
+                mobile_worker_overhead_mib=overhead_mib,
+                memory_basis_mib=basis_mib,
+            )
             if worker_up and not hs
             else 0.0
         )
         deployable = bool(reason == "" and alloc > 0)
         if not deployable and not reason and alloc <= 0:
             reason = "No usable memory after reserves"
+        reserves = reserve_breakdown(
+            kind,
+            kv_mib=kv_each,
+            mobile_worker_overhead_mib=overhead_mib,
+        )
         accounts.append(
             EndpointMemoryAccount(
                 endpoint=endpoint,
@@ -1194,6 +1283,10 @@ def _account_endpoints_impl(
                 shared_group="",
                 excluded_reason=reason,
                 exclusion=_exclusion_kind(reason),
+                mobile=mobile,
+                memory_basis_mib=basis_mib,
+                memory_basis_source=basis_source,
+                mobile_worker_overhead_source=overhead_source,
                 **meta,
             )
         )
@@ -1329,13 +1422,14 @@ class ClusterCapacitySummary:
 
     def as_dict(self) -> dict[str, Any]:
         deployable = self.deployable_endpoints
-        reserves = ReserveBreakdown(0, 0, 0, 0)
+        reserves = ReserveBreakdown(0, 0, 0, 0, 0)
         for row in deployable:
             reserves = ReserveBreakdown(
                 reserves.safety_reserve_mib + row.reserves.safety_reserve_mib,
                 reserves.kv_reserve_mib + row.reserves.kv_reserve_mib,
                 reserves.compute_buffers_mib + row.reserves.compute_buffers_mib,
                 reserves.rpc_overhead_mib + row.reserves.rpc_overhead_mib,
+                reserves.mobile_worker_overhead_mib + row.reserves.mobile_worker_overhead_mib,
             )
         excluded = [e.as_dict() for e in self.endpoints if not e.deployable]
         mobile = self.mobile_candidates
@@ -1377,6 +1471,8 @@ class ClusterCapacitySummary:
             "kv_reserve_mib": round(reserves.kv_reserve_mib, 2),
             "compute_buffers_mib": round(reserves.compute_buffers_mib, 2),
             "rpc_overhead_mib": round(reserves.rpc_overhead_mib, 2),
+            "mobile_worker_overhead_mib": round(reserves.mobile_worker_overhead_mib, 2),
+            "mobile_rpc_policy": mobile_rpc_policy.policy_metadata(),
             "memory_sources": memory_sources,
             "memory_cap_evidence": cap_evidence,
             "host_memory": dict(self.host_memory),

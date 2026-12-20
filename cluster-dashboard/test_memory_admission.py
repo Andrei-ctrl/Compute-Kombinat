@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import memory_admission
 from memory_admission import AdmissionError, validate_launch_admission
@@ -341,7 +343,7 @@ class MemoryAdmissionTests(unittest.TestCase):
                 "RPC0",
                 "100.1.1.1:50052",
                 total_mib=8000,
-                free_mib=4000,
+                free_mib=7000,
                 kind="phone",
                 shared_group="unified:100.1.1.1",
                 layers=1,
@@ -352,7 +354,7 @@ class MemoryAdmissionTests(unittest.TestCase):
                 "RPC1",
                 "100.1.1.1:50052",
                 total_mib=8000,
-                free_mib=4000,
+                free_mib=7000,
                 kind="phone",
                 shared_group="unified:100.1.1.1",
                 layers=1,
@@ -362,30 +364,35 @@ class MemoryAdmissionTests(unittest.TestCase):
         ]
         placement = {"tensor_split": "1,1", "predicted_devices": rows}
         argv = _argv("100.1.1.1:50052", "RPC0,RPC1", "1,1")
-        # Each 1500 MiB allocation fits its individual budget, but together
-        # 3000 MiB exceeds the single 4000 MiB shared pool after reserves
-        # (safety 768 + 2*(192+128) = 1408 => 2592 MiB usable).
-        with self.assertRaises(AdmissionError) as raised:
-            validate_launch_admission(
+        with mock.patch.dict(
+            os.environ, {"COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED": "1"}
+        ):
+            # Each 1500 MiB allocation fits its individual budget, but together
+            # 1400 MiB exceeds the single 7000 MiB shared pool after reserves:
+            # safety 768 + 2*(192+128) + measured mobile overhead 4403
+            # => 1189 MiB usable.
+            with self.assertRaises(AdmissionError) as raised:
+                validate_launch_admission(
+                    argv=argv,
+                    devices=rows,
+                    placement=placement,
+                    layer_sizes_mib=[700, 700],
+                    kv_mib=0,
+                )
+            self.assertTrue(raised.exception.deficits, raised.exception)
+            self.assertTrue(raised.exception.deficits[0].get("shared_pool"))
+            self.assertEqual(raised.exception.code, "capacity_deficit")
+
+            # A smaller model fits both the shared pool and individual budgets.
+            result = validate_launch_admission(
                 argv=argv,
                 devices=rows,
                 placement=placement,
-                layer_sizes_mib=[1500, 1500],
+                layer_sizes_mib=[500, 500],
                 kv_mib=0,
             )
-        self.assertTrue(raised.exception.deficits[0].get("shared_pool"))
-        self.assertEqual(raised.exception.code, "capacity_deficit")
-
-        # A smaller model fits both the shared pool and individual budgets.
-        result = validate_launch_admission(
-            argv=argv,
-            devices=rows,
-            placement=placement,
-            layer_sizes_mib=[1000, 1000],
-            kv_mib=0,
-        )
-        self.assertTrue(result["ok"])
-        self.assertTrue(result["shared_groups"][0]["shared"])
+            self.assertTrue(result["ok"])
+            self.assertTrue(result["shared_groups"][0]["shared"])
 
     def test_malformed_and_missing_gguf_rejected_safely(self):
         rows = [

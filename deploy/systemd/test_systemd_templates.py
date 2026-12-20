@@ -47,6 +47,13 @@ class SystemdTemplateTests(unittest.TestCase):
         self.assertIn("RPC_BIND=0.0.0.0", env_template)
         self.assertIn("RPC_PORT=50053", env_template)
 
+    def test_env_template_documents_mobile_rpc_policy_controls(self):
+        env_template = self.read("compute-kombinat.env.example")
+        self.assertIn("COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED=0", env_template)
+        self.assertIn("COMPUTE_KOMBINAT_MOBILE_WORKER_OVERHEAD_MIB=4403", env_template)
+        self.assertIn("493 MB", env_template)
+        self.assertIn("~4.3 GiB", env_template)
+
     def test_rpc_wrapper_is_explicit_and_fail_closed(self):
         text = self.read("start-rpc.sh")
         self.assertIn('set -eu', text)
