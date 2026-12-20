@@ -224,6 +224,25 @@ def records_to_services(
             "allocatable_ram_mib",
             "allocatable_memory_mib",
         )
+        # PrivateLM's ``alloc`` advertisement is already the budget available
+        # to a model after the worker has reserved its own memory.  Preserve
+        # this explicitly so the coordinator does not subtract the historical
+        # worker-overhead estimate a second time.
+        alloc_overhead_flag = (
+            txt_values.get("alloc_includes_worker_overhead")
+            or txt_values.get("alloc_post_overhead")
+            or txt_values.get("allocatable_post_overhead")
+        )
+        alloc_includes_overhead = str(alloc_overhead_flag or "").strip().lower() in {
+            "1", "true", "yes", "y", "on", "enabled"
+        } if any(
+            key in txt_values
+            for key in (
+                "alloc_includes_worker_overhead",
+                "alloc_post_overhead",
+                "allocatable_post_overhead",
+            )
+        ) else allocatable_mb is not None
         reserve_mb = _number(
             txt_values,
             "reserve",
@@ -276,6 +295,7 @@ def records_to_services(
                 "alloc_mib": allocatable_mb,
                 "allocatable_memory_mib": allocatable_mb,
                 "allocatable_mib_source": "mdns_txt_alloc" if allocatable_mb is not None else None,
+                "allocatable_includes_worker_overhead": alloc_includes_overhead,
                 "reserve_mib": reserve_mb,
                 "rss_mib": rss_mb,
                 "worker_rss_mib": rss_mb,
