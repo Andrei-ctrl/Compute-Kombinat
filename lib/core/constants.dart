@@ -74,6 +74,15 @@ class AppConstants {
   static const String keyServerAllowNetwork = 'server_allow_network';
   static const String keyClusterEnabled = 'cluster_enabled';
   static const String keyClusterWorkers = 'cluster_workers';
+  static const String keyClusterTelemetryUrl = 'cluster_telemetry_url';
+  static const String keyClusterTelemetryToken = 'cluster_telemetry_token';
+  static const String keyClusterTelemetryRegistrationToken =
+      'cluster_telemetry_registration_token';
+
+  /// llama.cpp RPC wire protocol spoken by the Linux coordinator runtime.
+  /// Mobile native runtimes must expose the same major protocol.
+  static const String clusterExpectedRpcProtocol = '12.0.0';
+  static const String clusterUnknownWorkerRpcProtocol = 'unknown';
   static const String keyImageSteps = 'image_steps';
   static const String keyImageGenForceCpu = 'image_gen_force_cpu';
   static const String keyImageGenBackend = 'image_gen_backend';

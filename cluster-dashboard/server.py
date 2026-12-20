@@ -115,6 +115,7 @@ import worker_states  # noqa: E402
 from recovery import LOSS_MID_GENERATION  # noqa: E402
 from envfile import env  # noqa: E402
 from layer_split import SERVER_HOSTS, schedule_layers  # noqa: E402
+from model_profile import profile_gguf  # noqa: E402
 import schedule_profiles as adaptive_schedule_profiles  # noqa: E402
 from memory_accounting import (  # noqa: E402
     cluster_capacity,
@@ -1334,6 +1335,27 @@ def _model_size_mib(model_id: str) -> float | None:
     return None
 
 
+def _schedule_model_profile(model_id: str) -> dict | None:
+    """Return measured GGUF placement inputs for the selected model."""
+    if not model_id:
+        return None
+    for row in list_gguf_models():
+        if model_id not in {row.get("id"), row.get("filename"), row.get("name"), row.get("path")}:
+            continue
+        path = row.get("path")
+        if not path or not row.get("ready"):
+            return None
+        profile = profile_gguf(Path(path))
+        if profile.get("ok") and profile.get("n_layers") and profile.get("layer_sizes_mib"):
+            return profile
+        return None
+    path = Path(model_id)
+    if not path.is_file():
+        return None
+    profile = profile_gguf(path)
+    return profile if profile.get("ok") and profile.get("n_layers") and profile.get("layer_sizes_mib") else None
+
+
 def _actual_shares_by_endpoint(llama: dict) -> dict[str, dict]:
     """Map endpoint → actual loaded share from llama-server logs when available."""
     if not isinstance(llama, dict):
@@ -1492,9 +1514,68 @@ def _devices_for_ip(by_endpoint: dict[str, list[dict]], ip: str) -> list[dict]:
     ]
 
 
+def _worker_telemetry_for_peer(peer: dict, rows: list[dict]) -> dict | None:
+    """Return the freshest registered worker row matching a configured peer.
+
+    Mobile PrivateLM workers are not llama.cpp RPC endpoints.  Their memory is
+    therefore sourced only from the authenticated worker registry, never from
+    a TCP-open port or a Tailscale presence bit.  Matching accepts the stable
+    configured name and either LAN/Tailscale endpoint host so a DHCP change
+    does not make a registered device disappear from the dashboard.
+    """
+    peer_name = str(peer.get("name") or "").strip().lower()
+    hosts = {str(peer.get("ip") or "").strip()}
+    for key in ("lan_ip", "tailscale_ip"):
+        value = str(peer.get(key) or "").strip()
+        if value:
+            hosts.add(value)
+    matches: list[dict] = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("stale"):
+            continue
+        row_name = str(row.get("name") or row.get("device_id") or "").strip().lower()
+        endpoints = row.get("endpoints") if isinstance(row.get("endpoints"), dict) else {}
+        endpoint_hosts = set()
+        for endpoint in endpoints.values():
+            text = str(endpoint or "")
+            host = text.rsplit(":", 1)[0] if ":" in text else text
+            if host:
+                endpoint_hosts.add(host)
+        if (peer_name and row_name == peer_name) or hosts.intersection(endpoint_hosts):
+            matches.append(row)
+    if not matches:
+        return None
+    matches.sort(key=lambda row: float(row.get("metrics_observed_at") or row.get("last_heartbeat_at") or 0.0), reverse=True)
+    return matches[0]
+
+
+def _telemetry_mib(metrics: dict, mib_key: str, bytes_key: str) -> int | None:
+    """Read a non-negative memory metric, accepting MiB or byte payloads."""
+    raw = metrics.get(mib_key)
+    if raw is None:
+        raw = metrics.get(bytes_key)
+        if raw is not None:
+            try:
+                raw = float(raw) / (1024 * 1024)
+            except (TypeError, ValueError):
+                return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if value < 0 or value != value:
+        return None
+    return int(round(value))
+
+
 def build_state(*, refresh_scope: str = "all") -> dict:
     peers = cluster_peers(probe_lan=refresh_scope != "core")
     live = discover_live_workers(scope=refresh_scope)
+    # Authenticated worker telemetry is independent from llama.cpp RPC
+    # discovery.  Expire missed heartbeats before taking the snapshot so a
+    # phone that went offline cannot continue contributing stale RAM.
+    WORKER_REGISTRY.expire_stale()
+    registered_workers = WORKER_REGISTRY.snapshot()
     local_total, local_free = memory_status()
     srv = server_stats()
     if srv.get("ok"):
@@ -1607,7 +1688,15 @@ def build_state(*, refresh_scope: str = "all") -> dict:
                 "note": "Driver is installed, but nvidia-smi did not answer.",
             }]
         elif item["mobile"]:
-            item["worker"] = "up" if hits else ("down" if peer["online"] else None)
+            telemetry_row = _worker_telemetry_for_peer(peer, registered_workers)
+            telemetry = telemetry_row.get("metrics") if telemetry_row else None
+            if not isinstance(telemetry, dict):
+                telemetry = {}
+            item["worker"] = (
+                "up"
+                if hits or telemetry_row
+                else ("down" if peer["online"] else None)
+            )
             devs = _devices_for_ip(by_endpoint, peer["ip"])
             if not devs and peer["ip"] == PHONE_PROBE_HOST:
                 devs = by_endpoint.get(PHONE_ENDPOINT, [])
@@ -1624,11 +1713,37 @@ def build_state(*, refresh_scope: str = "all") -> dict:
                 if devs[0].get("free_mib_raw") is not None:
                     item["ram_free_raw"] = int(devs[0]["free_mib_raw"]) * 1024 * 1024
                 item["memory_source"] = devs[0].get("memory_source") or "rpc_free"
+            # A registered mobile agent is the authoritative source when the
+            # phone is not a llama.cpp RPC worker.  Do not estimate capacity
+            # from the device class or from Tailscale reachability.
+            telemetry_total = _telemetry_mib(telemetry, "memory_total_mib", "memory_total_bytes")
+            # A worker's allocatable budget is the admission-control value.
+            # Keep system-wide MemAvailable as raw diagnostic data only.
+            telemetry_available = _telemetry_mib(
+                telemetry, "memory_available_mib", "memory_available_bytes"
+            )
+            telemetry_free = _telemetry_mib(
+                telemetry, "memory_allocatable_mib", "memory_allocatable_bytes"
+            )
+            if telemetry_free is None:
+                telemetry_free = telemetry_available
+            if telemetry_total is not None:
+                item["ram_total"] = telemetry_total * 1024 * 1024
+            if telemetry_free is not None:
+                item["ram_free"] = telemetry_free * 1024 * 1024
+            if telemetry_available is not None:
+                item["ram_free_raw"] = telemetry_available * 1024 * 1024
+            if telemetry_total is not None or telemetry_free is not None:
+                item["memory_source"] = "worker_telemetry"
+                if telemetry_row and telemetry_row.get("metrics_observed_at") is not None:
+                    item["memory_observed_at"] = telemetry_row["metrics_observed_at"]
+            telemetry_vram_total = _telemetry_mib(telemetry, "vram_total_mib", "vram_total_bytes")
+            telemetry_vram_free = _telemetry_mib(telemetry, "vram_available_mib", "vram_available_bytes")
             if item["worker"] == "up":
                 item["gpus"] = [{
                     "name": phone_gpu_label(peer.get("os")),
-                    "total": item["ram_total"],
-                    "free": item["ram_free"],
+                    "total": telemetry_vram_total * 1024 * 1024 if telemetry_vram_total is not None else item["ram_total"],
+                    "free": telemetry_vram_free * 1024 * 1024 if telemetry_vram_free is not None else item["ram_free"],
                 }]
             else:
                 item["gpus"] = []
@@ -1643,19 +1758,21 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         machines.append(item)
 
     online_endpoints = _online_worker_endpoints(machines, rpc)
-    model_mib = _model_size_mib(schedule_model)
-    preview_mib = model_mib if model_mib is not None else SPLIT_MODEL_MIB
+    model_profile = _schedule_model_profile(schedule_model)
+    model_mib = _model_size_mib(schedule_model) if model_profile else None
+    preview_mib = model_mib or 0.0
     available_for_model_bytes: int | None = None
     excluded_devices: list[dict] = []
     schedule_plan: dict | None = None
 
     split_by_endpoint: dict[str, list[dict]] = {}
-    if online_endpoints and (auto_distribute or model_mib is not None):
+    if online_endpoints and model_profile and model_mib is not None:
         try:
             plan = schedule_layers(
                 rpc,
                 model_mib=preview_mib,
-                n_layers=max(1, int(round(preview_mib / 80.0))),
+                n_layers=int(model_profile["n_layers"]),
+                layer_sizes_mib=list(model_profile["layer_sizes_mib"]),
                 mode=schedule_mode,  # type: ignore[arg-type]
                 phone_hosts=phone_hosts,
                 online_endpoints=online_endpoints,
@@ -1670,7 +1787,7 @@ def build_state(*, refresh_scope: str = "all") -> dict:
                     split_by_endpoint.setdefault(dev["endpoint"], []).append(dev)
         except Exception:  # noqa: BLE001
             # Fall back to cached optimize result if live schedule fails.
-            if isinstance(cached_plan, dict):
+            if isinstance(cached_plan, dict) and cached_plan.get("model_id") == schedule_model:
                 schedule_plan = cached_plan
                 excluded_devices = list(cached_plan.get("excluded") or [])
                 for dev in cached_plan.get("devices") or []:
@@ -1681,7 +1798,7 @@ def build_state(*, refresh_scope: str = "all") -> dict:
                     have = cached_plan.get("have_mib")
                     if have is not None:
                         available_for_model_bytes = int(float(have) * 1024 * 1024)
-    elif isinstance(cached_plan, dict):
+    elif isinstance(cached_plan, dict) and cached_plan.get("model_id") == schedule_model and model_profile:
         schedule_plan = cached_plan
         excluded_devices = list(cached_plan.get("excluded") or [])
         for dev in cached_plan.get("devices") or []:
@@ -1789,6 +1906,11 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         "memory_accounting": memory_accounting,
         "schedule_mode": schedule_mode,
         "schedule_model": schedule_model,
+        "schedule_model_profile": {
+            "architecture": model_profile.get("architecture"),
+            "n_layers": model_profile.get("n_layers"),
+            "weight_mib": model_profile.get("weight_mib"),
+        } if model_profile else None,
         "launch_profile": LAUNCH_PROFILE_NAME,
         **adaptive_state,
         "auto_distribute": auto_distribute,

@@ -34,6 +34,8 @@ class ClusterWorkerService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     @Volatile private var running = false
     private var ramMb = 0L
+    private var totalRam = 0L
+    private var allocatableMb = 0L
     private var bandwidth = 0.0
 
     companion object {
@@ -46,6 +48,10 @@ class ClusterWorkerService : Service() {
         const val PROCESS_SUFFIX = ":cluster"
         private const val CHANNEL_ID = "ClusterWorkerChannel"
         private const val NOTIFICATION_ID = 2
+        // Keep a conservative OS/application reserve out of placement. The
+        // coordinator must never treat Android's system-wide MemAvailable as
+        // model capacity.
+        private const val MEMORY_RESERVE_MB = 1024L
 
         fun statusFile(context: Context) = File(context.filesDir, "cluster_worker_status.json")
 
@@ -75,6 +81,22 @@ class ClusterWorkerService : Service() {
             am.getMemoryInfo(info)
             return info.availMem / (1024 * 1024)
         }
+
+        fun totalRamMb(context: Context): Long {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val info = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(info)
+            return info.totalMem / (1024 * 1024)
+        }
+
+        fun memoryReserveMb(): Long = MEMORY_RESERVE_MB
+
+        /** Protocol/runtime metadata is compiled into the native library. */
+        fun rpcProtocol(): String = ClusterNative.runtimeProtocol()
+        fun workerProtocolVersion(): String = rpcProtocol()
+        fun rpcProtocolTag(): String = "rpc" + rpcProtocol().substringBefore('.')
+        fun runtimeVersion(): String = ClusterNative.runtimeVersion()
+        fun supportedBackends(): String = ClusterNative.supportedBackends()
     }
 
     /** Bound by the app (see ClusterChannel) only to share its priority. */
@@ -86,7 +108,7 @@ class ClusterWorkerService : Service() {
             return START_NOT_STICKY
         }
         startForeground(NOTIFICATION_ID, buildNotification("Starting…"))
-        if (running) return START_NOT_STICKY
+        if (running) return START_STICKY
 
         running = true
         val port = intent?.getIntExtra(EXTRA_PORT, DEFAULT_PORT) ?: DEFAULT_PORT
@@ -99,9 +121,9 @@ class ClusterWorkerService : Service() {
         Thread({
             // Measure before serving: free RAM and memory speed tell the
             // master how much to give this phone and how fast it runs.
-            ramMb = availableRamMb(this)
+            updateMemoryTelemetry()
             bandwidth = ClusterNative.nativeMemBandwidth(threads)
-            Log.i(TAG, "Worker: $threads threads, ${ramMb} MB free, %.1f GB/s".format(bandwidth))
+            Log.i(TAG, "Worker: $threads threads, ${ramMb} MB available, ${allocatableMb} MB allocatable, %.1f GB/s".format(bandwidth))
             advertise(port)
             writeStatus("running")
             startStatusLoop()
@@ -115,7 +137,9 @@ class ClusterWorkerService : Service() {
             writeStatus("error", error = error ?: "Worker stopped")
             shutdown()
         }, "cluster-worker").start()
-        return START_NOT_STICKY
+        // Foreground service restarts after an Android lmkd kill. Explicit
+        // ACTION_STOP still returns START_NOT_STICKY and shuts down cleanly.
+        return START_STICKY
     }
 
     /** Every 2 s: which master is connected and what this worker holds. */
@@ -123,6 +147,7 @@ class ClusterWorkerService : Service() {
         Thread({
             var lastText = ""
             while (running) {
+                updateMemoryTelemetry()
                 val peer = ClusterNative.nativeWorkerPeer()
                 val held = residentMb()
                 writeStatus("running", peer = peer, heldMb = held)
@@ -141,6 +166,12 @@ class ClusterWorkerService : Service() {
         }, "cluster-status").apply { isDaemon = true }.start()
     }
 
+    private fun updateMemoryTelemetry() {
+        ramMb = availableRamMb(this)
+        totalRam = totalRamMb(this)
+        allocatableMb = (ramMb - memoryReserveMb()).coerceAtLeast(0L)
+    }
+
     /**
      * Whether Android is throttling this process: Samsung moves heavy
      * background work into an "abnormal" cpuset (slow cores only) and the
@@ -157,6 +188,14 @@ class ClusterWorkerService : Service() {
         val json = JSONObject()
             .put("state", state)
             .put("ramMb", ramMb)
+            .put("memoryAvailableMb", ramMb)
+            .put("memoryTotalMb", totalRam)
+            .put("allocatableMb", allocatableMb)
+            .put("memoryReserveMb", memoryReserveMb())
+            .put("rpcProtocol", rpcProtocol())
+            .put("workerProtocolVersion", workerProtocolVersion())
+            .put("runtimeVersion", runtimeVersion())
+            .put("supportedBackends", supportedBackends())
             .put("bandwidth", bandwidth)
             .put("heldMb", heldMb)
             .put("throttled", isThrottled())
@@ -177,9 +216,16 @@ class ClusterWorkerService : Service() {
             serviceType = SERVICE_TYPE
             setPort(port)
             setAttribute("ram", ramMb.toString())
+            setAttribute("total", totalRam.toString())
+            setAttribute("alloc", allocatableMb.toString())
+            setAttribute("reserve", memoryReserveMb().toString())
             setAttribute("bw", "%.1f".format(java.util.Locale.US, bandwidth))
             setAttribute("model", Build.MODEL)
-            setAttribute("v", "rpc7")
+            val protocol = rpcProtocol()
+            setAttribute("v", rpcProtocolTag())
+            setAttribute("proto", protocol)
+            setAttribute("engine", runtimeVersion())
+            setAttribute("backends", supportedBackends())
             setAttribute("id", workerId(this@ClusterWorkerService))
         }
         val listener = object : NsdManager.RegistrationListener {

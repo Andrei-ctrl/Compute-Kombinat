@@ -9,6 +9,8 @@ class ClusterWorker {
 
   /// Free RAM the worker reported when it started, in MB (null if unknown).
   final int? ramMb;
+  /// Safe worker budget after the Android OS/application reserve.
+  final int? allocatableMb;
 
   /// Memory read speed the worker measured, in GB/s (null if unknown).
   /// Token generation speed follows this closely.
@@ -17,15 +19,22 @@ class ClusterWorker {
 
   /// The worker device's lasting ID: finds it again when its IP changes.
   final String? id;
+  final String? rpcProtocol;
+  final String? runtimeVersion;
+  final String? supportedBackends;
 
   const ClusterWorker({
     required this.name,
     required this.host,
     required this.port,
     this.ramMb,
+    this.allocatableMb,
     this.bandwidth,
     this.model,
     this.id,
+    this.rpcProtocol,
+    this.runtimeVersion,
+    this.supportedBackends,
   });
 
   String get endpoint => '$host:$port';
@@ -35,23 +44,33 @@ class ClusterWorker {
         host: map['host'] as String,
         port: map['port'] as int,
         ramMb: (map['ramMb'] as num?)?.toInt(),
+        allocatableMb: (map['allocatableMb'] as num?)?.toInt(),
         bandwidth: (map['bandwidth'] as num?)?.toDouble(),
         model: map['model'] as String?,
         id: map['id'] as String?,
+        rpcProtocol: map['rpcProtocol'] as String?,
+        runtimeVersion: map['runtimeVersion'] as String?,
+        supportedBackends: map['supportedBackends'] as String?,
       );
 
   /// The same device at a new address.
   ClusterWorker movedTo(String host, int port) => ClusterWorker(
-      name: name, host: host, port: port, ramMb: ramMb, bandwidth: bandwidth, model: model, id: id);
+      name: name, host: host, port: port, ramMb: ramMb, allocatableMb: allocatableMb,
+      bandwidth: bandwidth, model: model, id: id, rpcProtocol: rpcProtocol,
+      runtimeVersion: runtimeVersion, supportedBackends: supportedBackends);
 
   Map<String, dynamic> toMap() => {
         'name': name,
         'host': host,
         'port': port,
         'ramMb': ramMb,
+        'allocatableMb': allocatableMb,
         'bandwidth': bandwidth,
         'model': model,
         'id': id,
+        'rpcProtocol': rpcProtocol,
+        'runtimeVersion': runtimeVersion,
+        'supportedBackends': supportedBackends,
       };
 }
 
@@ -67,6 +86,12 @@ class ClusterWorkerStatus {
   /// Memory this worker holds, mostly the master's model layers.
   final int heldMb;
   final int ramMb;
+  /// System-wide available RAM, retained for diagnostics only.
+  final int memoryAvailableMb;
+  final int memoryTotalMb;
+  /// Safe worker budget after the Android OS/application reserve.
+  final int allocatableMb;
+  final int memoryReserveMb;
   final double bandwidth;
 
   /// Android is throttling the worker (slow cores, low CPU share).
@@ -77,6 +102,10 @@ class ClusterWorkerStatus {
 
   /// This device's lasting worker ID (put in its QR code).
   final String? id;
+  final String rpcProtocol;
+  final String workerProtocolVersion;
+  final String runtimeVersion;
+  final String supportedBackends;
 
   const ClusterWorkerStatus({
     required this.state,
@@ -84,10 +113,18 @@ class ClusterWorkerStatus {
     this.peer,
     this.heldMb = 0,
     this.ramMb = 0,
+    this.memoryAvailableMb = 0,
+    this.memoryTotalMb = 0,
+    this.allocatableMb = 0,
+    this.memoryReserveMb = 0,
     this.bandwidth = 0,
     this.throttled = false,
     this.batteryUnrestricted = true,
     this.id,
+    this.rpcProtocol = '',
+    this.workerProtocolVersion = '',
+    this.runtimeVersion = '',
+    this.supportedBackends = '',
   });
 
   bool get running => state == 'running';
@@ -119,10 +156,18 @@ class LlamaCluster {
       peer: m['peer'] as String?,
       heldMb: (m['heldMb'] as num?)?.toInt() ?? 0,
       ramMb: (m['ramMb'] as num?)?.toInt() ?? 0,
+      memoryAvailableMb: (m['memoryAvailableMb'] as num?)?.toInt() ?? (m['ramMb'] as num?)?.toInt() ?? 0,
+      memoryTotalMb: (m['memoryTotalMb'] as num?)?.toInt() ?? 0,
+      allocatableMb: (m['allocatableMb'] as num?)?.toInt() ?? 0,
+      memoryReserveMb: (m['memoryReserveMb'] as num?)?.toInt() ?? 0,
       bandwidth: (m['bandwidth'] as num?)?.toDouble() ?? 0,
       throttled: m['throttled'] as bool? ?? false,
       batteryUnrestricted: m['batteryUnrestricted'] as bool? ?? true,
       id: m['id'] as String?,
+      rpcProtocol: (m['rpcProtocol'] as String?)?.trim() ?? '',
+      workerProtocolVersion: (m['workerProtocolVersion'] as String?)?.trim() ?? '',
+      runtimeVersion: (m['runtimeVersion'] as String?)?.trim() ?? '',
+      supportedBackends: (m['supportedBackends'] as String?)?.trim() ?? '',
     );
   }
 
@@ -138,6 +183,9 @@ class LlamaCluster {
 
   static Future<int> localFreeRamMb() async =>
       await _channel.invokeMethod<int>('localFreeRamMb') ?? 0;
+
+  static Future<int> localTotalRamMb() async =>
+      await _channel.invokeMethod<int>('localTotalRamMb') ?? 0;
 
   /// This phone's memory read speed in GB/s (~0.2 s to measure).
   static Future<double> benchmark() async =>

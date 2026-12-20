@@ -91,6 +91,20 @@ class WorkerRegistryTests(unittest.TestCase):
         self.assertEqual(registry.snapshot()[0]["metrics"], telemetry)
         self.assertNotIn("token_hash", registry.snapshot()[0])
 
+    def test_metrics_keep_worker_alive(self):
+        registry = WorkerRegistry()
+        registered = registry.register(self._payload())
+        registry.metrics(
+            "galaxy-s23",
+            {"memory_available_mib": 4096, "worker_state": "running"},
+            token=registered["registration_token"],
+            observed_at=100.0,
+        )
+        row = registry.snapshot()[0]
+        self.assertEqual(row["last_heartbeat_at"], 100.0)
+        self.assertEqual(row["agent_state"], "running")
+        self.assertFalse(row["stale"])
+
 
 if __name__ == "__main__":
     unittest.main()

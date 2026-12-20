@@ -172,6 +172,12 @@ class WorkerRegistry:
                 raise PermissionError("registration token is invalid")
             row["metrics"] = {str(k): v for k, v in values.items()}
             row["metrics_observed_at"] = float(observed_at if observed_at is not None else _now())
+            # A metrics sample is also a liveness signal. Mobile workers send
+            # samples periodically instead of a separate heartbeat; keep the
+            # registry fresh while that authenticated stream is healthy.
+            row["last_heartbeat_at"] = row["metrics_observed_at"]
+            row["agent_state"] = _text(values.get("worker_state")) or row.get("agent_state") or "ready"
+            row["stale"] = False
             self._persist()
             response = dict(row)
             response.pop("token_hash", None)

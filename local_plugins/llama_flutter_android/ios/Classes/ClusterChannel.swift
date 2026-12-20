@@ -13,6 +13,16 @@ final class ClusterChannel: NSObject, NetServiceDelegate {
     private var bandwidth = 0.0
     private var error: String?
 
+    /// Compiled metadata from the pinned llama.cpp b13501/RPC12 runtime.
+    /// These values are never guessed by the Flutter layer.
+    private static var rpcProtocol: String { LlamaClusterWorker.rpcProtocolVersion() }
+    private static var workerProtocolVersion: String { rpcProtocol }
+    private static var runtimeVersion: String { LlamaClusterWorker.runtimeVersion() }
+    private static var supportedBackends: String { LlamaClusterWorker.supportedBackends() }
+    private static var rpcProtocolTag: String {
+        "rpc" + (rpcProtocol.split(separator: ".").first.map(String.init) ?? rpcProtocol)
+    }
+
     init(messenger: FlutterBinaryMessenger) {
         channel = FlutterMethodChannel(name: "llama_flutter_android/cluster", binaryMessenger: messenger)
         super.init()
@@ -44,8 +54,13 @@ final class ClusterChannel: NSObject, NetServiceDelegate {
                 "state": error != nil ? "error" : (running ? "running" : "stopped"),
                 "heldMb": LlamaClusterWorker.footprintMb(),
                 "ramMb": ramMb,
+                "totalRamMb": Int(ProcessInfo.processInfo.physicalMemory / (1024 * 1024)),
                 "bandwidth": bandwidth,
                 "id": Self.workerId,
+                "rpcProtocol": Self.rpcProtocol,
+                "workerProtocolVersion": Self.workerProtocolVersion,
+                "runtimeVersion": Self.runtimeVersion,
+                "supportedBackends": Self.supportedBackends,
             ]
             if let error = error { status["error"] = error }
             if running, let peer = LlamaClusterWorker.connectedPeer() { status["peer"] = peer }
@@ -55,6 +70,8 @@ final class ClusterChannel: NSObject, NetServiceDelegate {
             result(nil)
         case "localFreeRamMb":
             result(LlamaClusterWorker.availableMemoryMb())
+        case "localTotalRamMb":
+            result(Int(ProcessInfo.processInfo.physicalMemory / (1024 * 1024)))
         case "benchmark":
             DispatchQueue.global(qos: .userInitiated).async {
                 let gbps = LlamaClusterWorker.memoryBandwidth(withThreads: Int32(self.performanceCores()))
@@ -111,9 +128,13 @@ final class ClusterChannel: NSObject, NetServiceDelegate {
                                  name: "PrivateLM \(UIDevice.current.name)", port: Int32(port))
         let txt: [String: Data] = [
             "ram": Data("\(ramMb)".utf8),
+            "total": Data("\(Int(ProcessInfo.processInfo.physicalMemory / (1024 * 1024)))".utf8),
             "bw": Data(String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), bandwidth).utf8),
             "model": Data(UIDevice.current.model.utf8),
-            "v": Data("rpc7".utf8),
+            "v": Data(Self.rpcProtocolTag.utf8),
+            "proto": Data(Self.rpcProtocol.utf8),
+            "engine": Data(Self.runtimeVersion.utf8),
+            "backends": Data(Self.supportedBackends.utf8),
             "id": Data(Self.workerId.utf8),
         ]
         service.setTXTRecord(NetService.data(fromTXTRecord: txt))

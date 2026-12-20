@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:device_info_plus/device_info_plus.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
+import 'package:http/http.dart' as http;
 import 'package:llama_flutter_android/llama_flutter_android.dart';
 
 import '../core/constants.dart';
@@ -42,6 +44,47 @@ class _Phone {
   double assignedMb = 0;
   _Phone(this.worker, this.capacityMb, this.speed);
 }
+
+List<int>? parseClusterRpcProtocol(String? raw) {
+  var text = (raw ?? '').trim().toLowerCase();
+  if (text.startsWith('rpc')) text = text.substring(3);
+  if (text.startsWith('v')) text = text.substring(1);
+  if (text.isEmpty) return null;
+  final parts = text.split('.');
+  if (parts.length > 3) return null;
+  final values = parts.map(int.tryParse).toList();
+  if (values.any((value) => value == null || value < 0)) return null;
+  while (values.length < 3) values.add(0);
+  return values.cast<int>();
+}
+
+String? normalizeClusterRpcProtocol(String? raw) {
+  final parsed = parseClusterRpcProtocol(raw);
+  return parsed == null ? null : '${parsed[0]}.${parsed[1]}.${parsed[2]}';
+}
+
+bool clusterRpcProtocolCompatible(String? workerProtocol, String? expectedProtocol) {
+  final worker = parseClusterRpcProtocol(workerProtocol);
+  final expected = parseClusterRpcProtocol(expectedProtocol);
+  return worker != null && expected != null &&
+      worker[0] == expected[0] && worker[1] <= expected[1];
+}
+
+String? clusterRpcProtocolMismatchShortLabel(String? workerProtocol, {String? expectedProtocol}) {
+  final rawWorker = (workerProtocol ?? '').trim();
+  if (rawWorker.isEmpty) return null;
+  final rawExpected = (expectedProtocol ?? '').trim().isEmpty
+      ? AppConstants.clusterExpectedRpcProtocol
+      : expectedProtocol!.trim();
+  if (clusterRpcProtocolCompatible(rawWorker, rawExpected)) return null;
+  final worker = normalizeClusterRpcProtocol(rawWorker) ?? rawWorker;
+  final expected = normalizeClusterRpcProtocol(rawExpected) ?? rawExpected;
+  return 'RPC $worker detected · RPC $expected required';
+}
+
+String clusterRpcProtocolMismatchMessage({required String workerProtocol, required String expectedProtocol}) =>
+    'RPC protocol mismatch: mobile worker speaks $workerProtocol, coordinator expects '
+    '$expectedProtocol. Rebuild the mobile worker runtime with llama.cpp b13501.';
 
 /// Phone cluster: spread a GGUF model across phones on the same Wi-Fi.
 /// The master runs the model; workers hold part of its layers.
@@ -88,6 +131,21 @@ class ClusterService extends GetxService {
   String deviceName = '';
   double? _localSpeed;
   Timer? _statusTimer;
+  DateTime? _lastTelemetryAt;
+  bool _telemetryInFlight = false;
+  String? _telemetryUrl;
+  String? _dashboardToken;
+  String? _registrationToken;
+  String? _telemetryDeviceId;
+
+  static const _compileTelemetryUrl = String.fromEnvironment(
+    'COMPUTE_KOMBINAT_TELEMETRY_URL',
+    defaultValue: '',
+  );
+  static const _compileDashboardToken = String.fromEnvironment(
+    'COMPUTE_KOMBINAT_DASHBOARD_TOKEN',
+    defaultValue: '',
+  );
 
   ClusterRole get role => _workerRequested.value || worker.value.running
       ? ClusterRole.worker
@@ -109,6 +167,7 @@ class ClusterService extends GetxService {
     final saved = _hive.getSetting<List>(AppConstants.keyClusterWorkers) ?? const [];
     workers.assignAll(saved.whereType<Map>().map(ClusterWorker.fromMap));
     if (isSupported) {
+      _loadTelemetryConfig();
       if (Platform.isIOS) {
         DeviceInfoPlugin().iosInfo.then((info) => deviceName = info.modelName);
       } else {
@@ -129,6 +188,135 @@ class ClusterService extends GetxService {
   void onClose() {
     _statusTimer?.cancel();
     super.onClose();
+  }
+
+  /// Configure authenticated dashboard telemetry at runtime. The URL must be
+  /// HTTPS; certificate validation is delegated to the platform HTTP stack.
+  /// A blank URL disables telemetry. This is intentionally separate from the
+  /// LAN RPC worker path: telemetry can use Tailscale while inference stays LAN.
+  Future<void> configureDashboardTelemetry({required String url, String? dashboardToken}) async {
+    final normalized = _validatedTelemetryUrl(url);
+    if (normalized == null && url.trim().isNotEmpty) {
+      throw ArgumentError('Telemetry URL must be an https:// URL with a hostname.');
+    }
+    _telemetryUrl = normalized;
+    _dashboardToken = dashboardToken?.trim();
+    _registrationToken = null;
+    await _hive.setSetting(AppConstants.keyClusterTelemetryUrl, normalized ?? '');
+    await _hive.setSetting(AppConstants.keyClusterTelemetryToken, _dashboardToken ?? '');
+    await _hive.deleteSetting(AppConstants.keyClusterTelemetryRegistrationToken);
+  }
+
+  Future<void> _loadTelemetryConfig() async {
+    final savedUrl = _hive.getSetting<String>(AppConstants.keyClusterTelemetryUrl) ?? '';
+    final savedToken = _hive.getSetting<String>(AppConstants.keyClusterTelemetryToken) ?? '';
+    _telemetryUrl = _validatedTelemetryUrl(
+      savedUrl.trim().isNotEmpty ? savedUrl : _compileTelemetryUrl,
+    );
+    _dashboardToken = savedToken.trim().isNotEmpty ? savedToken.trim() : _compileDashboardToken.trim();
+    _registrationToken = _hive.getSetting<String>(AppConstants.keyClusterTelemetryRegistrationToken);
+  }
+
+  String? _validatedTelemetryUrl(String raw) {
+    final text = raw.trim();
+    if (text.isEmpty) return null;
+    final uri = Uri.tryParse(text);
+    if (uri == null || uri.scheme.toLowerCase() != 'https' || uri.host.isEmpty || uri.userInfo.isNotEmpty) {
+      return null;
+    }
+    return uri.replace(query: '', fragment: '').toString().replaceFirst(RegExp(r'/+$'), '');
+  }
+
+  Uri? _telemetryEndpoint(String suffix) {
+    final base = _telemetryUrl;
+    if (base == null) return null;
+    return Uri.parse('$base/api/v1/workers/$suffix');
+  }
+
+  Map<String, String> _telemetryHeaders([String? token]) => {
+        'content-type': 'application/json',
+        if ((token ?? '').trim().isNotEmpty) 'authorization': 'Bearer ${token!.trim()}',
+      };
+
+  Future<void> _publishTelemetry(ClusterWorkerStatus status) async {
+    if (_telemetryUrl == null || !status.running || _telemetryInFlight) return;
+    final now = DateTime.now();
+    if (_lastTelemetryAt != null && now.difference(_lastTelemetryAt!) < const Duration(seconds: 12)) return;
+    _lastTelemetryAt = now;
+    _telemetryInFlight = true;
+    try {
+      final deviceId = status.id ?? _telemetryDeviceId ?? deviceName;
+      if (deviceId.isEmpty) return;
+      _telemetryDeviceId = deviceId;
+      final lan = wifiAddress.value;
+      final endpoint = lan == null ? null : '$lan:${LlamaCluster.defaultPort}';
+      if (_registrationToken == null) {
+        final registerUri = _telemetryEndpoint('register');
+        if (registerUri == null || endpoint == null) return;
+        final response = await http.post(
+          registerUri,
+          headers: _telemetryHeaders(_dashboardToken),
+          body: jsonEncode({
+            'device_id': deviceId,
+            'name': deviceName.isEmpty ? deviceId : deviceName,
+            'platform': Platform.isIOS ? 'ios' : 'android',
+            'endpoints': {'lan': endpoint},
+            'rpc_protocol': status.rpcProtocol.isEmpty ? AppConstants.clusterUnknownWorkerRpcProtocol : status.rpcProtocol,
+            'worker_protocol_version': status.workerProtocolVersion,
+            'expected_rpc_protocol': AppConstants.clusterExpectedRpcProtocol,
+            'runtime_version': status.runtimeVersion,
+            'supported_backends': status.supportedBackends,
+            'capabilities': {
+              'rpc': clusterRpcProtocolCompatible(status.rpcProtocol, AppConstants.clusterExpectedRpcProtocol),
+              'rpc_compatible': clusterRpcProtocolCompatible(status.rpcProtocol, AppConstants.clusterExpectedRpcProtocol),
+              'rpc_protocol': status.rpcProtocol,
+              'expected_rpc_protocol': AppConstants.clusterExpectedRpcProtocol,
+              'runtime_version': status.runtimeVersion,
+              'supported_backends': status.supportedBackends,
+              'target': false,
+              'mobile': true,
+            },
+          }),
+        ).timeout(const Duration(seconds: 5));
+        if (response.statusCode != 201) return;
+        final body = jsonDecode(response.body);
+        if (body is! Map || body['registration_token'] is! String) return;
+        _registrationToken = body['registration_token'] as String;
+        await _hive.setSetting(
+          AppConstants.keyClusterTelemetryRegistrationToken,
+          _registrationToken,
+        );
+      }
+      final metricsUri = _telemetryEndpoint('$deviceId/metrics');
+      if (metricsUri == null || _registrationToken == null) return;
+      final total = await LlamaCluster.localTotalRamMb();
+      // Keep the compiled native metadata explicit in the registration path:
+      // runtimeVersion: status.runtimeVersion; supportedBackends: status.supportedBackends.
+      final metricsResponse = await http.post(
+        metricsUri,
+        headers: _telemetryHeaders(_registrationToken),
+        body: jsonEncode({
+          'registration_token': _registrationToken,
+          'metrics': {
+            'memory_total_mib': total > 0 ? total : null,
+            'memory_available_mib': status.ramMb > 0 ? status.ramMb : null,
+            'memory_allocatable_mib': status.running ? status.allocatableMb : null,
+            'memory_reserve_mib': status.running ? status.memoryReserveMb : null,
+            'worker_state': status.state,
+            'held_mib': status.heldMb,
+            'bandwidth_gbps': status.bandwidth,
+          },
+        }),
+      ).timeout(const Duration(seconds: 5));
+      if (metricsResponse.statusCode == 401) {
+        _registrationToken = null;
+        await _hive.deleteSetting(AppConstants.keyClusterTelemetryRegistrationToken);
+      }
+    } catch (_) {
+      // Telemetry is best-effort and must never stop or alter inference.
+    } finally {
+      _telemetryInFlight = false;
+    }
   }
 
   /// Android throttles a phone whose screen is off (slow cores, low CPU
@@ -169,6 +357,7 @@ class ClusterService extends GetxService {
       'port': '${LlamaCluster.defaultPort}',
       if (deviceName.isNotEmpty) 'name': deviceName,
       if (status.ramMb > 0) 'ram': '${status.ramMb}',
+      if (status.allocatableMb > 0) 'alloc': '${status.allocatableMb}',
       if (status.bandwidth > 0) 'bw': status.bandwidth.toStringAsFixed(1),
       if (status.id != null) 'id': status.id!,
     }).toString();
@@ -214,6 +403,7 @@ class ClusterService extends GetxService {
   Future<void> refreshWorkerStatus() async {
     try {
       worker.value = await LlamaCluster.workerStatus();
+      await _publishTelemetry(worker.value);
     } catch (e) {
       Get.find<AppLogService>().error('Cluster worker status failed', details: e);
     }
@@ -246,6 +436,7 @@ class ClusterService extends GetxService {
       host: host,
       port: port,
       ramMb: int.tryParse(params['ram'] ?? ''),
+      allocatableMb: int.tryParse(params['alloc'] ?? ''),
       bandwidth: double.tryParse(params['bw'] ?? ''),
       model: params['name'],
       id: params['id'],
@@ -373,7 +564,7 @@ class ClusterService extends GetxService {
     final phones = [
       master,
       for (final w in available)
-        _Phone(w, (w.ramMb ?? 2000) * 0.75, w.bandwidth ?? _unknownSpeed),
+        _Phone(w, (w.allocatableMb ?? ((w.ramMb ?? 2000) * 0.75)).toDouble(), w.bandwidth ?? _unknownSpeed),
     ];
     final totalMb = phones.fold<double>(0, (a, p) => a + p.capacityMb);
     if (needMb > totalMb) {

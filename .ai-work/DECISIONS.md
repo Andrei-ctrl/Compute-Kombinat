@@ -1,5 +1,12 @@
 # Engineering decisions
 
+## 2026-12-20 - Qualification evidence
+
+Keep requested split, observed buffers and verified per-layer placement distinct.
+Use Stories as the working rollback target. The next large-model validation
+target is Qwen3.5-35B-A3B Q3_K_M after the 14B and device admission gates in
+the [Linux follow-up](reports/2026-12-20-linux-follow-up.md).
+
 ## 2026-12-19 - Split inference transport from telemetry transport
 
 - Keep inference/RPC placement on the trusted LAN (`TRANSPORT_MODE=lan`, `LAN_RPC_ENDPOINTS`).

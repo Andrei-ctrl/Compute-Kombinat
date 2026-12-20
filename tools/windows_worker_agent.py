@@ -34,7 +34,7 @@ class AgentConfig:
     token_file: Path | None = None
 
 
-def available_memory_mib() -> int | None:
+def memory_status_mib() -> tuple[int | None, int | None]:
     if os.name == "nt":
         class MemoryStatus(ctypes.Structure):
             _fields_ = [("length", ctypes.c_ulong), ("memory_load", ctypes.c_ulong), ("total", ctypes.c_ulonglong), ("available", ctypes.c_ulonglong), ("pagefile_total", ctypes.c_ulonglong), ("pagefile_available", ctypes.c_ulonglong), ("virtual_total", ctypes.c_ulonglong), ("virtual_available", ctypes.c_ulonglong), ("extended", ctypes.c_ulonglong)]
@@ -42,18 +42,27 @@ def available_memory_mib() -> int | None:
         status = MemoryStatus()
         status.length = ctypes.sizeof(MemoryStatus)
         if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-            return int(status.available // (1024 * 1024))
-    return None
+            return (
+                int(status.available // (1024 * 1024)),
+                int(status.total // (1024 * 1024)),
+            )
+    return None, None
+
+
+def available_memory_mib() -> int | None:
+    """Compatibility wrapper retained for callers and tests."""
+    return memory_status_mib()[0]
 
 
 def collect_metrics(config: AgentConfig) -> dict[str, Any]:
-    available_mib = available_memory_mib()
+    available_mib, total_mib = memory_status_mib()
     paused = bool(config.pause_file and config.pause_file.exists())
     return {
         "platform": platform.system().lower(),
         "os_version": platform.version(),
         "cpu_count": os.cpu_count(),
         "memory_available_mib": available_mib,
+        "memory_total_mib": total_mib,
         "memory_reserve_mib": int(max(0.0, config.reserve_ram_gib) * 1024),
         "paused": paused,
         "agent_version": "1",

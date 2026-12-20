@@ -183,7 +183,7 @@
 <div class="subline" style="margin-top:14px"><span>LAYER / WEIGHT SHARE</span><span id="benchAllocNote">—</span></div>
 <div id="loads"></div>
 </div></section>
-<section class="panel" style="margin-top:13px"><div class="panel-title"><h2>BENCHMARK HISTORY</h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="subline"><span>REPORTED TTFT · PREFILL · DECODE · END-TO-END</span><span id="benchmarkHistoryCount">History unavailable</span></div><div class="history-wrap"><table class="history-table"><thead><tr><th>Created</th><th>Configuration</th><th>TTFT ms</th><th>Prefill tok/s</th><th>Decode tok/s</th><th>E2E s</th></tr></thead><tbody id="benchmarkHistory"><tr><td colspan="6" class="history-empty">No benchmark history reported.</td></tr></tbody></table></div></div></section>
+<section class="panel" style="margin-top:13px"><div class="panel-title"><h2>BENCHMARK HISTORY</h2><div class="stripes" aria-hidden="true"></div></div><div class="inner"><div class="subline"><span>REPORTED TTFT · PREFILL · DECODE · END-TO-END</span><span id="benchmarkHistoryCount">History unavailable</span></div><div class="history-wrap"><table class="history-table"><thead id="benchmarkHistoryHead"><tr><th>Created</th><th>Configuration</th><th>Status</th></tr></thead><tbody id="benchmarkHistory"><tr><td colspan="3" class="history-empty">No benchmark history reported.</td></tr></tbody></table></div></div></section>
 </section>
 
 <section class="view" id="view-radio" data-view-panel="radio">
@@ -647,18 +647,49 @@ function renderAllocationCompare(data){
 
 function renderBenchmarkHistory(data){
   const history=Array.isArray(data.benchmark_history)?data.benchmark_history:null;
+  const head=$('benchmarkHistoryHead');
   if(history==null){
     $('benchmarkHistoryCount').textContent='History unavailable';
-    $('benchmarkHistory').innerHTML='<tr><td colspan="6" class="history-empty">Benchmark history is not reported.</td></tr>';
+    if(head) head.innerHTML='<tr><th>Created</th><th>Configuration</th><th>Status</th></tr>';
+    $('benchmarkHistory').innerHTML='<tr><td colspan="3" class="history-empty">Benchmark history is not reported.</td></tr>';
     return;
   }
-  $('benchmarkHistoryCount').textContent=`${history.length} reported ${history.length===1?'run':'runs'}`;
-  $('benchmarkHistory').innerHTML=history.length
-    ? history.map(item=>{
-        const run=item&&typeof item==='object'?item:{};
-        return `<tr><td>${esc(run.created_at==null?'Unknown':String(run.created_at))}</td><td>${esc(run.config_id==null?'Unknown':String(run.config_id))}</td><td>${esc(displayNumber(run.ttft_ms))}</td><td>${esc(displayNumber(run.prefill_tok_s))}</td><td>${esc(displayNumber(run.decode_tok_s))}</td><td>${esc(displayNumber(run.e2e_s))}</td></tr>`;
-      }).join('')
-    : '<tr><td colspan="6" class="history-empty">No benchmark runs reported.</td></tr>';
+  const metricDefs=[
+    ['ttft_ms','TTFT ms'],
+    ['prefill_tok_s','Prefill tok/s'],
+    ['decode_tok_s','Decode tok/s'],
+    ['e2e_s','E2E s'],
+  ];
+  const rows=history.map(item=>item&&typeof item==='object'?item:{});
+  const finite=value=>value!=null&&value!==''&&Number.isFinite(Number(value));
+  const measured=metricDefs.filter(([key])=>rows.some(run=>finite(run[key])));
+  const columns=measured.length
+    ? [['created_at','Created'],['config_id','Configuration'],...measured,['__status','Status']]
+    : [['created_at','Created'],['config_id','Configuration'],['__status','Status']];
+  if(head) head.innerHTML=`<tr>${columns.map(([,label])=>`<th>${esc(label)}</th>`).join('')}</tr>`;
+  const span=columns.length;
+  if(!history.length){
+    $('benchmarkHistoryCount').textContent='No reported runs';
+    $('benchmarkHistory').innerHTML=`<tr><td colspan="${span}" class="history-empty">No benchmark runs reported.</td></tr>`;
+    return;
+  }
+  if(!measured.length){
+    $('benchmarkHistoryCount').textContent=`${history.length} ${history.length===1?'run':'runs'} · measurements pending`;
+    $('benchmarkHistory').innerHTML=`<tr><td colspan="${span}" class="history-empty">${history.length} historical run records are retained, but no timing measurements have been published yet. Run a benchmark to populate TTFT, prefill, decode and E2E values.</td></tr>`;
+    return;
+  }
+  $('benchmarkHistoryCount').textContent=`${history.length} reported ${history.length===1?'run':'runs'} · ${measured.length}/${metricDefs.length} metrics measured`;
+  $('benchmarkHistory').innerHTML=rows.map(run=>{
+    const measuredCount=measured.filter(([key])=>finite(run[key])).length;
+    const status=measuredCount===0?'not measured':measuredCount<measured.length?'partial':'measured';
+    const cells=[
+      `<td>${esc(run.created_at==null?'—':String(run.created_at))}</td>`,
+      `<td>${esc(run.config_id==null?'—':String(run.config_id))}</td>`,
+      ...measured.map(([key])=>`<td>${esc(finite(run[key])?displayNumber(run[key]):'—')}</td>`),
+      `<td>${esc(status)}</td>`,
+    ];
+    return `<tr>${cells.join('')}</tr>`;
+  }).join('');
 }
 
 function renderScheduleProfiles(data){
@@ -790,8 +821,13 @@ function renderChat(){
     st.textContent=chatBusy?'TX':(loadedName?'READY':'STANDBY');
     st.className='status'+(loadedName&&!chatBusy?'':' wait');
   }
-  $('chatSend').disabled=!loadedName||chatBusy;
-  $('chatInput').disabled=!loadedName||chatBusy;
+  // Keep the composer usable even while the coordinator is in standby or the
+  // live model fingerprint is briefly stale.  A refresh used to disable the
+  // input whenever `loadedName` was empty, which made it impossible to type a
+  // message before/while a model was being selected.  Submission still fails
+  // closed below until a model is actually loaded.
+  $('chatSend').disabled=chatBusy;
+  $('chatInput').disabled=chatBusy;
 }
 
 function renderTelemetry(data){
@@ -954,7 +990,11 @@ $('btnLogs').onclick=()=>{
 $('chatForm').onsubmit=async(ev)=>{
   ev.preventDefault();
   const typed=$('chatInput').value.trim();
-  if(!typed||!loadedName||chatBusy) return;
+  if(!typed||chatBusy) return;
+  if(!loadedName){
+    notice('Load a model in Model Factory before transmitting.','warn');
+    return;
+  }
   $('chatInput').value='';
   chat.push({role:'user',content:typed});
   const reply={role:'assistant',content:''};

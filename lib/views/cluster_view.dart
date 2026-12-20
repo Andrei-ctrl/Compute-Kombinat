@@ -100,6 +100,7 @@ class _ClusterViewState extends State<ClusterView> {
     final t = AppTokens.of(context);
     final s = cluster.worker.value;
     final qr = cluster.workerQrData;
+    final protocolMismatch = clusterRpcProtocolMismatchShortLabel(s.rpcProtocol);
 
     final Widget body;
     if (s.state == 'error') {
@@ -159,6 +160,14 @@ class _ClusterViewState extends State<ClusterView> {
     }
 
     return [
+      if (protocolMismatch != null) ...[
+        AppNotice(
+          protocolMismatch,
+          icon: Icons.warning_amber_rounded,
+          color: t.orange,
+        ),
+        const SizedBox(height: 8),
+      ],
       if (s.throttled) ...[
         AppNotice(
           'Android is slowing this worker down (slow cores only), which slows '

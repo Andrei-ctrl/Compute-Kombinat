@@ -769,8 +769,11 @@ function renderChat(){
     st.textContent=chatBusy?'TX':(loadedName?'READY':'STANDBY');
     st.className='status'+(loadedName&&!chatBusy?'':' wait');
   }
-  $('chatSend').disabled=!loadedName||chatBusy;
-  $('chatInput').disabled=!loadedName||chatBusy;
+  // Keep the composer usable while the demo is in standby; only an active
+  // request should lock the field.  The submit handler still requires a
+  // loaded model before sending.
+  $('chatSend').disabled=chatBusy;
+  $('chatInput').disabled=chatBusy;
 }
 
 async function refresh(){
@@ -903,7 +906,11 @@ $('btnLogs').onclick=()=>{
 $('chatForm').onsubmit=async(ev)=>{
   ev.preventDefault();
   const typed=$('chatInput').value.trim();
-  if(!typed||!loadedName||chatBusy) return;
+  if(!typed||chatBusy) return;
+  if(!loadedName){
+    notice('Load a model in Model Factory before transmitting.','warn');
+    return;
+  }
   $('chatInput').value='';
   chat.push({role:'user',content:typed});
   const reply={role:'assistant',content:''};

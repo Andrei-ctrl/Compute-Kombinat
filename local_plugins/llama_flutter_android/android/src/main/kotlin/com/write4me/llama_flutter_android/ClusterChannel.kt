@@ -96,6 +96,18 @@ class ClusterChannel(
                     "peer" to status.optString("peer").takeIf { alive && it.isNotEmpty() },
                     "heldMb" to status.optLong("heldMb"),
                     "ramMb" to status.optLong("ramMb"),
+                    "memoryAvailableMb" to status.optLong("memoryAvailableMb", status.optLong("ramMb")),
+                    "memoryTotalMb" to status.optLong("memoryTotalMb"),
+                    "allocatableMb" to status.optLong("allocatableMb"),
+                    "memoryReserveMb" to status.optLong("memoryReserveMb"),
+                    "rpcProtocol" to (status.optString("rpcProtocol")
+                        .takeIf { it.isNotEmpty() } ?: ClusterWorkerService.rpcProtocol()),
+                    "workerProtocolVersion" to (status.optString("workerProtocolVersion")
+                        .takeIf { it.isNotEmpty() } ?: ClusterWorkerService.workerProtocolVersion()),
+                    "runtimeVersion" to (status.optString("runtimeVersion")
+                        .takeIf { it.isNotEmpty() } ?: ClusterWorkerService.runtimeVersion()),
+                    "supportedBackends" to (status.optString("supportedBackends")
+                        .takeIf { it.isNotEmpty() } ?: ClusterWorkerService.supportedBackends()),
                     "bandwidth" to status.optDouble("bandwidth", 0.0),
                     "throttled" to (alive && status.optBoolean("throttled")),
                     "id" to ClusterWorkerService.workerId(context),
@@ -103,6 +115,7 @@ class ClusterChannel(
                 ))
             }
             "localFreeRamMb" -> result.success(ClusterWorkerService.availableRamMb(context))
+            "localTotalRamMb" -> result.success(ClusterWorkerService.totalRamMb(context))
             "setKeepScreenOn" -> {
                 // A worker is only at full speed while PrivateLM is on screen
                 // (it borrows the app's priority), so keep the screen on.
@@ -265,10 +278,15 @@ class ClusterChannel(
                 "host" to info.host?.hostAddress,
                 "port" to info.port,
                 "ramMb" to attrs["ram"]?.toLongOrNull(),
+                "totalRamMb" to attrs["total"]?.toLongOrNull(),
+                "allocatableMb" to attrs["alloc"]?.toLongOrNull(),
                 "bandwidth" to attrs["bw"]?.toDoubleOrNull(),
                 "model" to attrs["model"],
                 "id" to attrs["id"],
                 "version" to attrs["v"],
+                "rpcProtocol" to attrs["proto"],
+                "runtimeVersion" to attrs["engine"],
+                "supportedBackends" to attrs["backends"],
             )
         }.filter { it["host"] != null }
     }

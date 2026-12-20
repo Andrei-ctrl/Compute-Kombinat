@@ -109,6 +109,35 @@ LLAMA_SERVER_PORT = int(env("LLAMA_SERVER_PORT", "8080") or "8080")
 PLACEMENT_MARGIN_MIB = float(env("PLACEMENT_MARGIN_MIB", "256") or "256")
 SCHEDULE_MODE = (env("SCHEDULE_MODE", "fastest") or "fastest").strip().lower()
 LOAD_RETRIES = max(0, int(env("LOAD_RETRIES", "1") or "1"))
+# Mobile workers have substantially less headroom than desktop/server pools.
+# Never let a model's native context silently expand into a phone-sized OOM.
+MOBILE_MAX_CTX = max(256, int(env("MOBILE_MAX_CTX", "4096") or "4096"))
+
+
+def mobile_placement_selected(
+    devices: Iterable[dict[str, Any]], phone_hosts: Iterable[str] | None
+) -> bool:
+    """Return whether a predicted placement assigns any layers to a phone."""
+    hosts = {
+        str(host).strip().lower()
+        for host in (phone_hosts or ())
+        if str(host).strip()
+    }
+    return any(
+        str(device.get("endpoint") or "").rsplit(":", 1)[0].strip().lower() in hosts
+        for device in devices
+    )
+
+
+def validate_mobile_context(
+    ctx: int, devices: Iterable[dict[str, Any]], phone_hosts: Iterable[str] | None
+) -> None:
+    """Reject contexts that can recreate the mobile KV-cache OOM."""
+    if mobile_placement_selected(devices, phone_hosts) and ctx > MOBILE_MAX_CTX:
+        raise ValueError(
+            f"Context {ctx} is unsafe for mobile RPC placement. "
+            f"Use ctx <= {MOBILE_MAX_CTX} or remove mobile workers."
+        )
 
 READINESS_RE = re.compile(
     r"listening|HTTP server is listening|server listening|listening on",
@@ -2222,6 +2251,8 @@ def load_model(
         actual_snap = dict(_actual_allocation) if _actual_allocation else None
 
     candidate = dict(plan["candidate"])
+    predicted_devices = list(plan.get("placement", {}).get("predicted_devices") or [])
+    validate_mobile_context(ctx, predicted_devices, phone_hosts)
     if actual_snap is not None and model_reuse_compatible(
         {**loaded_snap, "actual_placement": actual_placement_fingerprint(actual_snap)}
         if loaded_snap

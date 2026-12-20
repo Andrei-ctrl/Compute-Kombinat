@@ -1,0 +1,19 @@
+{
+  "engine": "llama.cpp",
+  "release": "b13501",
+  "build_number": 13501,
+  "commit": "76559a2ae2a098a09386e04b0a36d6bce6d0f2d7",
+  "commit_short": "76559a2ae",
+  "llama_version": "1.2.0-dev",
+  "ggml_version": "1.3.0",
+  "rpc_protocol": "12.0.0",
+  "rpc_protocol_major": 12,
+  "ggml_op_count": 101,
+  "source_archive_url": "https://github.com/ggml-org/llama.cpp/archive/refs/tags/b13501.tar.gz",
+  "source_archive_sha256": "0c2f677bdce38e2340f84956064c241b821cb6381bb2b2dbbdf23f4b715fd02d",
+  "android_runtime_engine": "llama.cpp b13501-76559a2ae",
+  "ios_runtime_engine": "llama.cpp b13501-76559a2ae",
+  "android_supported_backends": "cpu,vulkan,rpc",
+  "ios_supported_backends": "cpu,metal,rpc",
+  "coordinator_rpc_protocol": "12.0.0"
+}

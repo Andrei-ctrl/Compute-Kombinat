@@ -14,3 +14,9 @@ production services.
 
 Do not mark a task complete from unit tests alone when it has a live-runtime
 acceptance criterion.
+
+## Linux follow-up, 2026-12-20
+
+QWEN35-LIVE is blocked on device identity and per-device admission. The
+[ordered queue](reports/2026-12-20-linux-follow-up.md) defines owners, files,
+dependencies and acceptance tests for P0-A through P1-B. Implementation is pending.

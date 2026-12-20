@@ -80,6 +80,31 @@ class DistributedTests(unittest.TestCase):
         self.assertIn("predicted_devices", placement)
         self.assertEqual(placement["mode"], "fastest")
 
+    def test_mobile_placement_detection_is_host_based(self):
+        self.assertTrue(
+            distributed.mobile_placement_selected(
+                [{"endpoint": "192.168.250.16:50052"}], {"192.168.250.16"}
+            )
+        )
+        self.assertFalse(
+            distributed.mobile_placement_selected(
+                [{"endpoint": "192.168.250.3:50052"}], {"192.168.250.16"}
+            )
+        )
+
+    def test_mobile_context_guard_rejects_unbounded_context(self):
+        with self.assertRaises(ValueError):
+            distributed.validate_mobile_context(
+                distributed.MOBILE_MAX_CTX + 1,
+                [{"endpoint": "192.168.250.16:50052"}],
+                {"192.168.250.16"},
+            )
+        distributed.validate_mobile_context(
+            distributed.MOBILE_MAX_CTX,
+            [{"endpoint": "192.168.250.16:50052"}],
+            {"192.168.250.16"},
+        )
+
     def test_placement_rejects_huge_need(self):
         devices = [
             {"id": "RPC0", "endpoint": "127.0.0.1:50052", "total_mib": 100, "free_mib": 100},
