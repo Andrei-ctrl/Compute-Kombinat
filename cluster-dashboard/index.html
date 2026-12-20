@@ -5124,8 +5124,26 @@ function previewMobilePolicyInfo(data,preview,plan){
   );
   const source=firstTextField([merged.overhead_source,merged.mobile_worker_overhead_source,preview&&preview.mobile_worker_overhead_source,data&&data.mobile_worker_overhead_source]);
   const disabledReason=firstTextField([merged.disabled_reason,merged.reason,preview&&preview.mobile_disabled_reason,data&&data.mobile_disabled_reason]);
+  // The scheduler now receives allocatable memory from the worker contract.
+  // That value already includes the worker reserve/overhead.  Do not present
+  // the historical 4403 MiB fallback as an additional deduction in the UI.
+  const inventory=Array.isArray(data&&data.machines)?data.machines:[];
+  const contracts=[];
+  for(const machine of inventory){
+    if(machine&&typeof machine==='object'){
+      contracts.push(machine.memory_contract);
+      if(Array.isArray(machine.devices)) for(const device of machine.devices) {
+        if(device&&typeof device==='object') contracts.push(device.memory_contract,device);
+      }
+    }
+  }
+  const allocatableIncludesOverhead=contracts.some(contract=>contract&&(
+    contract.allocatable_includes_worker_overhead===true ||
+    contract.allocatable_basis==='explicit_alloc' ||
+    contract.allocatable_basis_source==='allocatable_mib'
+  ));
   const present=enabled!==null||overhead!==null||!!source||!!disabledReason||Object.keys(merged).length>0;
-  return {present,enabled,overhead,source,disabledReason};
+  return {present,enabled,overhead,source,disabledReason,allocatableIncludesOverhead};
 }
 
 function mobileNestedContainers(row){
@@ -6539,7 +6557,9 @@ function renderModelFactory(data){
     const dynamic=mobileDynamicPlacementReported(data,preview,plan);
     if(policy.present){
       const bits=[`Mobile RPC policy: ${policy.enabled===true?'ENABLED':policy.enabled===false?'DISABLED':'UNKNOWN'}`];
-      bits.push(`Worker overhead ${policy.overhead!=null?mib(policy.overhead):'Not reported'}`);
+      bits.push(policy.allocatableIncludesOverhead
+        ? 'Worker overhead accounted for in allocatable telemetry'
+        : `Worker overhead ${policy.overhead!=null?mib(policy.overhead):'Not reported'}`);
       if(policy.source) bits.push('source '+policy.source);
       if(dynamic) bits.push('per-device dynamic placement reported');
       else if(policy.disabledReason) bits.push(policy.disabledReason);
@@ -8326,7 +8346,7 @@ $('optimize').onclick=async()=>{
     },
   },false);
 };
-$('deploy').onclick=async()=>{
+async function deployAcrossCluster(retryCount=0){
   if(jobBusy) return;
   if(!backendReleaseReady()){
     const detail=Array.isArray(backendReleaseState&&backendReleaseState.reasons)&&backendReleaseState.reasons.length
@@ -8386,7 +8406,13 @@ $('deploy').onclick=async()=>{
           renderModelFactory(lastState||{});
           schedulePreview();
         }
-        const message='Deployment rejected: placement preview is stale. '+String(payload.error||'Review the refreshed placement preview and deploy again.');
+        if(retryCount<1&&previewState.fingerprint&&!previewState.stale){
+          notice('Placement changed while deploying; retrying once with the refreshed fingerprint.','wait',{force:true});
+          log('DEPLOY RETRY — refreshed placement fingerprint','warn');
+          setTimeout(()=>{deployAcrossCluster(retryCount+1);},100);
+          return;
+        }
+        const message='Deployment rejected: placement preview is stale. '+String(payload.error||'Review the refreshed plan and deploy again.');
         showFactoryError(message,'warn');
         log('DEPLOY FAIL — '+message,'warn');
         return;
@@ -8408,7 +8434,8 @@ $('deploy').onclick=async()=>{
       log('DEPLOY FAIL — '+message,'warn');
     },
   },false);
-};
+}
+$('deploy').onclick=()=>deployAcrossCluster(0);
 $('unload').onclick=async()=>{
   if(jobBusy) return;
   const selection=factorySelection();
