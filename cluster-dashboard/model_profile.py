@@ -14,6 +14,8 @@ import struct
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from gguf_inspect import estimate_kv_cache
+
 # GGML type → (block_size elements, type_size bytes per block)
 # Mirrors ggml / llama.cpp GGML_QUANT_SIZES for types we may encounter.
 _GGML_QUANT_SIZES: dict[int, tuple[int, int]] = {
@@ -147,6 +149,7 @@ _EMBED_RE = re.compile(
     re.I,
 )
 _OUTPUT_RE = re.compile(r"(?:output|lm_head)\.weight$", re.I)
+_NEXTN_RE = re.compile(r"(?:^|[._])nextn(?:[._]|$)", re.I)
 
 
 class _GgufError(Exception):
@@ -160,12 +163,31 @@ def _empty_profile(path: Path, *, ok: bool, error: str | None, weight_mib: float
         "architecture": None,
         "quant": None,
         "n_layers": None,
+        "transformer_blocks": None,
+        "prediction_blocks": None,
+        "prediction_layers": None,
         "layer_sizes_mib": None,
+        "transformer_layer_sizes_mib": None,
+        "prediction_layer_sizes_mib": None,
         "weight_mib": weight_mib,
+        "deployable_weight_mib": None,
+        "rpc_weight_mib": None,
+        "prediction_mib": None,
         "embed_mib": None,
+        "coordinator_mapped_mib": None,
         "output_mib": None,
         "ctx_train": None,
         "moe": None,
+        "kv_mib": None,
+        "kv_mib_at_2048": None,
+        "kv_source": None,
+        "kv_error": None,
+        "kv_attention_mib": None,
+        "kv_recurrent_mib": None,
+        "kv_attention_layers": None,
+        "kv_recurrent_layers": None,
+        "kv_attention_mib_at_2048": None,
+        "kv_recurrent_mib_at_2048": None,
         "error": error,
     }
 
@@ -304,7 +326,7 @@ def _infer_quant(kv: dict[str, Any], type_counts: dict[int, int]) -> str | None:
     return None
 
 
-def _parse_gguf(path: Path) -> dict[str, Any]:
+def _parse_gguf(path: Path, *, ctx: int | None = None) -> dict[str, Any]:
     with path.open("rb") as f:
         magic = _read_exact(f, 4)
         if magic != _GGUF_MAGIC:
@@ -354,6 +376,7 @@ def _parse_gguf(path: Path) -> dict[str, Any]:
     n_layers: int | None = None
     ctx_train: int | None = None
     expert_count: int | None = None
+    nextn_predict_layers: int | None = None
     if architecture:
         bc = kv.get(f"{architecture}.block_count")
         if isinstance(bc, (int, float)) and not isinstance(bc, bool):
@@ -364,10 +387,14 @@ def _parse_gguf(path: Path) -> dict[str, Any]:
         ec = kv.get(f"{architecture}.expert_count")
         if isinstance(ec, (int, float)) and not isinstance(ec, bool):
             expert_count = int(ec)
+        np = kv.get(f"{architecture}.nextn_predict_layers")
+        if isinstance(np, (int, float)) and not isinstance(np, bool):
+            nextn_predict_layers = int(np)
 
     # Infer layer count from blk.N tensors if metadata missing.
     blk_indices: set[int] = set()
     layer_bytes: dict[int, int] = {}
+    prediction_set: set[int] = set()
     embed_bytes = 0
     output_bytes = 0
     total_bytes = 0
@@ -380,6 +407,8 @@ def _parse_gguf(path: Path) -> dict[str, Any]:
             idx = int(m.group(1))
             blk_indices.add(idx)
             layer_bytes[idx] = layer_bytes.get(idx, 0) + nbytes
+            if _NEXTN_RE.search(name):
+                prediction_set.add(idx)
         elif _EMBED_RE.search(name):
             embed_bytes += nbytes
         elif _OUTPUT_RE.search(name):
@@ -387,18 +416,47 @@ def _parse_gguf(path: Path) -> dict[str, Any]:
 
     if n_layers is None and blk_indices:
         n_layers = max(blk_indices) + 1
+    if n_layers is not None and nextn_predict_layers:
+        if 0 <= int(nextn_predict_layers) <= n_layers:
+            prediction_set.update(
+                range(n_layers - int(nextn_predict_layers), n_layers)
+            )
+    prediction_layers = sorted(layer for layer in prediction_set if 0 <= layer < (n_layers or 0))
+    prediction_blocks = len(prediction_layers)
+    transformer_blocks = (
+        max(0, int(n_layers) - prediction_blocks) if n_layers is not None else None
+    )
 
     layer_sizes_mib: list[float] | None = None
+    transformer_layer_sizes_mib: list[float] | None = None
+    prediction_layer_sizes_mib: list[float] | None = None
+    prediction_bytes = 0
     if n_layers is not None and n_layers > 0 and layer_bytes:
-        layer_weights = [layer_bytes.get(i, 0) for i in range(n_layers)]
-        unassigned_bytes = total_bytes - sum(layer_weights)
-        if unassigned_bytes > 0:
-            # GGUF embeddings, output tensors, and other non-block weights
-            # must be included in the memory budget used for layer placement.
-            output_in_unassigned = min(output_bytes, unassigned_bytes)
-            layer_weights[0] += unassigned_bytes - output_in_unassigned
-            layer_weights[-1] += output_in_unassigned
-        layer_sizes_mib = [_bytes_to_mib(size) for size in layer_weights]
+        prediction_set_exact = set(prediction_layers)
+        prediction_bytes = sum(
+            layer_bytes.get(index, 0) for index in prediction_set_exact
+        )
+        trunk_indices = [
+            index for index in range(n_layers) if index not in prediction_set_exact
+        ]
+        trunk_weights = [layer_bytes.get(index, 0) for index in trunk_indices]
+        all_block_weights = [layer_bytes.get(i, 0) for i in range(n_layers)]
+        unassigned_bytes = total_bytes - sum(all_block_weights)
+        if unassigned_bytes > 0 and trunk_weights:
+            # llama.cpp keeps token embeddings in coordinator CPU_Mapped memory
+            # and skips prediction/MTP tensors when load_mtp=false; output/norm/
+            # other non-block tensors travel with the last RPC slot.  Do not
+            # charge embedding bytes or prediction blocks to the first RPC slot.
+            rpc_unassigned = max(0, unassigned_bytes - embed_bytes)
+            trunk_weights[-1] += rpc_unassigned
+        layer_sizes_mib = [_bytes_to_mib(size) for size in trunk_weights]
+        transformer_layer_sizes_mib = [
+            _bytes_to_mib(layer_bytes.get(index, 0)) for index in trunk_indices
+        ]
+        prediction_layer_sizes_mib = [
+            _bytes_to_mib(layer_bytes.get(index, 0))
+            for index in sorted(prediction_set_exact)
+        ]
 
     moe: bool | None = None
     if expert_count is not None:
@@ -408,6 +466,10 @@ def _parse_gguf(path: Path) -> dict[str, Any]:
 
     quant = _infer_quant(kv, type_counts)
     weight_mib = _bytes_to_mib(total_bytes) if total_bytes > 0 else _file_size_mib(path)
+    embed_mib = _bytes_to_mib(embed_bytes) if embed_bytes else None
+
+    kv_at_2048_est = estimate_kv_cache(kv, 2048)
+    kv_est = estimate_kv_cache(kv, ctx) if ctx is not None and int(ctx) >= 0 else None
 
     return {
         "ok": True,
@@ -415,23 +477,99 @@ def _parse_gguf(path: Path) -> dict[str, Any]:
         "architecture": architecture,
         "quant": quant,
         "n_layers": n_layers,
+        "transformer_blocks": transformer_blocks,
+        "prediction_blocks": prediction_blocks,
+        "prediction_layers": prediction_layers if n_layers is not None else None,
         "layer_sizes_mib": layer_sizes_mib,
+        "transformer_layer_sizes_mib": transformer_layer_sizes_mib,
+        "prediction_layer_sizes_mib": prediction_layer_sizes_mib,
         "weight_mib": weight_mib,
-        "embed_mib": _bytes_to_mib(embed_bytes) if embed_bytes else None,
+        "deployable_weight_mib": max(
+            0.0, float(weight_mib) - _bytes_to_mib(prediction_bytes)
+        ),
+        "rpc_weight_mib": (
+            max(
+                0.0,
+                float(weight_mib)
+                - _bytes_to_mib(prediction_bytes)
+                - float(embed_mib),
+            )
+            if embed_mib is not None
+            else max(0.0, float(weight_mib) - _bytes_to_mib(prediction_bytes))
+        ),
+        "prediction_mib": _bytes_to_mib(prediction_bytes) if prediction_bytes else 0.0,
+        "embed_mib": embed_mib,
+        "coordinator_mapped_mib": embed_mib,
         "output_mib": _bytes_to_mib(output_bytes) if output_bytes else None,
         "ctx_train": ctx_train,
         "moe": moe,
+        "kv_mib": (
+            round(kv_est.total_mib, 6)
+            if kv_est is not None and kv_est.ok
+            else None
+        ),
+        "kv_mib_at_2048": (
+            round(kv_at_2048_est.total_mib, 6) if kv_at_2048_est.ok else None
+        ),
+        "kv_source": (
+            kv_est.source
+            if kv_est is not None and kv_est.ok
+            else ("gguf_metadata" if kv_at_2048_est.ok else "unavailable")
+        ),
+        "kv_error": (
+            kv_est.error
+            if kv_est is not None and not kv_est.ok
+            else (kv_at_2048_est.error if not kv_at_2048_est.ok else None)
+        ),
+        "kv_attention_mib": (
+            round(kv_est.attention_kv_mib, 6)
+            if kv_est is not None and kv_est.ok
+            else None
+        ),
+        "kv_recurrent_mib": (
+            round(kv_est.recurrent_state_mib, 6)
+            if kv_est is not None and kv_est.ok
+            else None
+        ),
+        "kv_attention_layers": (
+            kv_est.attention_layers
+            if kv_est is not None and kv_est.ok
+            else (kv_at_2048_est.attention_layers if kv_at_2048_est.ok else None)
+        ),
+        "kv_recurrent_layers": (
+            kv_est.recurrent_layers
+            if kv_est is not None and kv_est.ok
+            else (kv_at_2048_est.recurrent_layers if kv_at_2048_est.ok else None)
+        ),
+        "kv_attention_mib_at_2048": (
+            round(kv_at_2048_est.attention_kv_mib, 6)
+            if kv_at_2048_est.ok
+            else None
+        ),
+        "kv_recurrent_mib_at_2048": (
+            round(kv_at_2048_est.recurrent_state_mib, 6)
+            if kv_at_2048_est.ok
+            else None
+        ),
         "error": None,
     }
 
 
-def profile_gguf(path: Path) -> dict[str, Any]:
+def profile_gguf(path: Path, *, ctx: int | None = None) -> dict[str, Any]:
     """Profile a local GGUF file.
 
     Returns a dict with keys:
-      ok, path, architecture, quant, n_layers, layer_sizes_mib,
-      weight_mib, embed_mib, output_mib, ctx_train, moe, error
+      ok, path, architecture, quant, n_layers, transformer_blocks,
+      prediction_blocks, prediction_layers, layer_sizes_mib,
+      transformer_layer_sizes_mib, prediction_layer_sizes_mib,
+      weight_mib, rpc_weight_mib, embed_mib, coordinator_mapped_mib,
+      output_mib, ctx_train, moe, kv_mib, kv_mib_at_2048, kv_source,
+      kv_attention_mib, kv_recurrent_mib, ..., error
 
+    ``layer_sizes_mib`` covers weights placed on RPC devices (block tensors
+    plus output/norm/other on the last slot); token embeddings are reported
+    separately as coordinator CPU_Mapped memory (``embed_mib`` /
+    ``coordinator_mapped_mib``) and are never folded into layer 0.
     Missing measurements stay None. Never invents benchmark timings.
     """
     path = Path(path)
@@ -439,7 +577,7 @@ def profile_gguf(path: Path) -> dict[str, Any]:
         return _empty_profile(path, ok=False, error=f"file not found: {path}", weight_mib=None)
 
     try:
-        return _parse_gguf(path)
+        return _parse_gguf(path, ctx=ctx)
     except (_GgufError, OSError, struct.error, UnicodeError, ValueError) as exc:
         # Conservative fallback: file size only — no fake layer/benchmark data.
         try:

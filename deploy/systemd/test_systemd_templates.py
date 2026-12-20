@@ -31,6 +31,45 @@ class SystemdTemplateTests(unittest.TestCase):
         self.assertIn("PartOf=compute-kombinat.target", dashboard)
         self.assertIn("PartOf=compute-kombinat.target", rpc)
 
+    def test_services_have_basic_systemd_sandboxing(self):
+        for name in ("compute-kombinat-rpc.service", "compute-kombinat-dashboard.service"):
+            text = self.read(name)
+            self.assertIn("PrivateTmp=true", text)
+            self.assertIn("ProtectSystem=full", text)
+            self.assertIn("ProtectHome=true", text)
+            self.assertIn("ReadWritePaths=/var/lib/compute-kombinat", text)
+
+    def test_rpc_binding_is_configurable_via_env(self):
+        wrapper = self.read("start-rpc.sh")
+        env_template = self.read("compute-kombinat.env.example")
+        self.assertIn('rpc_bind="${RPC_BIND:-0.0.0.0}"', wrapper)
+        self.assertIn('exec "$rpc_binary" -H "$rpc_bind"', wrapper)
+        self.assertIn("RPC_BIND=0.0.0.0", env_template)
+        self.assertIn("RPC_PORT=50053", env_template)
+
+    def test_env_template_documents_mobile_rpc_policy_controls(self):
+        env_template = self.read("compute-kombinat.env.example")
+        self.assertIn("COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED=0", env_template)
+        self.assertIn("COMPUTE_KOMBINAT_MOBILE_WORKER_OVERHEAD_MIB=4403", env_template)
+        self.assertIn("493 MB", env_template)
+        self.assertIn("~4.3 GiB", env_template)
+
+    def test_env_template_documents_dynamic_mobile_policy_controls(self):
+        env_template = self.read("compute-kombinat.env.example")
+        for key in (
+            "COMPUTE_KOMBINAT_MOBILE_ALLOW_PLACEMENT",
+            "COMPUTE_KOMBINAT_MOBILE_MIN_RESERVE_MIB",
+            "COMPUTE_KOMBINAT_MOBILE_MAX_LAYER_SHARE",
+            "COMPUTE_KOMBINAT_MOBILE_MAX_LAYER_SHARE_QUALIFIED",
+            "COMPUTE_KOMBINAT_MOBILE_OVERHEAD_MARGIN_MIB",
+            "COMPUTE_KOMBINAT_MOBILE_CANARY_MODEL",
+            "COMPUTE_KOMBINAT_MOBILE_AUTOMATIC_FALLBACK",
+            "COMPUTE_KOMBINAT_MOBILE_TELEMETRY_TTL_S",
+            "COMPUTE_KOMBINAT_MOBILE_POLICY_PATH",
+            "COMPUTE_KOMBINAT_MOBILE_WORKER_PROFILES_PATH",
+        ):
+            self.assertIn(key, env_template)
+
     def test_rpc_wrapper_is_explicit_and_fail_closed(self):
         text = self.read("start-rpc.sh")
         self.assertIn('set -eu', text)

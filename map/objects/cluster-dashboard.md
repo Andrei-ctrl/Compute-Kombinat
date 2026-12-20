@@ -50,7 +50,16 @@ The dashboard is the coordination boundary: it turns worker observations into sa
   client. It does not start or stop llama.cpp.
 - `worker_registry.py` provides stable device registration, token-protected
   heartbeat/metrics lifecycle and optional atomic JSON persistence. Registration
-  does not promote a worker into inference membership.
+  does not promote a worker into inference membership. `/api/state` merges
+  fresh registry memory telemetry into matching machine rows without changing
+  RPC membership.
+- `mdns_discovery.py` performs dependency-free DNS-SD discovery of
+  `_privatelm._tcp.local`. The dashboard attaches the phone worker's advertised
+  `ram`, `alloc` and optional `total` to the matching mobile machine row. An
+  explicit `alloc` value is treated as the worker's post-reserve model budget,
+  so the historical worker overhead is retained as evidence without being
+  subtracted a second time. `mobile_rpc_policy.py` admits each phone using its
+  own fresh budget and excludes only devices whose telemetry or capacity fails.
 - `security.py` requires a dashboard bearer token before a non-loopback bind is
   allowed to serve API requests and requires a TLS certificate pair for LAN
   binds. Browser sessions are issued through the login endpoint.
@@ -100,6 +109,30 @@ The dashboard is the coordination boundary: it turns worker observations into sa
 - Browser POST authentication accepts HTTPS origins and parses the session body
   before authorization. Dashboard-facing qualification tools can trust the
   configured private CA through `COMPUTE_KOMBINAT_CA_CERT`.
+- `gguf_inspect.py` reports exact GGUF block metadata including transformer and
+  next-token prediction blocks. `distributed.build_placement_preview()` and
+  `distributed.inspect_model_metadata()` feed `/api/placement/preview` and the
+  Model Factory; previews use the same GGUF/layer/memory-admission engine as
+  launch, never the removed 18.2 MiB fallback, and carry a fingerprint that
+  `/api/llama/load` validates (409 stale, 422 actionable capacity rejection).
+- Host-RAM RPC pools are capped by fresh OS/worker telemetry in
+  `memory_accounting.apply_host_memory_caps()` (Linux `/proc/meminfo`
+  `MemAvailable`, Windows worker reserve); GPU/VRAM and mobile candidate RAM
+  are accounted separately. The launch joint probe applies the same caps so
+  preview and deployment plans agree.
+- `/api/state` exposes `auth` role state, `placement_preview`,
+  `deployment_history`, and enriched `gguf_models`; `/api/deployments/history`
+  reads the persistent SQLite history. Session cookies support an explicit
+  seven-day trusted-workstation `remember` flag, while viewers without an
+  administrator session receive structured `admin_required` errors and the UI
+  prompts inline without losing model selection.
+- Load jobs publish explicit lifecycle stages, support cooperative cancellation,
+  run a short inference canary after placement verification, and only enter
+  `READY` after the canary succeeds. Deployment history records request IDs,
+  stages, placement verification, and verified actual layers.
+- `cluster-dashboard/layer_split.py::classify` recognizes configured server and
+  PC endpoints so CPU/GPU pool kinds stay consistent between preview,
+  accounting, and launch admission.
 
 Citations: `README.md:65`, `cluster-dashboard/server.py:1600`, `cluster-dashboard/distributed.py:2139`, `cluster-dashboard/memory_accounting.py:1`
 

@@ -166,6 +166,48 @@ class WorkerStateLadderTests(unittest.TestCase):
         self.assertEqual(worker_states.get_state(ep), worker_states.INDIVIDUALLY_VERIFIED)
 
 
+class DeviceLifecycleExplanationTests(unittest.TestCase):
+    def test_protocol_mismatch_uses_parsed_probe_version(self):
+        import membership_policy as mp
+
+        parsed = mp.parse_rpc_protocol_mismatch("RPC server version mismatch: 7.0.0")
+        self.assertEqual(parsed["reason"], "RPC 7 detected · RPC 12 required")
+        lifecycle = mp.device_lifecycle(
+            {
+                "endpoint": "10.0.1.1:50052",
+                "platform": "android",
+                "online": True,
+                "ram_free": 4 * 1024 * 1024 * 1024,
+                "probe_error": "RPC server version mismatch: 7.0.0",
+            }
+        )
+        self.assertEqual(lifecycle["exclusion_code"], "rpc_protocol_mismatch")
+        self.assertEqual(lifecycle["exclusion_reason"], "RPC 7 detected · RPC 12 required")
+
+    def test_offline_phone_and_serving_stages(self):
+        import membership_policy as mp
+
+        offline = mp.device_lifecycle(
+            {"endpoint": "10.0.1.1:50052", "platform": "ios", "online": False}
+        )
+        self.assertEqual(offline["exclusion_reason"], "iPhone offline")
+        serving = mp.device_lifecycle(
+            {
+                "endpoint": "10.0.0.1:50052",
+                "platform": "linux",
+                "online": True,
+                "worker": "up",
+                "ram_free": 8 * 1024 * 1024 * 1024,
+                "memory_source": "local_memory",
+                "qualified": True,
+                "rpc_compatible": True,
+                "serving": True,
+            }
+        )
+        self.assertEqual(serving["participation"], "Serving")
+        self.assertEqual(serving["lifecycle_stage"], "Serving")
+
+
 class WatchdogMembershipIntegrationTests(unittest.TestCase):
     def setUp(self):
         worker_states.reset_worker_states_for_tests()

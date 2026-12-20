@@ -1,5 +1,8 @@
+import os
 import unittest
+from unittest import mock
 
+import layer_split
 from layer_split import (
     InsufficientCapacity,
     classify,
@@ -76,13 +79,14 @@ class LayerSplitTests(unittest.TestCase):
     def test_dynamic_phone_hosts_are_classified_as_phone(self):
         kind, _ = classify("100.120.223.74:50052", 8000, 0, {"100.120.223.74"})
         self.assertEqual(kind, "phone")
-        devices = with_shares(
-            [_device("100.120.223.74:50052", 8000, 4000, "P")],
-            1000,
-            phone_hosts={"100.120.223.74"},
-            min_devices=1,
-            n_layers=10,
-        )
+        with mock.patch.dict(os.environ, {"COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED": "1"}):
+            devices = with_shares(
+                [_device("100.120.223.74:50052", 16000, 12000, "P", sustained_qualification=True)],
+                1000,
+                phone_hosts={"100.120.223.74"},
+                min_devices=1,
+                n_layers=10,
+            )
         self.assertEqual(devices[0]["kind"], "phone")
 
     def test_offline_worker_gets_no_layers(self):
@@ -101,6 +105,51 @@ class LayerSplitTests(unittest.TestCase):
         endpoints = [d["endpoint"] for d in plan.devices]
         self.assertNotIn("10.0.0.2:1", endpoints)
         self.assertTrue(any(e["endpoint"] == "10.0.0.2:1" for e in plan.excluded))
+
+    def test_balanced_split_is_order_independent_and_avoids_extreme_skew(self):
+        base = [
+            _device("192.168.250.3:50052", 2047, 1605, "RPC2", kind="gpu", device_key="pc|gpu"),
+            _device("192.168.250.3:50052", 16269, 4321, "RPC3", kind="pc-cpu", device_key="pc|cpu"),
+            _device("127.0.0.1:50053", 2294, 2227, "RPC0", kind="server-gpu", device_key="server|gpu"),
+            _device("127.0.0.1:50053", 15880, 14209, "RPC1", kind="server-cpu", device_key="server|cpu"),
+        ]
+        n_layers = 48
+        model_mib = 8566.0
+        sizes = [model_mib / n_layers] * n_layers
+        plans = []
+        # Avoid ambient .env endpoint config influencing classification/defaults;
+        # this regression test must be clean-environment deterministic.
+        with mock.patch.multiple(
+            layer_split,
+            PC_ENDPOINT="",
+            SERVER_ENDPOINT="",
+            SERVER_PROBE_HOST="",
+            PHONE_HOST="",
+            SERVER_HOSTS=set(),
+        ):
+            for devices in (base, list(reversed(base))):
+                plan = schedule_layers(
+                    devices,
+                    model_mib=model_mib,
+                    n_layers=n_layers,
+                    layer_sizes_mib=sizes,
+                    mode="balanced",
+                    ctx=2048,
+                    kv_mib=896.0,
+                    min_devices=2,
+                )
+                self.assertTrue(plan.ok, plan.error)
+                plans.append(plan)
+        first = {row["kind"]: row["layers"] for row in plans[0].devices}
+        second = {row["kind"]: row["layers"] for row in plans[1].devices}
+        self.assertEqual(first, second)
+        # All four devices participate, and no single worker receives nearly
+        # the whole 48-layer model (the old order-dependent tie chose 45).
+        self.assertEqual(set(first), {"gpu", "pc-cpu", "server-gpu", "server-cpu"})
+        self.assertEqual(sum(first.values()), n_layers)
+        self.assertLess(max(first.values()), 30)
+        self.assertGreater(first["pc-cpu"], 1)
+        self.assertGreater(first["server-cpu"], 1)
 
     def test_one_layer_preview_relaxes_distributed_minimum(self):
         """Tiny catalog models must not fail because two layers cannot be split."""
@@ -240,24 +289,65 @@ class LayerSplitTests(unittest.TestCase):
         self.assertFalse(plan.ok)
         self.assertIn("ALL WORKERS", plan.error)
 
+    def test_collective_phone_quota_and_unqualified_exclusion(self):
+        with mock.patch.dict(os.environ, {"COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED": "1"}):
+            plan = schedule_layers(
+                [
+                    _device("10.0.0.1:1", 32000, 24000, "PC", kind="server-cpu"),
+                    _device(
+                        "10.0.1.1:50052",
+                        16000,
+                        12000,
+                        "PHONE",
+                        kind="phone",
+                        qualified=True,
+                        rpc_compatible=True,
+                    ),
+                    _device(
+                        "10.0.2.1:50052",
+                        8000,
+                        7000,
+                        "CAND",
+                        kind="phone",
+                        qualified=False,
+                    ),
+                ],
+                model_mib=8566.0,
+                n_layers=48,
+                mode="collective",
+                kv_mib=512,
+                min_devices=1,
+            )
+            self.assertTrue(plan.ok, plan.error)
+            self.assertEqual(plan.qualified_phones, 1)
+            self.assertEqual(plan.phone_min_layers, 8)
+            phone = next(row for row in plan.devices if row["mobile"])
+            self.assertGreaterEqual(phone["layers"], 8)
+            self.assertTrue(any(
+                row.get("code") == "phone_awaiting_qualification"
+                for row in plan.excluded
+            ))
+
+
     def test_shared_phone_memory_not_double_counted(self):
         # Two backends on same phone host should not sum to 2× free RAM.
-        plan = schedule_layers(
-            [
-                _device("100.1.1.1:50052", 8000, 4000, "P0"),
-                _device("100.1.1.1:50053", 8000, 4000, "P1"),
-            ],
-            model_mib=1500,
-            n_layers=12,
-            phone_hosts={"100.1.1.1"},
-            mode="fastest",
-            kv_mib=32,
-            min_devices=1,
-        )
-        if plan.ok:
-            total_budget = sum(d["usable_mib"] for d in plan.devices)
-            # Pool usable is strictly less than 2 × single free.
-            self.assertLess(total_budget, 4000 * 1.5)
+        with mock.patch.dict(os.environ, {"COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED": "1"}):
+            plan = schedule_layers(
+                [
+                    _device("100.1.1.1:50052", 16000, 12000, "P0", sustained_qualification=True),
+                    _device("100.1.1.1:50053", 16000, 12000, "P1", sustained_qualification=True),
+                ],
+                model_mib=1500,
+                n_layers=12,
+                phone_hosts={"100.1.1.1"},
+                mode="fastest",
+                kv_mib=32,
+                min_devices=1,
+            )
+        self.assertTrue(plan.ok, plan.error)
+        total_budget = sum(d["usable_mib"] for d in plan.devices)
+        # Pool usable stays within one physical 12000 MiB pool (minus reserves).
+        self.assertLess(total_budget, 12000)
 
 
 if __name__ == "__main__":

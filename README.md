@@ -115,8 +115,51 @@ Edit the values for your installation. In particular:
 | `SSH_HOST`, `LLAMA_CLI` | SSH user/host and remote CLI path |
 | `PC_NAME`, `SERVER_NAME`, `SERVER_HOSTS`, probe settings | Machine labels, host classification, and reachability checks |
 | `SCHEDULE_MODE` | Placement strategy; the default is `fastest` |
+| `COMPUTE_KOMBINAT_LOAD_TIMEOUT` | Maximum time for one coordinator load before cleanup (default `600`) |
+| `COMPUTE_KOMBINAT_LOAD_INACTIVITY_TIMEOUT_S` (alias `LOAD_INACTIVITY_TIMEOUT_S`) | Positive finite inactivity window in seconds before a non-progressing load is classified as stalled (default `180`; invalid values ignored) |
+| `COMPUTE_KOMBINAT_STALL_REPLAN_RETRIES` (alias `STALL_REPLAN_RETRIES`) | Bounded automatic stall replans per load on remaining verified workers (default `1`, `0` disables retries) |
+| `COMPUTE_KOMBINAT_STALL_RECOVERY_ENABLED` (alias `STALL_RECOVERY_ENABLED`) | Set `0` to disable automatic stalled-load cleanup/replan recovery; diagnostics remain visible (default enabled) |
 
 `.env` is gitignored. SSH uses keys with `BatchMode`; a password is not stored in the repository. If `cluster-dashboard/.env` exists, it takes precedence over the root file. Existing process environment variables take precedence over either file.
+
+#### Stalled-load diagnostics and bounded recovery
+
+The coordinator exposes a live JSON-safe `load_progress` snapshot at `/api/state`
+(top-level and mirrored at `state.job.load_progress`; the same shape is included
+in `llama.load_progress` and `llama.load_diagnostics` history evidence). It
+reports only observed values: loader phase/log tail, optional observed
+transfer bytes/buffers (otherwise `null`), labeled stage-estimate progress
+(`progress_source: "stage_estimate"`), a bounded recent log tail, per-RPC
+endpoint TCP socket state mapped from local `/proc/net/tcp`/`tcp6`
+(tx/rx queue bytes, explicit non-draining `send_queue_stuck`, connection state,
+observed worker RSS/memory pressure/reachability; `null` when unavailable),
+coordinator process RSS/HWM/IO/health from `process_probe`, memory-pressure
+signals, and a pure `classification` object (`category`, `label`, `reason`,
+`stalled_endpoint`, `evidence`, `at`). Source/quality fields mark every
+unavailable value as unavailable; no byte totals, transfer rates, ETAs or
+progress from `tensor_split` are invented.
+
+A pure classifier distinguishes `active_slow_transfer`,
+`stale_dashboard_progress`, `stalled_rpc_endpoint` (exact endpoint only from
+deterministic observed per-endpoint evidence; otherwise non-attributed
+`stalled_unattributed` with `stalled_endpoint: null`), `memory_pressure`,
+`disk_io_bottleneck`, `coordinator_failure`, and preserves existing
+`timeout`/`cancelled`/`worker_connection` categories. `active_slow_transfer`
+and `stale_dashboard_progress` never trigger destructive recovery.
+
+When a load exceeds the inactivity window with a real stall classification, the
+coordinator captures `stall_diagnostics` for the attempt, terminates/waits the
+owned llama-server child through the existing cleanup, quarantines only the
+attributed failed RPC endpoint (core or mobile) with reason/code/phase, and
+builds a fresh placement plan excluding it. A bounded automatic replan runs on
+remaining verified workers up to `COMPUTE_KOMBINAT_STALL_REPLAN_RETRIES`; if
+capacity is insufficient the failure reports the precise capacity/placement
+reason without a same-placement retry. Operator cancellation remains a clean
+manual cancellation with no automatic replan. Load diagnostics and Deployment
+History `extra` record top-level `stall_diagnostics`, `failed_endpoint`,
+`failure_category`, `failed_phase`, `last_progress`, `retry_result`, and
+`final_placement`, plus attempt-level `stall_diagnostics`, `excluded_endpoint`,
+`retry`, `final_placement`, `cleanup`, and `failure_category`.
 
 ### 2. Start compatible RPC workers
 

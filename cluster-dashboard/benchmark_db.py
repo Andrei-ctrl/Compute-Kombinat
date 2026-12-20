@@ -26,6 +26,25 @@ from typing import Any
 DATA_DIR = Path(__file__).resolve().parent / "data"
 DEFAULT_DB_PATH = DATA_DIR / "benchmarks.sqlite"
 
+# Benchmark evidence levels (Phase 5.1/5.2).
+# - diagnostic: real measurements backed by observed runtime memory/device
+#   evidence or stronger; stored and shown, never used for production rankings
+#   or performance profiles.
+# - certified: requires exact runtime_verified placement evidence with
+#   placement_match True; the only level eligible for rankings/profiles.
+BENCHMARK_LEVEL_DIAGNOSTIC = "diagnostic"
+BENCHMARK_LEVEL_CERTIFIED = "certified"
+BENCHMARK_LEVELS: tuple[str, ...] = (
+    BENCHMARK_LEVEL_DIAGNOSTIC,
+    BENCHMARK_LEVEL_CERTIFIED,
+)
+EVIDENCE_LEVEL_RUNTIME_VERIFIED = "runtime_verified"
+DIAGNOSTIC_EVIDENCE_LEVELS: tuple[str, ...] = (
+    "runtime_verified",
+    "runtime_memory_observed",
+    "runtime_device_observed",
+)
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -71,11 +90,24 @@ _MATRIX_COLUMNS: tuple[tuple[str, str], ...] = (
     ("network_key", "TEXT"),
     ("series_id", "TEXT"),
     ("series_rep", "INTEGER"),
+    # Phase 5.1/5.2 benchmark evidence levels. Legacy rows (pre-migration)
+    # remain NULL and are treated as certified for ranking compatibility.
+    ("benchmark_level", "TEXT"),
+    ("evidence_level", "TEXT"),
 )
 
 _lock = threading.Lock()
 _VALID_RUN_ERRORS_SQL = (
     "(errors_json IS NULL OR TRIM(errors_json) IN ('', '[]', '{}', 'null', '\"\"'))"
+)
+# Ranking/profile eligibility is confined to certified runs. Legacy rows with
+# NULL level/evidence predate the level split and were only written with
+# runtime_verified evidence, so they remain eligible.
+_CERTIFIED_RUN_SQL = (
+    "((benchmark_level IS NULL OR TRIM(benchmark_level) = '' "
+    "OR LOWER(TRIM(benchmark_level)) = 'certified') "
+    "AND (evidence_level IS NULL OR TRIM(evidence_level) = '' "
+    "OR LOWER(TRIM(evidence_level)) = 'runtime_verified'))"
 )
 
 
@@ -468,6 +500,81 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     return {k: row[k] for k in row.keys()}
 
 
+def normalize_benchmark_level(
+    value: Any,
+    *,
+    default: str = BENCHMARK_LEVEL_CERTIFIED,
+) -> str:
+    """Normalize a requested/stored benchmark level; unknown values fail closed."""
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise ValueError("benchmark_level must be a string")
+    text = value.strip().lower()
+    if not text:
+        return default
+    if text not in BENCHMARK_LEVELS:
+        raise ValueError(
+            f"unsupported benchmark_level {value!r}; expected one of {list(BENCHMARK_LEVELS)}"
+        )
+    return text
+
+
+def validate_benchmark_evidence_levels(
+    benchmark_level: Any = BENCHMARK_LEVEL_CERTIFIED,
+    evidence_level: Any = None,
+) -> tuple[str, str | None]:
+    """Validate level/evidence pairing and return normalized values.
+
+    Certified runs require ``runtime_verified`` evidence. Legacy callers that
+    omit both (or pass only the default certified level) keep the historical
+    certified behavior. Diagnostic runs accept observed runtime evidence and
+    never pretend to be certified.
+    """
+    level = normalize_benchmark_level(benchmark_level)
+    if evidence_level is None:
+        if level == BENCHMARK_LEVEL_CERTIFIED:
+            return level, EVIDENCE_LEVEL_RUNTIME_VERIFIED
+        return level, None
+    if not isinstance(evidence_level, str):
+        raise ValueError("evidence_level must be a string or None")
+    evidence = evidence_level.strip().lower()
+    if not evidence:
+        if level == BENCHMARK_LEVEL_CERTIFIED:
+            return level, EVIDENCE_LEVEL_RUNTIME_VERIFIED
+        return level, None
+    if level == BENCHMARK_LEVEL_CERTIFIED:
+        if evidence != EVIDENCE_LEVEL_RUNTIME_VERIFIED:
+            raise ValueError(
+                "certified benchmark requires evidence_level='runtime_verified'"
+            )
+        return level, evidence
+    if evidence not in DIAGNOSTIC_EVIDENCE_LEVELS:
+        raise ValueError(
+            "diagnostic benchmark requires observed runtime memory/device evidence "
+            f"({', '.join(DIAGNOSTIC_EVIDENCE_LEVELS)})"
+        )
+    return level, evidence
+
+
+def is_certified_run(row: Any) -> bool:
+    """Whether a run row is eligible for production rankings and profiles."""
+    if not isinstance(row, dict):
+        try:
+            row = dict(row)
+        except (TypeError, ValueError):
+            return False
+    level = row.get("benchmark_level")
+    evidence = row.get("evidence_level")
+    level_text = str(level).strip().lower() if level is not None else ""
+    evidence_text = str(evidence).strip().lower() if evidence is not None else ""
+    if level_text and level_text != BENCHMARK_LEVEL_CERTIFIED:
+        return False
+    if evidence_text and evidence_text != EVIDENCE_LEVEL_RUNTIME_VERIFIED:
+        return False
+    return True
+
+
 def record_run(
     model_hash: str,
     device_config_json: Any,
@@ -503,6 +610,8 @@ def record_run(
     series_rep: int | None = None,
     device_config_key: str | None = None,
     created_at: str | None = None,
+    benchmark_level: str = BENCHMARK_LEVEL_CERTIFIED,
+    evidence_level: str | None = None,
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     """Insert one benchmark run. Null measurements stay null (never invented).
@@ -515,6 +624,9 @@ def record_run(
     """
     if not model_hash or not isinstance(model_hash, str):
         raise ValueError("model_hash must be a non-empty string")
+    level, evidence = validate_benchmark_evidence_levels(
+        benchmark_level, evidence_level
+    )
 
     cfg_text = _as_json_text(device_config_json)
     key = (
@@ -567,11 +679,12 @@ def record_run(
                     matrix_id, matrix_label, load_time_s, ttft_ms, wall_s, e2e_s,
                     output_tokens, peak_ram_mib, peak_vram_mib, network_bytes,
                     restarts, errors_json, actual_layer_alloc, batch, ubatch,
-                    n_parallel, host_mode, network_key, series_id, series_rep
+                    n_parallel, host_mode, network_key, series_id, series_rep,
+                    benchmark_level, evidence_level
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                 )
                 """,
                 (
@@ -608,6 +721,8 @@ def record_run(
                     network_key,
                     series_id,
                     series_rep,
+                    level,
+                    evidence,
                 ),
             )
             conn.commit()
@@ -625,6 +740,8 @@ def record_run(
         "network_key": network_key,
         "series_id": series_id,
         "series_rep": series_rep,
+        "benchmark_level": level,
+        "evidence_level": evidence,
     }
 
 
@@ -668,6 +785,7 @@ def best_cached_split(
                   AND layer_split IS NOT NULL
                   AND layer_split != ''
                   AND {_VALID_RUN_ERRORS_SQL}
+                  AND {_CERTIFIED_RUN_SQL}
                   AND (
                       series_id IS NULL OR EXISTS (
                           SELECT 1 FROM benchmark_series
@@ -746,6 +864,7 @@ def rank_by_median_e2e(
                   AND matrix_id IS NOT NULL
                   AND matrix_id != ''
                   AND {_VALID_RUN_ERRORS_SQL}
+                  AND {_CERTIFIED_RUN_SQL}
                   AND (
                       series_id IS NULL OR EXISTS (
                           SELECT 1 FROM benchmark_series
@@ -848,6 +967,7 @@ def rank_by_median_ttft(
                   AND matrix_id != ''
                   AND ttft_ms IS NOT NULL
                   AND {_VALID_RUN_ERRORS_SQL}
+                  AND {_CERTIFIED_RUN_SQL}
                   AND (
                       series_id IS NULL OR EXISTS (
                           SELECT 1 FROM benchmark_series

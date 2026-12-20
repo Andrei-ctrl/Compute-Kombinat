@@ -183,14 +183,56 @@ class DistributedTests(unittest.TestCase):
         self.assertEqual(distributed.placement_verification(actual, True), "runtime_verified")
 
     def test_runtime_process_allocation_verifies_live_command(self):
+        endpoints = ["127.0.0.1:50052", "192.168.250.14:50053"]
+        enumeration = [
+            {
+                "id": "RPC0",
+                "endpoint": endpoints[0],
+                "device_key": f"{endpoints[0]}|RPC0",
+            },
+            {
+                "id": "RPC1",
+                "endpoint": endpoints[1],
+                "device_key": f"{endpoints[1]}|RPC1",
+            },
+        ]
         predicted = {
             "tensor_split": "1,3",
-            "predicted_devices": [{"id": "RPC0"}, {"id": "RPC1"}],
+            "rpc_endpoints": endpoints,
+            "device_enumeration": enumeration,
+            "predicted_devices": [
+                {
+                    "id": "RPC0",
+                    "runtime_device_id": "RPC0",
+                    "device_key": f"{endpoints[0]}|RPC0",
+                    "endpoint": endpoints[0],
+                    "placement_index": 0,
+                },
+                {
+                    "id": "RPC1",
+                    "runtime_device_id": "RPC1",
+                    "device_key": f"{endpoints[1]}|RPC1",
+                    "endpoint": endpoints[1],
+                    "placement_index": 1,
+                },
+            ],
         }
-        with mock.patch.object(
-            distributed.subprocess,
-            "run",
-            return_value=mock.Mock(stdout="llama-server --rpc 127.0.0.1:50052,192.168.250.14:50053 --device RPC0,RPC1 --tensor-split 1,3\n"),
+        command_bytes = (
+            b"llama-server\x00--rpc\x00"
+            b"127.0.0.1:50052,192.168.250.14:50053\x00--device\x00RPC0,RPC1\x00"
+            b"--tensor-split\x001,3\x00"
+        )
+        with (
+            mock.patch.object(
+                distributed.subprocess,
+                "run",
+                return_value=mock.Mock(stdout="llama-server --rpc 127.0.0.1:50052,192.168.250.14:50053 --device RPC0,RPC1 --tensor-split 1,3\n"),
+            ),
+            mock.patch.object(
+                distributed.Path,
+                "read_bytes",
+                return_value=command_bytes,
+            ),
         ):
             with mock.patch.object(distributed, "_allocation_lines", [
                 "load_tensors: RPC0[127.0.0.1:50052] model buffer size = 332 MiB",
@@ -199,17 +241,37 @@ class DistributedTests(unittest.TestCase):
                 actual = distributed.runtime_process_allocation(1234, predicted)
         self.assertIsNotNone(actual)
         self.assertEqual(actual["source"], "runtime_log")
-        self.assertEqual(distributed.placement_verification(actual, True), "runtime_verified")
+        self.assertEqual(
+            [row["device_key"] for row in actual["devices"]],
+            [f"{endpoints[0]}|RPC0", f"{endpoints[1]}|RPC1"],
+        )
+        # Command line + buffer observations verify device/memory identity but
+        # cannot certify exact layer placement without explicit layer logs.
+        self.assertFalse(actual["layers_observed"])
+        self.assertEqual(
+            [row["observed_layers"] for row in actual["devices"]], [None, None]
+        )
+        self.assertEqual(
+            [row["observed_model_mib"] for row in actual["devices"]],
+            [332.0, 166.0],
+        )
+        self.assertEqual(distributed.placement_verification(actual, True), "runtime_memory_observed")
+        self.assertNotEqual(distributed.placement_verification(actual, True), "runtime_verified")
 
     def test_runtime_flags_fingerprint_tracks_optional_launch_flags(self):
         with mock.patch.object(
             distributed,
             "runtime_flags_snapshot",
-            return_value={"flash_attn": "off", "no_warmup": True},
+            return_value={
+                "flash_attn": "off",
+                "no_warmup": True,
+                "load_mode": "mmap",
+            },
         ):
             flags = distributed.runtime_flags_fingerprint(2048)
         self.assertEqual(flags["flash_attn"], "off")
         self.assertTrue(flags["no_warmup"])
+        self.assertEqual(flags["load_mode"], "mmap")
 
     def test_prepare_plan_can_apply_explicit_safe_tensor_split(self):
         # This exercises the measured four-device diagnostic path without
@@ -220,7 +282,7 @@ class DistributedTests(unittest.TestCase):
         ]
         with (
             mock.patch.object(distributed, "get_core_profile", return_value={"name": "core", "endpoints": ("10.0.0.1:50052",)}),
-            mock.patch.object(distributed, "safe_tensor_split_override", return_value="4,10,4,31"),
+            mock.patch.object(distributed, "safe_tensor_split_override", return_value="4,10,4,30"),
             mock.patch.object(distributed, "model_file_mib", return_value=8566.0),
             mock.patch.object(distributed, "estimate_placement", return_value={
                 "ok": True,
@@ -241,8 +303,39 @@ class DistributedTests(unittest.TestCase):
                 phone_hosts=set(),
                 joint_list_devices=lambda _rpc: devices,
             )
-        self.assertEqual(plan["tensor_split"], "4,10,4,31")
+        self.assertEqual(plan["tensor_split"], "4,10,4,30")
         self.assertTrue(plan["placement"]["safe_tensor_split_override"])
+
+    def test_prepare_plan_ignores_safe_split_for_different_layer_count(self):
+        devices = [
+            {"id": f"RPC{i}", "endpoint": "10.0.0.1:50052", "total_mib": 20000, "free_mib": 19000}
+            for i in range(2)
+        ]
+        with (
+            mock.patch.object(distributed, "get_core_profile", return_value={"name": "core", "endpoints": ("10.0.0.1:50052",)}),
+            mock.patch.object(distributed, "safe_tensor_split_override", return_value="12,29"),
+            mock.patch.object(distributed, "model_file_mib", return_value=18.2),
+            mock.patch.object(distributed, "estimate_placement", return_value={
+                "ok": True,
+                "predicted_devices": devices,
+                "devices": devices,
+                "tensor_split": "1,5",
+                "n_layers": 6,
+            }),
+            mock.patch.object(distributed, "order_devices_by_endpoints", side_effect=lambda rows, _eps: rows),
+        ):
+            plan = distributed.prepare_launch_plan(
+                Path("model.gguf"),
+                {"approx_params": 15_000_000},
+                2048,
+                "fastest",
+                rpc_targets=lambda: "10.0.0.1:50052",
+                refresh_rpc=lambda **_kwargs: devices,
+                phone_hosts=set(),
+                joint_list_devices=lambda _rpc: devices,
+            )
+        self.assertEqual(plan["tensor_split"], "1,5")
+        self.assertFalse(plan["placement"].get("safe_tensor_split_override"))
 
     def test_build_server_command_adds_optional_runtime_flags(self):
         with (
@@ -339,11 +432,19 @@ class DistributedTests(unittest.TestCase):
         csv = distributed.offload_device_csv(
             "a:1,b:1",
             [
-                {"id": "RPC2", "endpoint": "a:1"},
-                {"id": "RPC5", "endpoint": "b:1"},
+                {
+                    "id": "RPC2",
+                    "endpoint": "a:1",
+                    "device_key": "a:1|RPC2",
+                },
+                {
+                    "id": "RPC5",
+                    "endpoint": "b:1",
+                    "device_key": "b:1|RPC5",
+                },
             ],
         )
-        self.assertEqual(csv, "RPC2,RPC5")
+        self.assertEqual(csv, "RPC0,RPC1")
 
     def test_reuse_requires_workers_and_flags(self):
         base = distributed.reuse_fingerprint(

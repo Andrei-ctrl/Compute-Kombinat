@@ -256,5 +256,70 @@ class ServerLimitTests(unittest.TestCase):
                 self.assertEqual(handler._send.call_args.args[0], 503)
 
 
+class FailureClassificationTests(unittest.TestCase):
+    def test_load_tensors_timeout_is_timeout_not_allocation_plan(self):
+        message = (
+            "llama-server did not become ready (exit None).\n"
+            "load_tensors: loading model tensors, this can take a while...\n"
+            "load_tensors: tensor_split = 4,4"
+        )
+        self.assertEqual(server._failure_category_for_error(message), "timeout")
+        metadata = server.load_lifecycle.failure_metadata(
+            message,
+            category=server._failure_category_for_error(message),
+            stage=server.load_lifecycle.STAGE_ALLOCATING_BUFFERS,
+        )
+        self.assertEqual(metadata["category"], "timeout")
+        self.assertNotIn("placement", metadata["hint"].lower())
+
+    def test_explicit_timeout_and_no_progress_with_load_tensors_are_timeout(self):
+        for message in (
+            "Load timed out after 600s.\nload_tensors: loading model tensors...",
+            "no progress while loading weights\nload_tensors: loading model tensors...",
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(
+                    server._failure_category_for_error(message), "timeout"
+                )
+
+    def test_load_tensors_early_termination_is_not_allocation_plan(self):
+        message = (
+            "llama-server did not become ready (exit 137).\n"
+            "load_tensors: loading model tensors...\n"
+            "load_tensors: RPC0[127.0.0.1:50052] model buffer size = 332 MiB"
+        )
+        category = server._failure_category_for_error(message)
+        self.assertNotEqual(category, "allocation_plan")
+        metadata = server.load_lifecycle.failure_metadata(message, category=category)
+        self.assertNotIn("placement", metadata["hint"].lower())
+        self.assertIn(metadata["hint"], server.load_lifecycle.FAILURE_HINTS.values())
+        self.assertEqual(category, "load_failed")
+
+    def test_genuine_placement_and_resource_failures_remain_classified(self):
+        for message in (
+            "no worker satisfies placement requirements",
+            "invalid tensor_split: values do not match devices",
+            "allocation plan failed validation",
+            "layer split plan rejected",
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(
+                    server._failure_category_for_error(message),
+                    "allocation_plan",
+                )
+        self.assertEqual(
+            server._failure_category_for_error(
+                "capacity_deficit: worker memory admission failed"
+            ),
+            "resources",
+        )
+        self.assertEqual(
+            server._failure_category_for_error(
+                "ggml_backend_rpc_buffer_type_alloc_buffer: failed to allocate 988 MiB"
+            ),
+            "resources",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

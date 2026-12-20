@@ -16,7 +16,12 @@ Run GGUF models on Android with [llama.cpp](https://github.com/ggerganov/llama.c
 - **Auto-Detection** - Chat templates detected from model filename
 - **Vulkan GPU Acceleration** - Real GPU inference via `GGML_VULKAN` on supported devices
 - **GPU Detection API** - `detectGpu()` returns device name, Vulkan support, memory info, and a recommended layer count
-- **Latest llama.cpp** - Built on the September 24, 2026 llama.cpp release (b11157)
+- **Pinned llama.cpp runtime** - Vendored from upstream tag `b13501` (commit
+  `76559a2ae2a098a09386e04b0a36d6bce6d0f2d7`, llama.cpp 1.2.0-dev, GGML 1.3.0),
+  matching the coordinator's ggml RPC wire protocol `12.0.0`. The Android and
+  iOS source trees are synchronized; `scripts/runtime_pin.json` records the
+  exact pin and `scripts/check_mobile_runtime_source.py` validates both trees,
+  build scripts and native metadata advertisement.
 - **Vision models** - GGUF multimodal models via llama.cpp `mtmd` (`mmprojPath` + `imagePath`)
 - **ARM64 Optimized** - NEON and dot product optimizations enabled
 
@@ -26,7 +31,13 @@ Run GGUF models on Android with [llama.cpp](https://github.com/ggerganov/llama.c
 - Dart SDK 3.3.0+
 - Android API 26+ (Android 8.0)
 - NDK r27+ (for 16KB page size support)
+- CMake 3.22.1+ and Ninja (provided/configured by Flutter/Android Gradle plugin)
 - A recent `glslc` for the Vulkan GPU backend — `brew install shaderc` on macOS, or the Vulkan SDK (the NDK's shaderc is too old for current ggml shaders)
+- Source guard before building: `python3 local_plugins/llama_flutter_android/scripts/check_mobile_runtime_source.py --check`
+- Android Gradle wrapper/JDK for APK builds; Xcode + CMake for the iOS static
+  library (`scripts/build_llama_ios.sh`). Rebuilding the native libraries requires
+  those toolchains; the repository only pins source and metadata, not built
+  APK/IPA artifacts.
 
 ## Installation
 

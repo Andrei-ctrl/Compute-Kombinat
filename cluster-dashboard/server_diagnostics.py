@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import threading
 from datetime import datetime, timezone
@@ -29,7 +30,16 @@ _ENV_EXACT = frozenset(
     }
 )
 
+_MEMORY_SAMPLE_INTERVAL_SECONDS = 2.0
+_LOG_TIMESTAMP_RE = re.compile(
+    r"^\s*(?P<ts>\d+\.\d{2}\.\d{3}\.\d{3})\s+[A-Z]\s+(?P<message>.*)$"
+)
+_LOAD_TIME_RE = re.compile(r"load time\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*ms", re.IGNORECASE)
 _FLASH_ATTN_VALUES = frozenset({"off", "on", "auto"})
+# Validated llama.cpp b13501 ``--load-mode`` values. ``mlock`` and
+# ``mmap+mlock`` are deliberately refused by default because pinning a large
+# model in the coordinator can exhaust host memory and starve RPC workers.
+_LOAD_MODE_VALUES = frozenset({"auto", "none", "mmap", "dio"})
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 
 
@@ -67,11 +77,26 @@ def no_warmup_enabled() -> bool:
     return value in _TRUE_VALUES
 
 
+def load_mode() -> str | None:
+    """Return the validated opt-in ``--load-mode`` value.
+
+    Only the b13501 modes ``auto``, ``none``, ``mmap`` and ``dio`` are
+    accepted. Unset or invalid values keep llama.cpp's build default so a typo
+    (including the refused ``mlock`` / ``mmap+mlock`` modes) cannot inject an
+    arbitrary argument or pin the coordinator model in memory.
+    """
+    value = env("LLAMA_LOAD_MODE", "").strip().lower()
+    if value in _LOAD_MODE_VALUES:
+        return value
+    return None
+
+
 def runtime_flags_snapshot() -> dict[str, Any]:
     """Effective diagnostic runtime flags, independent of raw env spelling."""
     return {
         "flash_attn": flash_attention_mode(),
         "no_warmup": no_warmup_enabled(),
+        "load_mode": load_mode(),
         "safe_runtime": safe_runtime_enabled(),
         "fit": "off" if safe_runtime_enabled() else None,
         "tensor_split_override": safe_tensor_split_override(),
@@ -110,6 +135,9 @@ def llama_runtime_args() -> list[str]:
         args.extend(["-fa", flash_attn])
     if no_warmup_enabled():
         args.append("--no-warmup")
+    load_mode_value = load_mode()
+    if load_mode_value is not None:
+        args.extend(["--load-mode", load_mode_value])
     if safe_runtime_enabled():
         # Preserve the scheduler's explicit tensor split. llama.cpp's default
         # fit pass can collapse a heterogeneous plan onto one large CPU pool.
@@ -220,12 +248,14 @@ class DiagnosticsSession:
             self._stdout.flush()
 
     def start_memory_watch(self, pid: int) -> None:
-        if sys.platform != "win32" or pid <= 0:
+        if pid <= 0 or not (sys.platform == "win32" or sys.platform.startswith("linux")):
+            return
+        if self._mem_thread is not None and self._mem_thread.is_alive():
             return
 
         def loop() -> None:
             peak = 0
-            while not self._stop_mem.wait(2.0):
+            while not self._stop_mem.wait(_MEMORY_SAMPLE_INTERVAL_SECONDS):
                 sample = _process_memory_bytes(pid)
                 if sample is not None:
                     ws, peak_ws = sample
@@ -260,6 +290,11 @@ class DiagnosticsSession:
             self._finalized = True
         self.stop_memory_watch()
         peak = self._peak_working_set
+        try:
+            self._stdout.flush()
+        except OSError:
+            pass
+        stage_durations = _stage_durations_from_file(self._stdout_path)
         report = {
             "timestamp": _utc_stamp(),
             "reason": reason,
@@ -268,6 +303,7 @@ class DiagnosticsSession:
             "log_tail": list(log_tail_lines[-200:]),
             "rpc_devices": rpc_devices,
             "runtime_flags": dict(self._runtime_flags),
+            "stage_durations_ms": stage_durations,
             "stdout_log": str(self._stdout_path),
         }
         path = self.session_dir / "exit_report.json"
@@ -306,8 +342,152 @@ def begin_session(
     return session
 
 
+def _parse_linux_status_memory(text: str) -> tuple[int, int] | None:
+    """Parse VmRSS/VmHWM (kB) from ``/proc/<pid>/status`` text."""
+    rss_kib: int | None = None
+    hwm_kib: int | None = None
+    for line in text.splitlines():
+        key, sep, rest = line.partition(":")
+        if not sep:
+            continue
+        if key not in ("VmRSS", "VmHWM"):
+            continue
+        parts = rest.split()
+        if not parts:
+            continue
+        try:
+            value = int(parts[0])
+        except ValueError:
+            continue
+        if value < 0:
+            continue
+        if key == "VmRSS":
+            rss_kib = value
+        else:
+            hwm_kib = value
+    if rss_kib is None and hwm_kib is None:
+        return None
+    rss = int(rss_kib or 0) * 1024
+    hwm = int(hwm_kib if hwm_kib is not None else rss_kib or 0) * 1024
+    return rss, max(hwm, rss)
+
+
+def _linux_process_memory_bytes(
+    pid: int,
+    *,
+    proc_root: Path = Path("/proc"),
+) -> tuple[int, int] | None:
+    """Return (VmRSS, VmHWM) bytes for a Linux process, guarded on errors."""
+    if pid <= 0:
+        return None
+    status_path = proc_root / str(pid) / "status"
+    try:
+        text = status_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    try:
+        return _parse_linux_status_memory(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_log_timestamp(value: str) -> float | None:
+    """Convert llama.cpp ``minutes.seconds.millis.micros`` timestamps to seconds."""
+    try:
+        minutes, seconds, millis, micros = (int(part) for part in value.split("."))
+    except (TypeError, ValueError):
+        return None
+    if minutes < 0 or not 0 <= seconds < 60 or not 0 <= millis < 1000 or not 0 <= micros < 1000:
+        return None
+    return minutes * 60.0 + seconds + millis / 1000.0 + micros / 1_000_000.0
+
+
+def _summarize_stage_durations(lines: Any) -> dict[str, float | None] | None:
+    """Best-effort load-stage summary from timestamped llama.cpp stdout lines.
+
+    Recognizes the b13501 markers for metadata parsing (``loaded meta data``),
+    tensor loading (``loading model tensors`` -> ``constructing llama_context``),
+    context creation (``constructing llama_context`` -> ``load time``/``model
+    loaded``) and the explicit ``load time = N ms`` line. Returns ``None`` when
+    the stream contains no recognized timing evidence.
+    """
+    first_ts: float | None = None
+    metadata_end_ts: float | None = None
+    tensors_start_ts: float | None = None
+    context_start_ts: float | None = None
+    load_time_ms: float | None = None
+    load_time_ts: float | None = None
+    model_loaded_ts: float | None = None
+    recognized = False
+    for raw_line in lines:
+        line = str(raw_line).rstrip("\r\n")
+        ts: float | None = None
+        message = line
+        match = _LOG_TIMESTAMP_RE.match(line)
+        if match:
+            ts = _parse_log_timestamp(match.group("ts"))
+            message = match.group("message")
+            if ts is not None and first_ts is None:
+                first_ts = ts
+        lowered = message.lower()
+        if "loaded meta data" in lowered and metadata_end_ts is None:
+            recognized = True
+            metadata_end_ts = ts
+        if "loading model tensors" in lowered and tensors_start_ts is None:
+            recognized = True
+            tensors_start_ts = ts
+        if "constructing llama_context" in lowered and context_start_ts is None:
+            recognized = True
+            context_start_ts = ts
+        load_match = _LOAD_TIME_RE.search(message)
+        if load_match and load_time_ms is None:
+            recognized = True
+            try:
+                load_time_ms = float(load_match.group(1))
+            except ValueError:
+                load_time_ms = None
+            load_time_ts = ts
+        if "model loaded" in lowered and model_loaded_ts is None:
+            recognized = True
+            model_loaded_ts = ts
+    if not recognized:
+        return None
+
+    def elapsed_ms(start: float | None, end: float | None) -> float | None:
+        if start is None or end is None or end < start:
+            return None
+        return round((end - start) * 1000.0, 3)
+
+    metadata_ms = elapsed_ms(first_ts, metadata_end_ts)
+    tensors_ms = elapsed_ms(tensors_start_ts, context_start_ts)
+    context_end = load_time_ts if load_time_ts is not None else model_loaded_ts
+    context_ms = elapsed_ms(context_start_ts, context_end)
+    model_loaded = (
+        round(load_time_ms, 3)
+        if load_time_ms is not None
+        else elapsed_ms(first_ts, model_loaded_ts)
+    )
+    return {
+        "metadata": metadata_ms,
+        "tensors": tensors_ms,
+        "context": context_ms,
+        "model_loaded": model_loaded,
+    }
+
+
+def _stage_durations_from_file(path: Path) -> dict[str, float | None] | None:
+    """Read the session stdout log once at finalize; never writes while polling."""
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            return _summarize_stage_durations(handle)
+    except OSError:
+        return None
+
+
 def _process_memory_bytes(pid: int) -> tuple[int, int] | None:
-    """Return (working_set, peak_working_set) on Windows."""
+    """Return (working_set, peak_working_set) bytes for the current platform."""
+    if sys.platform.startswith("linux"):
+        return _linux_process_memory_bytes(pid)
     if sys.platform != "win32":
         return None
     try:

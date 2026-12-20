@@ -133,6 +133,32 @@ def is_serving(state: str) -> bool:
     return state in SERVING_STATES
 
 
+def is_explicitly_qualified(row: str | dict[str, Any] | None) -> bool:
+    """True when operator/persisted qualification metadata marks this worker.
+
+    This is distinct from a worker that reached membership through placement
+    evidence: explicit qualification survives standby/reload until a probe
+    failure quarantines it or an operator withdraws the record.
+    """
+    if isinstance(row, str):
+        target = _row(row)
+    elif isinstance(row, dict):
+        target = row
+    else:
+        target = None
+    if not isinstance(target, dict):
+        return False
+    qualification = target.get("qualification")
+    if not isinstance(qualification, dict):
+        return False
+    if qualification.get("qualified") is True:
+        return True
+    if qualification.get("explicit") is True:
+        return True
+    source = str(qualification.get("source") or "").strip().lower()
+    return source in {"operator", "operator_probe", "persisted", "explicit"}
+
+
 def is_quarantined(endpoint: str) -> bool:
     row = _row(endpoint)
     return bool(row and row.get("state") == QUARANTINED)
@@ -286,8 +312,9 @@ def _step_membership(
     target_i = ladder_index(target)
     cur_i = ladder_index(state)
     if cur_i >= target_i:
+        # Re-asserting an already reached state must not fake a fresh
+        # successful probe timestamp.
         row["detail"] = detail
-        row["last_ok_at"] = time.time()
         return _store(ep, row)
 
     if state != required_from:
@@ -363,11 +390,41 @@ def mark_active_worker(
     )
 
 
+def standby(
+    endpoint: str,
+    *,
+    name: str | None = None,
+    detail: str = "standby: not in active placement",
+) -> dict[str, Any]:
+    """Return an inference member to standby without quarantining it.
+
+    Used when a new frozen placement no longer includes a previously active
+    worker. Qualification evidence (individually verified) is retained so the
+    worker can re-enter a future plan after a fresh joint verification.
+    """
+    ep = (endpoint or "").strip()
+    if not ep:
+        raise ValueError("endpoint required")
+    row = _row(ep)
+    if row is None:
+        return note_discovered(ep, name=name)
+    state = str(row.get("state") or "")
+    if state in MEMBERSHIP_STATES or state == ACTIVE_WORKER:
+        row["state"] = INDIVIDUALLY_VERIFIED
+        row["detail"] = detail
+        if name:
+            row["name"] = name
+        return _store(ep, row)
+    return row
+
+
 def quarantine(
     endpoint: str,
     *,
     reason: str = "peer failure",
     name: str | None = None,
+    code: str | None = None,
+    phase: str | None = None,
 ) -> dict[str, Any]:
     """Any failure → Quarantined until requalification. Idempotent."""
     ep = (endpoint or "").strip()
@@ -381,6 +438,10 @@ def quarantine(
     row["state"] = QUARANTINED
     row["detail"] = reason
     row["quarantine_reason"] = reason
+    if code is not None:
+        row["quarantine_code"] = str(code)
+    if phase is not None:
+        row["quarantine_phase"] = str(phase)
     row["last_ok_at"] = None
     return _store(ep, row)
 
@@ -477,6 +538,8 @@ def requalify(
     row["detail"] = detail
     row["quarantine_reason"] = None
     row["quarantined_at"] = None
+    row.pop("quarantine_code", None)
+    row.pop("quarantine_phase", None)
     row["recovery_attempts"] = 0
     row["last_ok_at"] = None
     return _store(ep, row)
@@ -588,6 +651,7 @@ def export_for_recovery() -> dict[str, Any]:
             "claim_recovery_attempt": "worker_states.claim_recovery_attempt",
             "record_recovery_attempt": "worker_states.record_recovery_attempt",
             "apply_peer_failure": "worker_states.apply_peer_failure",
+            "is_explicitly_qualified": "worker_states.is_explicitly_qualified",
             "note_jointly_verified": "worker_states.note_jointly_verified",
             "mark_inference_qualified": "worker_states.mark_inference_qualified",
             "mark_active_worker": "worker_states.mark_active_worker",
