@@ -340,5 +340,236 @@ class GGUFInspectTests(unittest.TestCase):
             gguf_inspect.size_table_from_explicit(layer_bytes=[-1])
 
 
+class GGUFKVAndSplitTests(unittest.TestCase):
+    def _kv_meta(self, arch: str, **fields) -> dict:
+        meta = {"general.architecture": arch}
+        for key, value in fields.items():
+            meta[f"{arch}.{key}"] = value
+        return meta
+
+    def test_prediction_block_excluded_from_deployable_size_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "qwen35-pred.gguf"
+            kvs = (
+                pack_kv_string("general.architecture", "qwen35moe")
+                + pack_kv_u32("qwen35moe.block_count", 3)
+                + pack_kv_u32("qwen35moe.nextn_predict_layers", 1)
+                + pack_kv_u32("qwen35moe.expert_count", 16)
+            )
+            write_gguf(
+                path,
+                kvs=kvs,
+                kv_count=4,
+                tensors=[
+                    ("blk.0.attn_q.weight", [8], 0),  # 32
+                    ("blk.1.attn_q.weight", [8], 0),  # 32
+                    # All block 2 tensors are prediction/MTP block tensors.
+                    ("blk.2.attn_q.weight", [16], 0),  # 64
+                    ("blk.2.nextn.eh_proj.weight", [8], 0),  # 32
+                    ("token_embd.weight", [8], 0),  # 32
+                    ("output_norm.weight", [8], 0),  # 32
+                    ("output.weight", [8], 0),  # 32
+                ],
+            )
+            info = gguf_inspect.inspect_gguf(path)
+            self.assertTrue(info.ok, info.error)
+            self.assertEqual(info.n_layers, 3)
+            self.assertEqual(info.transformer_blocks, 2)
+            self.assertEqual(info.prediction_blocks, 1)
+            self.assertEqual(info.prediction_layers, (2,))
+            self.assertEqual(info.layer_bytes, (32, 32, 96))
+            self.assertEqual(info.transformer_layer_bytes, (32, 32))
+            self.assertEqual(info.prediction_bytes, 96)
+            self.assertEqual(info.deployable_layer_count, 2)
+            self.assertEqual(info.coordinator_mapped_bytes, 32)
+            self.assertEqual(info.rpc_weight_bytes, info.total_bytes - 32 - 96)
+            self.assertEqual(info.runtime_layer_units, 4)  # 3 blocks + output
+            table = info.size_table
+            self.assertIsNotNone(table)
+            self.assertEqual(table.n_layers, 2)
+            self.assertEqual(table.layer_bytes, (32, 32))
+            self.assertEqual(table.transformer_blocks, 2)
+            self.assertEqual(table.prediction_blocks, 1)
+            self.assertEqual(table.prediction_bytes, 96)
+            self.assertEqual(table.total_bytes, info.total_bytes)
+            self.assertEqual(
+                table.total_bytes,
+                sum(table.layer_bytes)
+                + table.prediction_bytes
+                + table.embedding_bytes
+                + table.output_bytes
+                + table.norm_bytes
+                + table.other_bytes,
+            )
+
+    def test_kv_cache_architecture_formulas(self):
+        qwen2 = self._kv_meta(
+            "qwen2",
+            block_count=48,
+            context_length=32768,
+            embedding_length=5120,
+            **{
+                "attention.head_count": 40,
+                "attention.head_count_kv": 8,
+            },
+        )
+        est = gguf_inspect.estimate_kv_cache(qwen2, 2048)
+        self.assertTrue(est.ok, est.error)
+        self.assertFalse(est.hybrid)
+        self.assertEqual(est.attention_layers, 48)
+        self.assertEqual(est.recurrent_layers, 0)
+        self.assertEqual(est.total_bytes, 384 * 1024 * 1024)
+        self.assertAlmostEqual(est.total_mib, 384.0, places=6)
+        est4096 = gguf_inspect.estimate_kv_cache(qwen2, 4096)
+        self.assertAlmostEqual(est4096.total_mib, 768.0, places=6)
+
+        qwen35 = self._kv_meta(
+            "qwen35moe",
+            block_count=41,
+            context_length=262144,
+            embedding_length=2048,
+            nextn_predict_layers=1,
+            full_attention_interval=4,
+            expert_count=256,
+            expert_used_count=8,
+            **{
+                "attention.head_count": 16,
+                "attention.head_count_kv": 2,
+                "attention.key_length": 256,
+                "attention.value_length": 256,
+                "ssm.conv_kernel": 4,
+                "ssm.inner_size": 4096,
+                "ssm.state_size": 128,
+                "ssm.time_step_rank": 32,
+                "ssm.group_count": 16,
+            },
+        )
+        hybrid = gguf_inspect.estimate_kv_cache(qwen35, 2048)
+        self.assertTrue(hybrid.ok, hybrid.error)
+        self.assertTrue(hybrid.hybrid)
+        self.assertEqual(hybrid.attention_layers, 10)
+        self.assertEqual(hybrid.recurrent_layers, 30)
+        self.assertEqual(hybrid.attention_kv_bytes, 40 * 1024 * 1024)
+        self.assertEqual(hybrid.recurrent_state_bytes, int(62.8125 * 1024 * 1024))
+        self.assertAlmostEqual(hybrid.total_mib, 102.8125, places=6)
+        hybrid4096 = gguf_inspect.estimate_kv_cache(qwen35, 4096)
+        self.assertAlmostEqual(hybrid4096.attention_kv_mib, 80.0, places=6)
+        self.assertAlmostEqual(hybrid4096.recurrent_state_mib, 62.8125, places=6)
+        self.assertAlmostEqual(hybrid4096.total_mib, 142.8125, places=6)
+
+    def test_kv_missing_and_malformed_metadata_never_fabricate(self):
+        missing_dense = {"general.architecture": "llama", "llama.block_count": 2}
+        est = gguf_inspect.estimate_kv_cache(missing_dense, 2048)
+        self.assertFalse(est.ok)
+        self.assertEqual(est.reason, "missing_metadata")
+        self.assertFalse(est.hybrid)
+        self.assertIn("head_count_kv", " ".join(est.missing_fields))
+
+        # Hybrid architecture missing interval/SSM metadata must not invent values.
+        missing_hybrid = self._kv_meta(
+            "qwen35moe",
+            block_count=41,
+            embedding_length=2048,
+            nextn_predict_layers=1,
+            **{
+                "attention.head_count": 16,
+                "attention.head_count_kv": 2,
+                "attention.key_length": 256,
+                "attention.value_length": 256,
+            },
+        )
+        est_h = gguf_inspect.estimate_kv_cache(missing_hybrid, 2048)
+        self.assertFalse(est_h.ok)
+        self.assertTrue(est_h.hybrid)
+        self.assertEqual(est_h.reason, "missing_metadata")
+        self.assertTrue(est_h.missing_fields)
+
+        malformed = self._kv_meta(
+            "qwen2",
+            block_count=48,
+            embedding_length=5120,
+            **{
+                "attention.head_count": 40,
+                "attention.head_count_kv": 99,
+            },
+        )
+        est_bad = gguf_inspect.estimate_kv_cache(malformed, 2048)
+        self.assertFalse(est_bad.ok)
+        self.assertEqual(est_bad.reason, "malformed_metadata")
+        self.assertIsNone(gguf_inspect.estimate_kv_mib(malformed, 2048))
+
+    def test_inspector_captures_kv_metadata_and_rejects_malformed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "qwen2.gguf"
+            kvs = (
+                pack_kv_string("general.architecture", "qwen2")
+                + pack_kv_u32("qwen2.block_count", 48)
+                + pack_kv_u32("qwen2.embedding_length", 5120)
+                + pack_kv_u32("qwen2.attention.head_count", 40)
+                + pack_kv_u32("qwen2.attention.head_count_kv", 8)
+            )
+            write_gguf(path, kvs=kvs, kv_count=5, include_payload=False)
+            info = gguf_inspect.inspect_gguf(path)
+            self.assertTrue(info.ok, info.error)
+            self.assertEqual(info.metadata.get("qwen2.attention.head_count"), 40)
+            self.assertEqual(info.metadata.get("qwen2.attention.head_count_kv"), 8)
+            self.assertEqual(info.estimate_kv_cache(2048).total_mib, 384.0)
+
+            bad = Path(tmp) / "bad-heads.gguf"
+            bad_kvs = (
+                pack_kv_string("general.architecture", "qwen2")
+                + pack_kv_u32("qwen2.block_count", 1)
+                + pack_kv_u32("qwen2.attention.head_count", 0)
+            )
+            write_gguf(bad, kvs=bad_kvs, kv_count=3, include_payload=False)
+            bad_info = gguf_inspect.inspect_gguf(bad)
+            self.assertFalse(bad_info.ok)
+            self.assertIn("attention.head_count", bad_info.error or "")
+
+            bad_nextn = Path(tmp) / "bad-nextn.gguf"
+            nextn_kvs = (
+                pack_kv_string("general.architecture", "qwen35moe")
+                + pack_kv_u32("qwen35moe.block_count", 2)
+                + pack_kv_u32("qwen35moe.nextn_predict_layers", 5)
+            )
+            write_gguf(bad_nextn, kvs=nextn_kvs, kv_count=3, include_payload=False)
+            nextn_info = gguf_inspect.inspect_gguf(bad_nextn)
+            self.assertFalse(nextn_info.ok)
+            self.assertIn("nextn_predict_layers", nextn_info.error or "")
+
+    def test_runtime_tensor_split_includes_output_layer_unit(self):
+        alloc = gguf_inspect.assign_runtime_layer_units([1, 20, 8, 19], 48)
+        self.assertEqual(alloc.total_units, 49)
+        self.assertEqual(len(alloc.unit_counts), 4)
+        self.assertEqual(sum(alloc.unit_counts), 49)
+        self.assertEqual(sum(alloc.block_counts), 48)
+        self.assertEqual(alloc.output_device, 3)
+        # Repeating-layer counts [1,20,8,19] over 49 runtime units give the
+        # first device two units; [1,20,8,20] is the corrected split.
+        self.assertEqual(alloc.unit_counts, (2, 20, 8, 19))
+        corrected = gguf_inspect.assign_runtime_layer_units([1, 20, 8, 20], 48)
+        self.assertEqual(corrected.block_counts, (1, 20, 8, 19))
+        self.assertEqual(corrected.output_device, 3)
+        self.assertEqual(
+            gguf_inspect.runtime_tensor_split_for_layer_counts([1, 20, 8, 19]),
+            (1, 20, 8, 20),
+        )
+
+        # Qwen35-style 40 trunk blocks + 1 prediction block + output unit = 42.
+        q35 = gguf_inspect.assign_runtime_layer_units(
+            [7, 2, 33], 40, prediction_blocks=1
+        )
+        self.assertEqual(q35.total_units, 42)
+        self.assertEqual(q35.block_counts, (7, 2, 31))
+        self.assertEqual(q35.prediction_devices, (2,))
+        self.assertEqual(q35.output_device, 2)
+        self.assertEqual(
+            gguf_inspect.runtime_tensor_split_for_layer_counts(
+                [7, 2, 31], prediction_blocks=1
+            ),
+            (7, 2, 33),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

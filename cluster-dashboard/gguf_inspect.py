@@ -11,10 +11,19 @@ callers; ``inspect_gguf_strict`` is available when an exception is preferred.
 Layer grouping:
   * ``blk.<n>.*`` tensors (including MoE expert tensors such as
     ``blk.<n>.ffn_*_exps.weight``) are grouped into layer ``n``.
-  * ``token_embd`` / embedding tensors are tracked separately.
-  * ``output`` / ``lm_head`` tensors are tracked separately.
+  * Prediction/MTP blocks (``nextn_predict_layers`` / ``nextn`` tensors) are
+    marked separately; deployable trunk properties and ``size_table`` exclude
+    them from RPC layer budgets while ``prediction_bytes`` preserves totals.
+  * ``token_embd`` / embedding tensors are tracked separately and correspond
+    to coordinator ``CPU_Mapped`` model memory in llama.cpp.
+  * ``output`` / ``lm_head`` tensors are tracked separately (output-layer unit
+    participates in llama.cpp tensor-split distribution).
   * non-block norm tensors and any other unclassified tensors are tracked
     separately so callers can decide where they are placed.
+
+KV cache estimation and runtime tensor-split helpers use GGUF metadata to
+reproduce llama.cpp's architecture-specific KV/state and output-unit accounting
+instead of proportional placeholders.
 
 The module also supports explicit test tables via ``ModelSizeTable`` and the
 ``size_table_from_*`` helpers.  Those tables still contain only caller-supplied
@@ -23,6 +32,7 @@ sizes; no values are invented.
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass, field, replace
 import math
 from pathlib import Path
@@ -189,6 +199,31 @@ _EXPERT_RE = re.compile(
 )
 _NEXTN_RE = re.compile(r"(?:^|[._])nextn(?:[._]|$)", re.IGNORECASE)
 
+# Architectures whose main context mixes recurrent/linear-attention layers with
+# full-attention layers (or otherwise does not allocate one K/V cache per block).
+HYBRID_KV_ARCHITECTURES = frozenset(
+    {
+        "qwen35",
+        "qwen35moe",
+        "qwen3next",
+        "qwen4exp",
+        "jamba",
+        "falcon_h1",
+        "granite_hybrid",
+        "lfm2",
+        "lfm2moe",
+        "nemotron_h",
+        "nemotron_h_moe",
+        "bailingmoe3",
+        "kimi_linear",
+        "kimi_k3",
+        "minimax_01",
+        "deepseek4",
+    }
+)
+KV_TYPE_BYTES_F16 = 2
+RECURRENT_STATE_TYPE_BYTES_F32 = 4
+
 
 class GGUFInspectError(ValueError):
     """Raised when a GGUF file cannot be inspected safely."""
@@ -225,10 +260,12 @@ class TensorInfo:
 class ModelSizeTable:
     """Exact per-layer and non-layer weight bytes for admission checks.
 
-    ``layer_bytes`` contains only transformer block tensors (``blk.<n>.*``).
-    Embedding/output/norm/other bytes are kept separate and placed explicitly
-    by the admission controller (embedding on the first slot, output/global
-    norm/other on the last slot).
+    ``layer_bytes`` contains only deployable transformer/trunk block tensors.
+    Prediction/MTP blocks (``prediction_bytes``) are tracked separately and
+    never charged to RPC slot budgets.  Token embeddings remain coordinator
+    ``CPU_Mapped`` memory; output/global norm/other follow the last RPC/output
+    slot.  ``total_bytes`` still includes every tensor category so metadata
+    totals reconcile exactly.
     """
 
     layer_bytes: tuple[int, ...] = ()
@@ -240,17 +277,45 @@ class ModelSizeTable:
     architecture: str | None = None
     expert_bytes: int = 0
     source: str = "explicit"
+    # Prediction/MTP blocks (for example Qwen3.5 ``blk.40.*`` with
+    # ``nextn_predict_layers=1``) are not deployable repeating transformer
+    # blocks.  ``layer_bytes`` covers only deployable trunk blocks; prediction
+    # block bytes are tracked separately in ``prediction_bytes`` and included
+    # in ``total_bytes`` so metadata totals still reconcile exactly.
+    prediction_bytes: int = 0
+    prediction_layers: tuple[int, ...] = ()
+    prediction_blocks: int = 0
+    transformer_blocks: int | None = None
 
     def __post_init__(self) -> None:
         layers = tuple(int(value) for value in self.layer_bytes)
         if any(value < 0 for value in layers):
             raise ValueError("layer_bytes must be non-negative")
         object.__setattr__(self, "layer_bytes", layers)
-        for name in ("embedding_bytes", "output_bytes", "norm_bytes", "other_bytes", "expert_bytes"):
+        for name in ("embedding_bytes", "output_bytes", "norm_bytes", "other_bytes", "expert_bytes", "prediction_bytes"):
             value = int(getattr(self, name))
             if value < 0:
                 raise ValueError(f"{name} must be non-negative")
             object.__setattr__(self, name, value)
+        prediction = tuple(sorted({int(layer) for layer in self.prediction_layers}))
+        if any(layer < 0 for layer in prediction):
+            raise ValueError("prediction_layers must be non-negative")
+        prediction_blocks = int(self.prediction_blocks or len(prediction))
+        if prediction_blocks < len(prediction):
+            prediction_blocks = len(prediction)
+        object.__setattr__(self, "prediction_layers", prediction)
+        object.__setattr__(self, "prediction_blocks", prediction_blocks)
+        if self.transformer_blocks is None:
+            transformer = (
+                max(0, len(layers) - prediction_blocks)
+                if self.prediction_bytes == 0 and self.prediction_blocks == 0
+                else len(layers)
+            )
+        else:
+            transformer = int(self.transformer_blocks)
+        if transformer < 0:
+            raise ValueError("transformer_blocks must be non-negative")
+        object.__setattr__(self, "transformer_blocks", transformer)
 
     @property
     def n_layers(self) -> int:
@@ -263,6 +328,7 @@ class ModelSizeTable:
             + self.output_bytes
             + self.norm_bytes
             + self.other_bytes
+            + self.prediction_bytes
         )
 
     @property
@@ -273,13 +339,70 @@ class ModelSizeTable:
     def layer_sizes_mib(self) -> tuple[float, ...]:
         return tuple(value / MIB for value in self.layer_bytes)
 
+    @property
+    def coordinator_mapped_bytes(self) -> int:
+        """Weights llama.cpp keeps in coordinator ``CPU_Mapped`` memory."""
+        return int(self.embedding_bytes)
+
+    @property
+    def coordinator_mapped_mib(self) -> float:
+        return self.coordinator_mapped_bytes / MIB
+
+    @property
+    def rpc_weight_bytes(self) -> int:
+        """Deployable weights placed on RPC devices.
+
+        Excludes coordinator-mapped embeddings and unused prediction/MTP block
+        tensors (which llama.cpp skips for normal serving when load_mtp=false).
+        """
+        return (
+            int(self.total_bytes)
+            - self.coordinator_mapped_bytes
+            - int(self.prediction_bytes)
+        )
+
+    @property
+    def rpc_weight_mib(self) -> float:
+        return self.rpc_weight_bytes / MIB
+
+    @property
+    def prediction_mib(self) -> float:
+        return int(self.prediction_bytes) / MIB
+
+    @property
+    def runtime_layer_units(self) -> int:
+        """llama.cpp offload units: trunk+prediction blocks plus output unit."""
+        block_units = int(self.n_layers) + int(self.prediction_blocks)
+        return block_units + (1 if block_units > 0 else 0)
+
+    @property
+    def prediction_layer_bytes(self) -> tuple[int, ...]:
+        # Deployable layer_bytes exclude prediction blocks; prediction bytes
+        # are represented as a separate budget entry.
+        if self.prediction_bytes > 0:
+            return (int(self.prediction_bytes),)
+        return ()
+
+    @property
+    def transformer_layer_bytes(self) -> tuple[int, ...]:
+        return tuple(self.layer_bytes)
+
     def as_dict(self, *, include_layers: bool = True) -> dict[str, Any]:
         data: dict[str, Any] = {
             "source": self.source,
             "n_layers": self.n_layers,
+            "transformer_blocks": self.transformer_blocks,
+            "prediction_blocks": self.prediction_blocks,
+            "prediction_layers": list(self.prediction_layers),
             "layer_bytes": list(self.layer_bytes),
             "layer_sizes_mib": [round(value, 6) for value in self.layer_sizes_mib],
             "embedding_bytes": self.embedding_bytes,
+            "coordinator_mapped_bytes": self.coordinator_mapped_bytes,
+            "coordinator_mapped_mib": round(self.coordinator_mapped_mib, 6),
+            "rpc_weight_bytes": self.rpc_weight_bytes,
+            "rpc_weight_mib": round(self.rpc_weight_mib, 6),
+            "prediction_bytes": self.prediction_bytes,
+            "prediction_mib": round(self.prediction_mib, 6),
             "output_bytes": self.output_bytes,
             "norm_bytes": self.norm_bytes,
             "other_bytes": self.other_bytes,
@@ -340,12 +463,98 @@ class GGUFInfo:
     expert_count: int | None = None
     context_length: int | None = None
     block_count: int | None = None
+    nextn_predict_layers: int | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     tensors: tuple[TensorInfo, ...] = ()
 
     @property
     def layer_sizes_mib(self) -> tuple[float, ...]:
         return tuple(value / MIB for value in self.layer_bytes)
+
+    @property
+    def coordinator_mapped_bytes(self) -> int:
+        """Token embedding bytes loaded into coordinator ``CPU_Mapped`` memory."""
+        return int(self.embedding_bytes)
+
+    @property
+    def coordinator_mapped_mib(self) -> float:
+        return self.coordinator_mapped_bytes / MIB
+
+    @property
+    def rpc_weight_bytes(self) -> int:
+        """Deployable weights offloaded to RPC devices.
+
+        Excludes coordinator ``CPU_Mapped`` embeddings and prediction/MTP block
+        tensors (skipped by normal llama.cpp serving when load_mtp=false).
+        """
+        return (
+            int(self.total_bytes)
+            - self.coordinator_mapped_bytes
+            - int(self.prediction_bytes)
+        )
+
+    @property
+    def rpc_weight_mib(self) -> float:
+        return self.rpc_weight_bytes / MIB
+
+    @property
+    def prediction_layer_bytes(self) -> tuple[int, ...]:
+        prediction = set(self.prediction_layers)
+        if prediction:
+            return tuple(
+                value for index, value in enumerate(self.layer_bytes) if index in prediction
+            )
+        if self.prediction_blocks > 0:
+            count = min(self.prediction_blocks, len(self.layer_bytes))
+            return tuple(self.layer_bytes[len(self.layer_bytes) - count :]) if count else ()
+        return ()
+
+    @property
+    def transformer_layer_bytes(self) -> tuple[int, ...]:
+        prediction = set(self.prediction_layers)
+        if prediction:
+            return tuple(
+                value for index, value in enumerate(self.layer_bytes) if index not in prediction
+            )
+        if self.prediction_blocks > 0:
+            count = min(self.prediction_blocks, len(self.layer_bytes))
+            return tuple(self.layer_bytes[: len(self.layer_bytes) - count])
+        return tuple(self.layer_bytes)
+
+    @property
+    def prediction_bytes(self) -> int:
+        return int(sum(self.prediction_layer_bytes))
+
+    @property
+    def transformer_bytes(self) -> int:
+        return int(sum(self.transformer_layer_bytes))
+
+    @property
+    def trunk_layer_bytes(self) -> tuple[int, ...]:
+        """Deployable transformer/trunk blocks (prediction/MTP blocks excluded)."""
+        return self.transformer_layer_bytes
+
+    @property
+    def deployable_layer_bytes(self) -> tuple[int, ...]:
+        return self.transformer_layer_bytes
+
+    @property
+    def deployable_layer_count(self) -> int:
+        return int(self.transformer_blocks)
+
+    @property
+    def output_layer_units(self) -> int:
+        """llama.cpp always offloads an output layer unit after block tensors."""
+        return 1 if self.n_layers > 0 else 0
+
+    @property
+    def runtime_layer_units(self) -> int:
+        # All metadata blocks (trunk + prediction/MTP) consume tensor-split
+        # units even when prediction tensors are skipped, followed by output.
+        return int(self.n_layers) + self.output_layer_units
+
+    def estimate_kv_cache(self, ctx: int | None, **kwargs: Any) -> "KVCacheEstimate":
+        return estimate_kv_cache(self, ctx, **kwargs)
 
     @property
     def layer_tensor_bytes(self) -> tuple[int, ...]:
@@ -368,7 +577,7 @@ class GGUFInfo:
         if not self.ok:
             return None
         return ModelSizeTable(
-            layer_bytes=self.layer_bytes,
+            layer_bytes=self.transformer_layer_bytes,
             embedding_bytes=self.embedding_bytes,
             output_bytes=self.output_bytes,
             norm_bytes=self.norm_bytes,
@@ -377,6 +586,10 @@ class GGUFInfo:
             architecture=self.architecture,
             expert_bytes=int(sum(self.layer_expert_bytes)),
             source="gguf",
+            prediction_bytes=self.prediction_bytes,
+            prediction_layers=self.prediction_layers,
+            prediction_blocks=self.prediction_blocks,
+            transformer_blocks=self.transformer_blocks,
         )
 
     def as_dict(self, *, include_tensors: bool = False) -> dict[str, Any]:
@@ -394,10 +607,20 @@ class GGUFInfo:
             "transformer_blocks": self.transformer_blocks,
             "prediction_blocks": self.prediction_blocks,
             "prediction_layers": list(self.prediction_layers),
+            "runtime_layer_units": self.runtime_layer_units,
+            "output_layer_units": self.output_layer_units,
             "layer_bytes": list(self.layer_bytes),
             "layer_sizes_mib": [round(value, 6) for value in self.layer_sizes_mib],
+            "transformer_bytes": self.transformer_bytes,
+            "prediction_bytes": self.prediction_bytes,
+            "prediction_mib": round(self.prediction_bytes / MIB, 6),
+            "deployable_layer_count": self.deployable_layer_count,
             "layer_expert_bytes": list(self.layer_expert_bytes),
             "embedding_bytes": self.embedding_bytes,
+            "coordinator_mapped_bytes": self.coordinator_mapped_bytes,
+            "coordinator_mapped_mib": round(self.coordinator_mapped_mib, 6),
+            "rpc_weight_bytes": self.rpc_weight_bytes,
+            "rpc_weight_mib": round(self.rpc_weight_mib, 6),
             "output_bytes": self.output_bytes,
             "norm_bytes": self.norm_bytes,
             "other_bytes": self.other_bytes,
@@ -410,6 +633,7 @@ class GGUFInfo:
             "expert_count": self.expert_count,
             "context_length": self.context_length,
             "block_count": self.block_count,
+            "nextn_predict_layers": self.nextn_predict_layers,
             "metadata": dict(self.metadata),
             "tensor_count_declared": self.tensor_count,
         }
@@ -444,6 +668,10 @@ def size_table_from_explicit(
     architecture: str | None = None,
     expert_bytes: int = 0,
     source: str = "explicit",
+    prediction_bytes: int = 0,
+    prediction_layers: Sequence[int] | None = None,
+    prediction_blocks: int = 0,
+    transformer_blocks: int | None = None,
 ) -> ModelSizeTable:
     """Build a ModelSizeTable from explicit test sizes (bytes or MiB)."""
     if layer_bytes is not None and layer_sizes_mib is not None:
@@ -472,6 +700,7 @@ def size_table_from_explicit(
             raise ValueError(
                 f"n_layers={count} does not match len(layer_bytes)={len(layers)}"
             )
+    prediction = tuple(int(layer) for layer in (prediction_layers or ()))
     return ModelSizeTable(
         layer_bytes=tuple(layers),
         embedding_bytes=_check_nonneg_int(embedding_bytes, "embedding_bytes"),
@@ -482,6 +711,10 @@ def size_table_from_explicit(
         architecture=architecture,
         expert_bytes=_check_nonneg_int(expert_bytes, "expert_bytes"),
         source=source,
+        prediction_bytes=_check_nonneg_int(prediction_bytes, "prediction_bytes"),
+        prediction_layers=prediction,
+        prediction_blocks=int(prediction_blocks or len(prediction)),
+        transformer_blocks=transformer_blocks,
     )
 
 
@@ -519,6 +752,7 @@ def size_table_from_tensor_sizes(
     units: str = "bytes",
     moe: bool | None = None,
     architecture: str | None = None,
+    prediction_layers: Sequence[int] | None = None,
 ) -> ModelSizeTable:
     """Build a ModelSizeTable from an explicit test tensor name->size table.
 
@@ -529,6 +763,7 @@ def size_table_from_tensor_sizes(
     if unit not in {"bytes", "mib", "mib_float"}:
         raise ValueError("units must be 'bytes' or 'mib'")
     layer_map: dict[int, int] = {}
+    prediction_set = {int(layer) for layer in (prediction_layers or ())}
     embed = output = norm = other = expert = 0
     for raw_name, raw_value in tensor_sizes.items():
         name = str(raw_name)
@@ -541,6 +776,8 @@ def size_table_from_tensor_sizes(
             layer_map[layer] = layer_map.get(layer, 0) + size
             if is_expert:
                 expert += size
+            if _is_prediction_tensor_name(name):
+                prediction_set.add(layer)
         elif role == "embedding":
             embed += size
         elif role == "output":
@@ -549,10 +786,15 @@ def size_table_from_tensor_sizes(
             norm += size
         else:
             other += size
-    n_layers = (max(layer_map) + 1) if layer_map else 0
+    prediction_bytes = sum(
+        layer_map.get(layer, 0) for layer in prediction_set
+    )
+    trunk_indices = [index for index in layer_map if index not in prediction_set]
+    n_layers = (max(trunk_indices) + 1) if trunk_indices else 0
     layers = [layer_map.get(index, 0) for index in range(n_layers)]
     if moe is None and expert > 0:
         moe = True
+    prediction = tuple(sorted(layer for layer in prediction_set if layer >= 0))
     return ModelSizeTable(
         layer_bytes=tuple(layers),
         embedding_bytes=embed,
@@ -563,6 +805,10 @@ def size_table_from_tensor_sizes(
         architecture=architecture,
         expert_bytes=expert,
         source="explicit_tensor_table",
+        prediction_bytes=prediction_bytes,
+        prediction_layers=prediction,
+        prediction_blocks=len(prediction),
+        transformer_blocks=n_layers,
     )
 
 
@@ -732,6 +978,131 @@ def _read_scalar_value(reader: _Reader, vtype: int) -> Any:
     raise GGUFInspectError(f"value type {vtype} is not scalar")
 
 
+_MAX_INTERESTING_ARRAY_ELEMENTS = 4096
+
+
+def _read_interesting_array(reader: _Reader, key: str) -> list[Any]:
+    """Read a small numeric metadata array needed for admission math.
+
+    Large arrays (tokenizer vocabulary/merges) are never read because
+    ``_interesting_key`` excludes them.  Unexpected element types or
+    unreasonably large arrays fail closed.
+    """
+    etype = reader.u32()
+    count = reader.u64()
+    if count > _MAX_INTERESTING_ARRAY_ELEMENTS:
+        raise GGUFInspectError(
+            f"metadata array {key!r} unreasonably large: {count}"
+        )
+    if etype not in _FIXED_VALUE_SIZES:
+        raise GGUFInspectError(
+            f"metadata array {key!r} has unsupported element type {etype}"
+        )
+    values: list[Any] = []
+    for _ in range(int(count)):
+        raw = reader.read_exact(_FIXED_VALUE_SIZES[etype])
+        if etype == _GTYPE_UINT8:
+            value: Any = raw[0]
+        elif etype == _GTYPE_INT8:
+            value = struct.unpack("<b", raw)[0]
+        elif etype == _GTYPE_UINT16:
+            value = struct.unpack("<H", raw)[0]
+        elif etype == _GTYPE_INT16:
+            value = struct.unpack("<h", raw)[0]
+        elif etype == _GTYPE_UINT32:
+            value = struct.unpack("<I", raw)[0]
+        elif etype == _GTYPE_INT32:
+            value = struct.unpack("<i", raw)[0]
+        elif etype == _GTYPE_FLOAT32:
+            value = struct.unpack("<f", raw)[0]
+        elif etype == _GTYPE_BOOL:
+            value = bool(raw[0])
+        elif etype == _GTYPE_UINT64:
+            value = struct.unpack("<Q", raw)[0]
+        elif etype == _GTYPE_INT64:
+            value = struct.unpack("<q", raw)[0]
+        elif etype == _GTYPE_FLOAT64:
+            value = struct.unpack("<d", raw)[0]
+        else:  # pragma: no cover - guarded above
+            raise GGUFInspectError(
+                f"metadata array {key!r} has unsupported element type {etype}"
+            )
+        values.append(value)
+    return values
+
+
+def _validate_int_metadata(
+    metadata: Mapping[str, Any],
+    key: str,
+    *,
+    minimum: int = 0,
+) -> int | None:
+    if key not in metadata:
+        return None
+    value = metadata[key]
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise GGUFInspectError(
+            f"invalid {key} metadata value {value!r} (expected integer >= {minimum})"
+        )
+    return int(value)
+
+
+def _validate_layer_int_metadata(
+    metadata: Mapping[str, Any],
+    key: str,
+    *,
+    maximum_layers: int | None = None,
+    minimum: int = 1,
+) -> None:
+    if key not in metadata:
+        return
+    value = metadata[key]
+    if isinstance(value, list):
+        if not value:
+            raise GGUFInspectError(f"invalid {key} metadata: empty array")
+        if maximum_layers is not None and len(value) > maximum_layers:
+            raise GGUFInspectError(
+                f"invalid {key} metadata: {len(value)} entries exceed block count {maximum_layers}"
+            )
+        for index, item in enumerate(value):
+            if isinstance(item, bool) or not isinstance(item, int) or item < minimum:
+                raise GGUFInspectError(
+                    f"invalid {key}[{index}] metadata value {item!r} "
+                    f"(expected integer >= {minimum})"
+                )
+        return
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise GGUFInspectError(
+            f"invalid {key} metadata value {value!r} (expected integer >= {minimum})"
+        )
+
+
+_INTERESTING_KEY_SUFFIXES = (
+    ".block_count",
+    ".context_length",
+    ".expert_count",
+    ".expert_used_count",
+    ".embedding_length",
+    ".feed_forward_length",
+    # Attention / KV metadata (needed for architecture-specific KV estimation)
+    ".attention.head_count",
+    ".attention.head_count_kv",
+    ".attention.key_length",
+    ".attention.value_length",
+    ".attention.key_length_swa",
+    ".attention.value_length_swa",
+    ".attention.recurrent_layers",
+    # MTP / hybrid linear-attention metadata
+    ".nextn_predict_layers",
+    ".full_attention_interval",
+    ".ssm.conv_kernel",
+    ".ssm.inner_size",
+    ".ssm.state_size",
+    ".ssm.time_step_rank",
+    ".ssm.group_count",
+)
+
+
 def _interesting_key(key: str) -> bool:
     if key in {
         "general.architecture",
@@ -740,16 +1111,7 @@ def _interesting_key(key: str) -> bool:
         "general.name",
     }:
         return True
-    return key.endswith(
-        (
-            ".block_count",
-            ".context_length",
-            ".expert_count",
-            ".expert_used_count",
-            ".embedding_length",
-            ".feed_forward_length",
-        )
-    )
+    return key.endswith(_INTERESTING_KEY_SUFFIXES)
 
 
 def _infer_quant(metadata: Mapping[str, Any], type_counts: Mapping[int, int]) -> str | None:
@@ -836,7 +1198,10 @@ def _parse_gguf(stream: BinaryIO, path: Path, file_size: int) -> GGUFInfo:
         key = reader.string()
         vtype = reader.u32()
         if vtype == _GTYPE_ARRAY:
-            _skip_value(reader, vtype)
+            if _interesting_key(key):
+                metadata[key] = _read_interesting_array(reader, key)
+            else:
+                _skip_value(reader, vtype)
             continue
         if _interesting_key(key):
             metadata[key] = _read_scalar_value(reader, vtype)
@@ -913,19 +1278,95 @@ def _parse_gguf(stream: BinaryIO, path: Path, file_size: int) -> GGUFInfo:
     block_count: int | None = None
     expert_count: int | None = None
     context_length: int | None = None
+    nextn_predict_layers: int | None = None
     if architecture:
-        value = metadata.get(f"{architecture}.block_count")
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-            block_count = int(value)
-        value = metadata.get(f"{architecture}.expert_count")
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-            expert_count = int(value)
-        value = metadata.get(f"{architecture}.context_length")
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-            context_length = int(value)
+        block_count = _validate_int_metadata(
+            metadata, f"{architecture}.block_count", minimum=1
+        )
+        expert_count = _validate_int_metadata(
+            metadata, f"{architecture}.expert_count", minimum=0
+        )
+        context_length = _validate_int_metadata(
+            metadata, f"{architecture}.context_length", minimum=1
+        )
+        _validate_int_metadata(
+            metadata, f"{architecture}.embedding_length", minimum=1
+        )
+        _validate_int_metadata(
+            metadata, f"{architecture}.feed_forward_length", minimum=1
+        )
+        _validate_int_metadata(
+            metadata, f"{architecture}.expert_used_count", minimum=0
+        )
+        nextn_predict_layers = _validate_int_metadata(
+            metadata, f"{architecture}.nextn_predict_layers", minimum=0
+        )
+        if (
+            nextn_predict_layers is not None
+            and block_count is not None
+            and nextn_predict_layers > block_count
+        ):
+            raise GGUFInspectError(
+                f"{architecture}.nextn_predict_layers={nextn_predict_layers} "
+                f"exceeds block_count={block_count}"
+            )
+        inferred_for_validation = (
+            max(layer_bytes_map) + 1 if layer_bytes_map else block_count
+        )
+        _validate_layer_int_metadata(
+            metadata,
+            f"{architecture}.attention.head_count",
+            maximum_layers=inferred_for_validation,
+            minimum=1,
+        )
+        _validate_layer_int_metadata(
+            metadata,
+            f"{architecture}.attention.head_count_kv",
+            maximum_layers=inferred_for_validation,
+            minimum=1,
+        )
+        _validate_layer_int_metadata(
+            metadata,
+            f"{architecture}.attention.key_length",
+            maximum_layers=inferred_for_validation,
+            minimum=1,
+        )
+        _validate_layer_int_metadata(
+            metadata,
+            f"{architecture}.attention.value_length",
+            maximum_layers=inferred_for_validation,
+            minimum=1,
+        )
+        for suffix in (
+            ".full_attention_interval",
+            ".ssm.conv_kernel",
+            ".ssm.inner_size",
+            ".ssm.state_size",
+            ".ssm.time_step_rank",
+            ".ssm.group_count",
+        ):
+            _validate_int_metadata(
+                metadata, f"{architecture}{suffix}", minimum=1
+            )
+        head_count_value = metadata.get(f"{architecture}.attention.head_count")
+        head_kv_value = metadata.get(f"{architecture}.attention.head_count_kv")
+        if isinstance(head_count_value, int) and isinstance(head_kv_value, int):
+            if head_kv_value > head_count_value:
+                raise GGUFInspectError(
+                    f"{architecture}.attention.head_count_kv={head_kv_value} "
+                    f"exceeds head_count={head_count_value}"
+                )
 
     inferred_layers = (max(layer_bytes_map) + 1) if layer_bytes_map else 0
     n_layers = max(block_count or 0, inferred_layers)
+    if nextn_predict_layers is not None and nextn_predict_layers > n_layers:
+        raise GGUFInspectError(
+            f"nextn_predict_layers={nextn_predict_layers} exceeds layer count {n_layers}"
+        )
+    if nextn_predict_layers:
+        prediction_layer_set.update(
+            range(n_layers - int(nextn_predict_layers), n_layers)
+        )
     layer_bytes = tuple(layer_bytes_map.get(index, 0) for index in range(n_layers))
     layer_expert_bytes = tuple(layer_expert_map.get(index, 0) for index in range(n_layers))
     prediction_layers = tuple(
@@ -978,8 +1419,632 @@ def _parse_gguf(stream: BinaryIO, path: Path, file_size: int) -> GGUFInfo:
         expert_count=expert_count,
         context_length=context_length,
         block_count=block_count,
+        nextn_predict_layers=nextn_predict_layers,
         metadata=metadata,
         tensors=tuple(tensors),
+    )
+
+
+@dataclass(frozen=True)
+class KVCacheEstimate:
+    """Architecture-specific llama.cpp KV/state cache estimate from metadata."""
+
+    ok: bool
+    ctx: int
+    total_bytes: int = 0
+    attention_kv_bytes: int = 0
+    recurrent_state_bytes: int = 0
+    attention_layers: int = 0
+    recurrent_layers: int = 0
+    kv_type_bytes: int = KV_TYPE_BYTES_F16
+    architecture: str | None = None
+    hybrid: bool = False
+    source: str = "gguf_metadata"
+    reason: str = ""
+    error: str | None = None
+    missing_fields: tuple[str, ...] = ()
+
+    @property
+    def total_mib(self) -> float:
+        return self.total_bytes / MIB
+
+    @property
+    def attention_kv_mib(self) -> float:
+        return self.attention_kv_bytes / MIB
+
+    @property
+    def recurrent_state_mib(self) -> float:
+        return self.recurrent_state_bytes / MIB
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "ctx": self.ctx,
+            "total_bytes": self.total_bytes,
+            "total_mib": round(self.total_mib, 6),
+            "attention_kv_bytes": self.attention_kv_bytes,
+            "attention_kv_mib": round(self.attention_kv_mib, 6),
+            "recurrent_state_bytes": self.recurrent_state_bytes,
+            "recurrent_state_mib": round(self.recurrent_state_mib, 6),
+            "attention_layers": self.attention_layers,
+            "recurrent_layers": self.recurrent_layers,
+            "kv_type_bytes": self.kv_type_bytes,
+            "architecture": self.architecture,
+            "hybrid": self.hybrid,
+            "source": self.source,
+            "reason": self.reason,
+            "error": self.error,
+            "missing_fields": list(self.missing_fields),
+        }
+
+
+def _extract_kv_metadata(
+    model: "GGUFInfo | Mapping[str, Any] | None",
+) -> tuple[dict[str, Any], str | None, int | None]:
+    if model is None:
+        return {}, None, None
+    if isinstance(model, GGUFInfo):
+        metadata = dict(model.metadata)
+        return metadata, model.architecture, model.block_count
+    if isinstance(model, Mapping):
+        nested = model.get("metadata")
+        if isinstance(nested, Mapping):
+            metadata = dict(nested)
+            arch = model.get("architecture") or metadata.get("general.architecture")
+            block_hint = model.get("block_count")
+            return metadata, (str(arch) if arch else None), (
+                int(block_hint)
+                if isinstance(block_hint, int) and not isinstance(block_hint, bool)
+                else None
+            )
+        # Flat GGUF metadata mapping (e.g. model_profile's kv dict)
+        metadata = dict(model)
+        arch = metadata.get("general.architecture")
+        return metadata, (str(arch) if isinstance(arch, str) and arch else None), None
+    return {}, None, None
+
+
+def estimate_kv_cache(
+    model: "GGUFInfo | Mapping[str, Any] | None",
+    ctx: int | None,
+    *,
+    kv_type_bytes: int = KV_TYPE_BYTES_F16,
+    include_recurrent_state: bool = True,
+    sequence_count: int = 1,
+) -> KVCacheEstimate:
+    """Compute llama.cpp KV/state cache bytes from GGUF metadata.
+
+    Dense attention formula (K and V, f16 by default)::
+
+        bytes = ctx * sum_layers[head_count_kv * (key_length + value_length)] * 2
+
+    Hybrid gated-delta-net / Mamba-style recurrent layers have no growing KV
+    tensor; their recurrent state is constant with context::
+
+        rows = sequence_count  # n_seq_max * (1 + n_rs_seq) with default rollback 0
+        n_embd_r = (conv_kernel - 1) * (inner_size + 2 * group_count * state_size)
+        n_embd_s = state_size * inner_size
+        bytes = recurrent_layers * (n_embd_r + n_embd_s) * 4 * rows
+
+    Prediction/MTP blocks (``nextn_predict_layers``) are excluded from the
+    main context cache, matching llama.cpp's ``il < hparams.n_layer()`` filter.
+    Missing metadata returns ``ok=False`` (never a fabricated estimate);
+    malformed metadata returns ``ok=False, reason="malformed_metadata"``.
+    """
+    if isinstance(ctx, bool) or not isinstance(ctx, int) or ctx < 0:
+        return KVCacheEstimate(
+            ok=False,
+            ctx=int(ctx) if isinstance(ctx, int) and not isinstance(ctx, bool) else 0,
+            source="unavailable",
+            reason="invalid_context",
+            error=f"ctx must be a non-negative integer (got {ctx!r})",
+        )
+    if isinstance(kv_type_bytes, bool) or not isinstance(kv_type_bytes, int) or kv_type_bytes <= 0:
+        return KVCacheEstimate(
+            ok=False,
+            ctx=ctx,
+            source="unavailable",
+            reason="invalid_arguments",
+            error=f"kv_type_bytes must be a positive integer (got {kv_type_bytes!r})",
+        )
+    if (
+        isinstance(sequence_count, bool)
+        or not isinstance(sequence_count, int)
+        or sequence_count <= 0
+    ):
+        return KVCacheEstimate(
+            ok=False,
+            ctx=ctx,
+            source="unavailable",
+            reason="invalid_arguments",
+            error=f"sequence_count must be a positive integer (got {sequence_count!r})",
+        )
+    metadata, architecture, block_hint = _extract_kv_metadata(model)
+    if not architecture:
+        return KVCacheEstimate(
+            ok=False,
+            ctx=ctx,
+            source="unavailable",
+            reason="missing_metadata",
+            error="GGUF architecture metadata is missing",
+            missing_fields=("general.architecture",),
+        )
+    if ctx == 0:
+        return KVCacheEstimate(
+            ok=True,
+            ctx=0,
+            architecture=architecture,
+            hybrid=architecture.lower() in HYBRID_KV_ARCHITECTURES,
+        )
+
+    def malformed(message: str) -> KVCacheEstimate:
+        return KVCacheEstimate(
+            ok=False,
+            ctx=ctx,
+            architecture=architecture,
+            source="gguf_metadata",
+            reason="malformed_metadata",
+            error=message,
+        )
+
+    def lookup(suffix: str) -> Any:
+        return metadata.get(f"{architecture}{suffix}")
+
+    def missing_result(missing: list[str], *, hybrid: bool) -> KVCacheEstimate:
+        return KVCacheEstimate(
+            ok=False,
+            ctx=ctx,
+            architecture=architecture,
+            hybrid=hybrid,
+            source="gguf_metadata",
+            reason="missing_metadata",
+            error=(
+                "GGUF KV metadata is incomplete for "
+                f"{architecture}: missing {', '.join(missing)}"
+            ),
+            missing_fields=tuple(missing),
+        )
+
+    raw_block_count = lookup(".block_count")
+    if raw_block_count is None:
+        if block_hint is not None:
+            raw_block_count = block_hint
+        else:
+            return missing_result([f"{architecture}.block_count"], hybrid=False)
+    if (
+        isinstance(raw_block_count, bool)
+        or not isinstance(raw_block_count, int)
+        or raw_block_count <= 0
+    ):
+        return malformed(f"invalid {architecture}.block_count={raw_block_count!r}")
+    block_count = int(raw_block_count)
+
+    raw_nextn = lookup(".nextn_predict_layers")
+    if raw_nextn is None:
+        nextn = 0
+    elif isinstance(raw_nextn, bool) or not isinstance(raw_nextn, int) or raw_nextn < 0:
+        return malformed(
+            f"invalid {architecture}.nextn_predict_layers={raw_nextn!r}"
+        )
+    else:
+        nextn = int(raw_nextn)
+    if nextn > block_count:
+        return malformed(
+            f"nextn_predict_layers={nextn} exceeds block_count={block_count}"
+        )
+    trunk_layers = block_count - nextn
+    if trunk_layers <= 0:
+        return malformed(
+            f"model has no trunk layers (block_count={block_count}, nextn={nextn})"
+        )
+
+    hybrid_keys = (".full_attention_interval", ".attention.recurrent_layers", ".ssm.state_size", ".ssm.inner_size")
+    hybrid = architecture.lower() in HYBRID_KV_ARCHITECTURES or any(
+        metadata.get(f"{architecture}{suffix}") is not None for suffix in hybrid_keys
+    )
+
+    raw_head_count = lookup(".attention.head_count")
+    raw_head_kv = lookup(".attention.head_count_kv")
+    raw_key_length = lookup(".attention.key_length")
+    raw_value_length = lookup(".attention.value_length")
+    raw_embedding_length = lookup(".embedding_length")
+
+    def normalize_layer_values(
+        raw: Any,
+        label: str,
+        *,
+        minimum: int = 1,
+    ) -> tuple[list[int] | None, KVCacheEstimate | None]:
+        if raw is None:
+            return None, None
+        if isinstance(raw, list):
+            if len(raw) != block_count:
+                return None, malformed(
+                    f"{label} array length {len(raw)} does not match block_count {block_count}"
+                )
+            values: list[int] = []
+            for index, item in enumerate(raw):
+                if (
+                    isinstance(item, bool)
+                    or not isinstance(item, int)
+                    or item < minimum
+                ):
+                    return None, malformed(
+                        f"invalid {label}[{index}]={item!r}"
+                    )
+                values.append(int(item))
+            return values, None
+        if isinstance(raw, bool) or not isinstance(raw, int) or raw < minimum:
+            return None, malformed(f"invalid {label}={raw!r}")
+        return [int(raw)] * block_count, None
+
+    head_count_values, err = normalize_layer_values(
+        raw_head_count, f"{architecture}.attention.head_count", minimum=1
+    )
+    if err:
+        return err
+    head_kv_values, err = normalize_layer_values(
+        raw_head_kv, f"{architecture}.attention.head_count_kv", minimum=1
+    )
+    if err:
+        return err
+    key_length_values, err = normalize_layer_values(
+        raw_key_length, f"{architecture}.attention.key_length", minimum=1
+    )
+    if err:
+        return err
+    value_length_values, err = normalize_layer_values(
+        raw_value_length, f"{architecture}.attention.value_length", minimum=1
+    )
+    if err:
+        return err
+    embedding_values, err = normalize_layer_values(
+        raw_embedding_length, f"{architecture}.embedding_length", minimum=1
+    )
+    if err:
+        return err
+
+    if head_kv_values is None and head_count_values is not None:
+        # llama.cpp defaults n_head_kv to n_head when the KV head key is absent.
+        head_kv_values = list(head_count_values)
+
+    missing_attention: list[str] = []
+    if head_kv_values is None:
+        missing_attention.append(f"{architecture}.attention.head_count_kv")
+    if key_length_values is None or value_length_values is None:
+        if head_count_values is None:
+            missing_attention.append(f"{architecture}.attention.head_count")
+        if embedding_values is None:
+            missing_attention.append(f"{architecture}.embedding_length")
+
+    if head_kv_values is not None and head_count_values is not None:
+        for head_count, head_kv in zip(head_count_values, head_kv_values):
+            if head_kv > head_count:
+                return malformed(
+                    f"head_count_kv={head_kv} exceeds head_count={head_count}"
+                )
+
+    if missing_attention:
+        return missing_result(missing_attention, hybrid=hybrid)
+
+    # Derive per-layer head dimensions from embedding_length / head_count when
+    # explicit key/value length metadata is absent (Qwen2.5, Llama, ...).
+    if key_length_values is None or value_length_values is None:
+        assert head_count_values is not None and embedding_values is not None
+        derived_lengths: list[int] = []
+        for embedding, head_count in zip(embedding_values, head_count_values):
+            if head_count <= 0 or embedding % head_count != 0:
+                return malformed(
+                    f"embedding_length={embedding} is not divisible by head_count={head_count}"
+                )
+            derived_lengths.append(embedding // head_count)
+        if key_length_values is None:
+            key_length_values = list(derived_lengths)
+        if value_length_values is None:
+            value_length_values = list(derived_lengths)
+    assert head_kv_values is not None and key_length_values is not None and value_length_values is not None
+
+    recurrent_impl: list[bool] = [False] * trunk_layers
+    if hybrid:
+        raw_recurrent = lookup(".attention.recurrent_layers")
+        raw_interval = lookup(".full_attention_interval")
+        if raw_recurrent is not None:
+            if not isinstance(raw_recurrent, list) or len(raw_recurrent) not in {
+                trunk_layers,
+                block_count,
+            }:
+                return malformed(
+                    f"invalid {architecture}.attention.recurrent_layers metadata"
+                )
+            for il in range(trunk_layers):
+                item = raw_recurrent[il]
+                if isinstance(item, bool):
+                    recurrent_impl[il] = item
+                elif isinstance(item, int) and item in (0, 1):
+                    recurrent_impl[il] = bool(item)
+                else:
+                    return malformed(
+                        f"invalid {architecture}.attention.recurrent_layers[{il}]={item!r}"
+                    )
+        elif raw_interval is not None:
+            if (
+                isinstance(raw_interval, bool)
+                or not isinstance(raw_interval, int)
+                or raw_interval <= 0
+            ):
+                return malformed(
+                    f"invalid {architecture}.full_attention_interval={raw_interval!r}"
+                )
+            # Matches llama_model_qwen35moe::load_arch_hparams:
+            # recurrent when (il + 1) % interval != 0.
+            for il in range(trunk_layers):
+                recurrent_impl[il] = ((il + 1) % int(raw_interval)) != 0
+        else:
+            return missing_result(
+                [
+                    f"{architecture}.full_attention_interval",
+                    f"{architecture}.attention.recurrent_layers",
+                ],
+                hybrid=True,
+            )
+
+    attention_kv_bytes = 0
+    attention_layers = 0
+    recurrent_layers = 0
+    for il in range(trunk_layers):
+        if hybrid and recurrent_impl[il]:
+            recurrent_layers += 1
+            continue
+        attention_layers += 1
+        head_kv = head_kv_values[il]
+        key_len = key_length_values[il]
+        value_len = value_length_values[il]
+        attention_kv_bytes += (
+            ctx * head_kv * (key_len + value_len) * kv_type_bytes
+        )
+
+    recurrent_state_bytes = 0
+    if hybrid and recurrent_layers > 0 and include_recurrent_state:
+        required_ssm = {
+            "conv_kernel": lookup(".ssm.conv_kernel"),
+            "inner_size": lookup(".ssm.inner_size"),
+            "state_size": lookup(".ssm.state_size"),
+            "group_count": lookup(".ssm.group_count"),
+        }
+        missing_ssm = [
+            f"{architecture}.ssm.{name}"
+            for name, value in required_ssm.items()
+            if value is None
+        ]
+        if missing_ssm:
+            return missing_result(missing_ssm, hybrid=True)
+        for name, value in required_ssm.items():
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or value <= 0
+            ):
+                return malformed(
+                    f"invalid {architecture}.ssm.{name}={value!r}"
+                )
+        conv_kernel = int(required_ssm["conv_kernel"])
+        inner_size = int(required_ssm["inner_size"])
+        state_size = int(required_ssm["state_size"])
+        group_count = int(required_ssm["group_count"])
+        n_embd_r = (conv_kernel - 1) * (
+            inner_size + 2 * group_count * state_size
+        )
+        n_embd_s = state_size * inner_size
+        recurrent_state_bytes = (
+            recurrent_layers
+            * (n_embd_r + n_embd_s)
+            * RECURRENT_STATE_TYPE_BYTES_F32
+            * sequence_count
+        )
+
+    total_bytes = attention_kv_bytes + recurrent_state_bytes
+    return KVCacheEstimate(
+        ok=True,
+        ctx=ctx,
+        total_bytes=total_bytes,
+        attention_kv_bytes=attention_kv_bytes,
+        recurrent_state_bytes=recurrent_state_bytes,
+        attention_layers=attention_layers,
+        recurrent_layers=recurrent_layers,
+        kv_type_bytes=kv_type_bytes,
+        architecture=architecture,
+        hybrid=hybrid,
+        source="gguf_metadata",
+    )
+
+
+def estimate_kv_mib(
+    model: "GGUFInfo | Mapping[str, Any] | None",
+    ctx: int | None,
+    **kwargs: Any,
+) -> float | None:
+    estimate = estimate_kv_cache(model, ctx, **kwargs)
+    return estimate.total_mib if estimate.ok else None
+
+
+def _f32(value: float) -> float:
+    return struct.unpack("<f", struct.pack("<f", float(value)))[0]
+
+
+@dataclass(frozen=True)
+class RuntimeSplitAllocation:
+    """llama.cpp runtime tensor-split allocation including extra units."""
+
+    tensor_split: tuple[float, ...]
+    n_layers: int
+    include_output_layer: bool
+    total_units: int
+    unit_counts: tuple[int, ...]
+    block_counts: tuple[int, ...]
+    output_device: int | None
+    prediction_blocks: int = 0
+    prediction_devices: tuple[int, ...] = ()
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "tensor_split": list(self.tensor_split),
+            "n_layers": self.n_layers,
+            "include_output_layer": self.include_output_layer,
+            "prediction_blocks": self.prediction_blocks,
+            "total_units": self.total_units,
+            "unit_counts": list(self.unit_counts),
+            "block_counts": list(self.block_counts),
+            "output_device": self.output_device,
+            "prediction_devices": list(self.prediction_devices),
+        }
+
+
+def assign_runtime_layer_units(
+    tensor_split: Sequence[int | float],
+    n_layers: int,
+    *,
+    include_output_layer: bool = True,
+    prediction_blocks: int = 0,
+) -> RuntimeSplitAllocation:
+    """Mirror llama.cpp ``get_layer_buft_list`` / ``upper_bound`` split math.
+
+    llama.cpp assigns ``n_layer_all`` repeating/prediction block units plus one
+    output-layer unit (``il == n_layer_all``) using normalized cumulative
+    tensor-split boundaries::
+
+        frac = il / act_gpu_layers          # act_gpu_layers = n_layer_all + 1
+        device = upper_bound(splits, frac)
+
+    Therefore a tensor-split expressed as repeating layer counts summing to N
+    is applied over N+1 units unless the output unit is accounted for.  This
+    helper returns both total unit counts (including the output unit) and block
+    counts (excluding output) plus the device receiving the output layer.
+    """
+    if isinstance(n_layers, bool) or not isinstance(n_layers, int) or n_layers < 0:
+        raise GGUFInspectError(f"n_layers must be a non-negative integer (got {n_layers!r})")
+    if (
+        isinstance(prediction_blocks, bool)
+        or not isinstance(prediction_blocks, int)
+        or prediction_blocks < 0
+    ):
+        raise GGUFInspectError(
+            "prediction_blocks must be a non-negative integer "
+            f"(got {prediction_blocks!r})"
+        )
+    if not tensor_split:
+        raise GGUFInspectError("tensor_split must not be empty")
+    values: list[float] = []
+    for index, raw in enumerate(tensor_split):
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise GGUFInspectError(
+                f"tensor_split[{index}] must be numeric (got {raw!r})"
+            )
+        number = float(raw)
+        if not math.isfinite(number) or number <= 0:
+            raise GGUFInspectError(
+                f"tensor_split[{index}] must be finite and > 0 (got {raw!r})"
+            )
+        values.append(_f32(number))
+    total_units = int(n_layers) + int(prediction_blocks) + (
+        1 if include_output_layer else 0
+    )
+    if total_units <= 0:
+        return RuntimeSplitAllocation(
+            tensor_split=tuple(float(v) for v in tensor_split),
+            n_layers=int(n_layers),
+            include_output_layer=bool(include_output_layer),
+            prediction_blocks=int(prediction_blocks),
+            total_units=0,
+            unit_counts=tuple(0 for _ in values),
+            block_counts=tuple(0 for _ in values),
+            output_device=None,
+        )
+    split_sum = _f32(0.0)
+    for index, value in enumerate(values):
+        split_sum = _f32(split_sum + value)
+        values[index] = split_sum
+    if split_sum <= 0:
+        raise GGUFInspectError("tensor_split sum must be > 0")
+    for index in range(len(values)):
+        values[index] = _f32(values[index] / split_sum)
+    unit_counts = [0] * len(values)
+    block_counts = [0] * len(values)
+    output_device: int | None = None
+    prediction_devices: list[int] = []
+    layers = int(n_layers)
+    for il in range(total_units):
+        frac = _f32(float(il) / float(total_units))
+        idx = bisect_right(values, frac)
+        if idx >= len(values):
+            idx = len(values) - 1
+        unit_counts[idx] += 1
+        if il < layers:
+            block_counts[idx] += 1
+        elif il < layers + int(prediction_blocks):
+            prediction_devices.append(idx)
+        elif include_output_layer and il == layers + int(prediction_blocks):
+            output_device = idx
+    return RuntimeSplitAllocation(
+        tensor_split=tuple(float(v) for v in tensor_split),
+        n_layers=int(n_layers),
+        include_output_layer=bool(include_output_layer),
+        prediction_blocks=int(prediction_blocks),
+        total_units=total_units,
+        unit_counts=tuple(unit_counts),
+        block_counts=tuple(block_counts),
+        output_device=output_device,
+        prediction_devices=tuple(prediction_devices),
+    )
+
+
+def runtime_tensor_split_for_layer_counts(
+    layer_counts: Sequence[int],
+    *,
+    include_output_layer: bool = True,
+    prediction_blocks: int = 0,
+) -> tuple[int, ...]:
+    """Convert desired repeating-block counts to llama.cpp tensor-split units.
+
+    llama.cpp includes an extra output-layer unit after the final block.  A
+    scheduler allocating ``[c0, c1, ...]`` repeating layers (sum N) must emit
+    ``[c0, c1, ..., c_last + 1]`` (sum N+1) so the runtime split boundaries map
+    to the intended blocks and place the output layer on the last device.
+    """
+    counts: list[int] = []
+    for index, raw in enumerate(layer_counts):
+        if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+            raise GGUFInspectError(
+                f"layer_counts[{index}] must be a non-negative integer (got {raw!r})"
+            )
+        counts.append(int(raw))
+    if not counts:
+        raise GGUFInspectError("layer_counts must not be empty")
+    if (
+        isinstance(prediction_blocks, bool)
+        or not isinstance(prediction_blocks, int)
+        or prediction_blocks < 0
+    ):
+        raise GGUFInspectError("prediction_blocks must be a non-negative integer")
+    extra = int(prediction_blocks) + (1 if include_output_layer else 0)
+    if extra:
+        counts = list(counts)
+        counts[-1] += extra
+    return tuple(counts)
+
+
+def runtime_tensor_split_text(
+    layer_counts: Sequence[int],
+    *,
+    include_output_layer: bool = True,
+    prediction_blocks: int = 0,
+) -> str:
+    return ",".join(
+        str(value)
+        for value in runtime_tensor_split_for_layer_counts(
+            layer_counts,
+            include_output_layer=include_output_layer,
+            prediction_blocks=prediction_blocks,
+        )
     )
 
 

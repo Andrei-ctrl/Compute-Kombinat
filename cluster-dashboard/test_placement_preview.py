@@ -91,7 +91,7 @@ class PlacementPreviewTests(unittest.TestCase):
             self.assertTrue(metadata["moe"])
             self.assertEqual(metadata["expert_count"], 256)
 
-    def test_qwen_like_preview_uses_41_layers_and_exact_tensor_weight(self):
+    def test_qwen_like_preview_uses_40_trunk_layers_and_exact_tensor_weight(self):
         with tempfile.TemporaryDirectory() as tmp:
             # Extra file bytes prove placement uses exact tensor bytes, not file size.
             path, total_bytes = _write_qwen35_gguf(
@@ -105,12 +105,22 @@ class PlacementPreviewTests(unittest.TestCase):
             self.assertEqual(preview["model"]["n_layers"], 41)
             self.assertEqual(preview["model"]["transformer_blocks"], 40)
             self.assertEqual(preview["model"]["prediction_blocks"], 1)
-            self.assertEqual(preview["plan"]["n_layers"], 41)
+            # Only the 40 deployable trunk layers consume RPC layer slots;
+            # prediction block 40 is tracked separately and excluded.
+            self.assertEqual(preview["plan"]["n_layers"], 40)
+            self.assertEqual(preview["plan"]["prediction_blocks"], 1)
+            self.assertEqual(preview["plan"]["transformer_blocks"], 40)
+            self.assertGreater(preview["plan"]["prediction_mib"], 0.0)
             self.assertNotEqual(preview["plan"]["n_layers"], 1)
             self.assertNotEqual(preview["plan"]["n_layers"], 204)
             self.assertAlmostEqual(
-                preview["plan"]["weight_mib"],
+                preview["plan"]["total_weight_mib"],
                 total_bytes / (1024.0 * 1024.0),
+                places=9,
+            )
+            self.assertAlmostEqual(
+                preview["plan"]["weight_mib"],
+                preview["plan"]["rpc_weight_mib"],
                 places=9,
             )
             self.assertNotAlmostEqual(
@@ -119,7 +129,7 @@ class PlacementPreviewTests(unittest.TestCase):
                 places=3,
             )
             self.assertEqual(
-                sum(row["layers"] for row in preview["devices"]), 41
+                sum(row["layers"] for row in preview["devices"]), 40
             )
 
     def test_fingerprint_changes_with_model_mode_ctx_and_device_memory(self):
@@ -232,8 +242,13 @@ class PlacementPreviewTests(unittest.TestCase):
                 places=6,
             )
             self.assertAlmostEqual(
-                capacity["weight_mib"],
+                capacity["total_weight_mib"],
                 total_bytes / (1024.0 * 1024.0),
+                places=9,
+            )
+            self.assertAlmostEqual(
+                capacity["weight_mib"],
+                preview["plan"]["rpc_weight_mib"],
                 places=9,
             )
             self.assertEqual(capacity["allocatable_mib"], capacity["have_mib"])
@@ -266,7 +281,8 @@ class PlacementPreviewTests(unittest.TestCase):
             )
             self.assertTrue(direct["ok"], direct.get("error"))
             self.assertEqual(preview["plan"]["n_layers"], direct["n_layers"])
-            self.assertEqual(preview["plan"]["n_layers"], 41)
+            self.assertEqual(preview["plan"]["n_layers"], 40)
+            self.assertEqual(preview["plan"]["prediction_blocks"], 1)
             self.assertEqual(preview["plan"]["tensor_split"], direct["tensor_split"])
             self.assertEqual(
                 preview["plan"]["predicted_devices"], direct["predicted_devices"]

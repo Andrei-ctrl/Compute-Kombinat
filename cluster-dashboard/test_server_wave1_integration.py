@@ -246,23 +246,24 @@ class LaunchDeviceReconciliationTests(unittest.TestCase):
                     }
                 }
             }
-            rows = server._reconcile_launch_devices(
-                [
-                    {
-                        "id": "RPC0",
-                        "endpoint": "127.0.0.1:50053",
-                        "total_mib": 16000,
-                        "free_mib": 16000,
-                    },
-                    {
-                        "id": "RPC1",
-                        "endpoint": "192.168.250.3:50052",
-                        "total_mib": 16269,
-                        "free_mib": 5500,
-                    },
-                ],
-                set(),
-            )
+            with mock.patch.object(server, "PC_ENDPOINT", "192.168.250.3:50052"):
+                rows = server._reconcile_launch_devices(
+                    [
+                        {
+                            "id": "RPC0",
+                            "endpoint": "127.0.0.1:50053",
+                            "total_mib": 16000,
+                            "free_mib": 16000,
+                        },
+                        {
+                            "id": "RPC1",
+                            "endpoint": "192.168.250.3:50052",
+                            "total_mib": 16269,
+                            "free_mib": 5500,
+                        },
+                    ],
+                    set(),
+                )
         finally:
             server._cache["state"] = original_state
         server_cpu = next(row for row in rows if row["endpoint"] == "127.0.0.1:50053")
@@ -274,6 +275,21 @@ class LaunchDeviceReconciliationTests(unittest.TestCase):
         self.assertEqual(pc_cpu["kind"], "pc-cpu")
         # The launch snapshot fed to admission is a copy; caller rows are intact.
         self.assertEqual(rows[0]["free_mib"], 14000)
+
+    def test_unconfigured_endpoint_kind_falls_back_honestly_to_extra_pool(self):
+        with mock.patch.object(server, "PC_ENDPOINT", ""):
+            rows = server._reconcile_launch_devices(
+                [
+                    {
+                        "id": "RPC0",
+                        "endpoint": "192.168.250.3:50052",
+                        "total_mib": 16269,
+                        "free_mib": 5500,
+                    }
+                ],
+                set(),
+            )
+        self.assertEqual(rows[0]["kind"], "extra-cpu")
 
 
 class PreviewEndpointTests(unittest.TestCase):

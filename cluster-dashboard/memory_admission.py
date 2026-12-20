@@ -5,10 +5,18 @@ The controller validates the *final* llama-server command/placement before a
 process is spawned:
 
 * exact per-device weight bytes are derived from actual GGUF tensor sizes and
-  the concrete layer ranges assigned to each ordered device slot;
+  the concrete trunk layer ranges assigned to each ordered device slot;
+* token embeddings are accounted as coordinator ``CPU_Mapped`` memory (with
+  OS/worker reserve and compute/output buffers) instead of being charged to the
+  first RPC device; prediction/MTP blocks are tracked separately (excluded when
+  ``load_mtp`` is false) and never folded into the last RPC slot;
+* KV/state cache uses architecture-specific GGUF metadata when available and
+  falls back to the legacy placeholder only for dense models with absent
+  metadata; hybrid missing metadata fails closed rather than fabricating;
 * per-device usable budgets are recomputed from reported free/total memory
   after OS/application safety reserves, KV cache share, compute buffers and
-  RPC overhead; unified/shared mobile pools are counted once;
+  RPC overhead; unified/shared mobile pools are counted once; runtime
+  tensor-split accounting includes the output-layer unit;
 * ``--rpc``, ``--device`` and ``--tensor-split`` in the final argv must agree
   with the ordered device snapshot and placement;
 * malformed/invalid model metadata fails closed.
@@ -29,9 +37,12 @@ import launch_plan as _launch_plan
 from gguf_inspect import (
     GGUFInfo,
     ModelSizeTable,
+    assign_runtime_layer_units,
+    estimate_kv_cache,
+    inspect_gguf,
+    runtime_tensor_split_text,
     size_table_from_explicit,
     size_table_from_tensor_sizes,
-    inspect_gguf,
 )
 from layer_split import (
     COMPUTE_BUFFER_MIB,
@@ -39,12 +50,17 @@ from layer_split import (
     classify,
     safety_margin_mib,
 )
+from memory_accounting import (
+    CoordinatorMemoryAccount,
+    coordinator_memory_requirement,
+)
 
 MIB = 1024.0 * 1024.0
 SCHEMA_VERSION = 1
 
-# Same conservative estimator used by distributed.estimate_kv_mib when the
-# caller does not supply a measured/placement KV value.
+# Legacy approximate estimator retained only when GGUF KV metadata is absent
+# (or for explicit test size tables without metadata).  When GGUF metadata is
+# available, estimate_kv_cache() computes architecture-specific KV/state bytes.
 def estimate_kv_mib(ctx: int | None, approx_params: int | None = None) -> float:
     if ctx is None:
         return 0.0
@@ -203,6 +219,53 @@ def _splits_equivalent(left: Sequence[float], right: Sequence[float]) -> bool:
     )
 
 
+def _runtime_block_counts_for_compare(
+    split_values: Sequence[float],
+    n_layers: int | None,
+    include_output_layer: bool,
+    prediction_blocks: int = 0,
+) -> list[int] | None:
+    """Translate a tensor-split to repeating-block counts for comparison.
+
+    Corrected llama.cpp tensor-splits include the output-layer unit (sum
+    ``n_layers + 1`` for integer counts); legacy scheduler splits carry only
+    repeating layer counts (sum ``n_layers``) and are compared as-is.
+    """
+    if not include_output_layer or not n_layers or int(n_layers) <= 0:
+        return None
+    layers = int(n_layers)
+    extra = int(prediction_blocks) + (1 if include_output_layer else 0)
+    all_integers = all(float(part).is_integer() for part in split_values)
+    if all_integers:
+        total = int(sum(split_values))
+        if total == layers:
+            return [int(part) for part in split_values]
+        if extra <= 0:
+            return None
+        try:
+            allocation = assign_runtime_layer_units(
+                split_values,
+                layers,
+                include_output_layer=include_output_layer,
+                prediction_blocks=int(prediction_blocks),
+            )
+        except ValueError:
+            return None
+        return [int(count) for count in allocation.block_counts]
+    if extra <= 0:
+        return None
+    try:
+        allocation = assign_runtime_layer_units(
+            split_values,
+            layers,
+            include_output_layer=include_output_layer,
+            prediction_blocks=int(prediction_blocks),
+        )
+    except ValueError:
+        return None
+    return [int(count) for count in allocation.block_counts]
+
+
 def _row_split_value(row: Mapping[str, Any]) -> float | None:
     for key in ("split", "layers"):
         value = row.get(key)
@@ -244,8 +307,9 @@ def _resolve_model_sizes(
     other_bytes: int | None,
     allow_missing_model: bool,
     strict_data: bool,
-) -> tuple[ModelSizeTable | None, dict[str, Any]]:
+) -> tuple[ModelSizeTable | None, dict[str, Any], Any]:
     evidence: dict[str, Any] = {"source": None}
+    kv_context: Any = None
 
     def apply_overrides(table: ModelSizeTable) -> ModelSizeTable:
         return table.with_non_layer(
@@ -292,10 +356,16 @@ def _resolve_model_sizes(
             if isinstance(model_sizes, ModelSizeTable):
                 table = model_sizes
             elif isinstance(model_sizes, Mapping):
+                mapping_layer_bytes = model_sizes.get("layer_bytes")
+                mapping_layer_sizes = model_sizes.get("layer_sizes_mib")
+                if mapping_layer_bytes is not None:
+                    mapping_layer_sizes = None
+                elif mapping_layer_sizes is not None:
+                    mapping_layer_bytes = None
                 table = size_table_from_explicit(
-                    layer_bytes=model_sizes.get("layer_bytes"),
-                    layer_sizes_mib=model_sizes.get("layer_sizes_mib"),
-                    n_layers=model_sizes.get("n_layers") if not model_sizes.get("layer_bytes") and not model_sizes.get("layer_sizes_mib") else None,
+                    layer_bytes=mapping_layer_bytes,
+                    layer_sizes_mib=mapping_layer_sizes,
+                    n_layers=model_sizes.get("n_layers") if mapping_layer_bytes is None and mapping_layer_sizes is None else None,
                     embedding_bytes=int(model_sizes.get("embedding_bytes") or 0),
                     output_bytes=int(model_sizes.get("output_bytes") or 0),
                     norm_bytes=int(model_sizes.get("norm_bytes") or 0),
@@ -303,6 +373,11 @@ def _resolve_model_sizes(
                     moe=model_sizes.get("moe"),
                     architecture=model_sizes.get("architecture"),
                     expert_bytes=int(model_sizes.get("expert_bytes") or 0),
+                    prediction_bytes=int(model_sizes.get("prediction_bytes") or 0),
+                    prediction_layers=model_sizes.get("prediction_layers"),
+                    prediction_blocks=int(model_sizes.get("prediction_blocks") or 0),
+                    transformer_blocks=model_sizes.get("transformer_blocks"),
+                    source=str(model_sizes.get("source") or "explicit"),
                 )
             else:
                 raise TypeError("model_sizes must be ModelSizeTable or mapping")
@@ -324,12 +399,103 @@ def _resolve_model_sizes(
                     evidence={"gguf": dict(gguf_info)},
                 )
             try:
+                raw_pred_layers = gguf_info.get("prediction_layers") or ()
+                raw_pred_blocks = int(gguf_info.get("prediction_blocks") or 0)
+                raw_pred_bytes = int(gguf_info.get("prediction_bytes") or 0)
+                raw_layer_bytes = gguf_info.get("layer_bytes")
+                raw_layer_sizes_mib = gguf_info.get("layer_sizes_mib")
+                raw_transformer_blocks = gguf_info.get(
+                    "transformer_blocks",
+                    gguf_info.get("deployable_layer_count"),
+                )
+                raw_n_layers = gguf_info.get("n_layers")
+                expected_trunk_layers: int | None = None
+                if isinstance(raw_transformer_blocks, int) and not isinstance(
+                    raw_transformer_blocks, bool
+                ):
+                    expected_trunk_layers = int(raw_transformer_blocks)
+                elif (
+                    isinstance(raw_n_layers, int)
+                    and not isinstance(raw_n_layers, bool)
+                    and raw_pred_blocks > 0
+                ):
+                    expected_trunk_layers = max(0, int(raw_n_layers) - raw_pred_blocks)
+
+                def _split_prediction_layers(
+                    values: list[Any],
+                    *,
+                    scale: float = 1.0,
+                ) -> tuple[list[Any], int]:
+                    pred_indices = sorted(
+                        {
+                            int(index)
+                            for index in raw_pred_layers
+                            if 0 <= int(index) < len(values)
+                        }
+                    )
+                    if not pred_indices and raw_pred_blocks:
+                        count = min(raw_pred_blocks, len(values))
+                        pred_indices = list(
+                            range(len(values) - count, len(values))
+                        )
+                    pred_set = set(pred_indices)
+                    extracted = int(
+                        round(
+                            sum(float(values[index]) for index in pred_indices)
+                            * scale
+                        )
+                    )
+                    return (
+                        [
+                            value
+                            for index, value in enumerate(values)
+                            if index not in pred_set
+                        ],
+                        extracted,
+                    )
+
+                if raw_layer_bytes is not None:
+                    raw_layers = [int(value) for value in raw_layer_bytes]
+                    should_strip = bool(
+                        raw_pred_blocks
+                        and (
+                            expected_trunk_layers is None
+                            or len(raw_layers) > expected_trunk_layers
+                        )
+                    )
+                    if should_strip:
+                        raw_layers, calc_pred_bytes = _split_prediction_layers(
+                            raw_layers
+                        )
+                        if not raw_pred_bytes:
+                            raw_pred_bytes = calc_pred_bytes
+                        raw_layer_bytes = raw_layers
+                elif raw_layer_sizes_mib is not None:
+                    raw_layers_mib = [float(value) for value in raw_layer_sizes_mib]
+                    should_strip = bool(
+                        raw_pred_blocks
+                        and (
+                            expected_trunk_layers is None
+                            or len(raw_layers_mib) > expected_trunk_layers
+                        )
+                    )
+                    if should_strip:
+                        raw_layers_mib, calc_pred_bytes = _split_prediction_layers(
+                            raw_layers_mib, scale=MIB
+                        )
+                        if not raw_pred_bytes:
+                            raw_pred_bytes = calc_pred_bytes
+                        raw_layer_sizes_mib = raw_layers_mib
                 table = size_table_from_explicit(
-                    layer_bytes=gguf_info.get("layer_bytes"),
-                    layer_sizes_mib=gguf_info.get("layer_sizes_mib")
-                    if not gguf_info.get("layer_bytes")
+                    layer_bytes=raw_layer_bytes,
+                    layer_sizes_mib=raw_layer_sizes_mib
+                    if not raw_layer_bytes
                     else None,
-                    n_layers=gguf_info.get("n_layers"),
+                    n_layers=(
+                        gguf_info.get("n_layers")
+                        if not raw_layer_bytes and not raw_layer_sizes_mib
+                        else None
+                    ),
                     embedding_bytes=int(gguf_info.get("embedding_bytes") or 0),
                     output_bytes=int(gguf_info.get("output_bytes") or 0),
                     norm_bytes=int(gguf_info.get("norm_bytes") or 0),
@@ -338,6 +504,10 @@ def _resolve_model_sizes(
                     architecture=gguf_info.get("architecture"),
                     expert_bytes=int(sum(gguf_info.get("layer_expert_bytes") or [])),
                     source="gguf",
+                    prediction_bytes=raw_pred_bytes,
+                    prediction_layers=raw_pred_layers,
+                    prediction_blocks=raw_pred_blocks,
+                    transformer_blocks=gguf_info.get("transformer_blocks"),
                 )
             except (TypeError, ValueError) as exc:
                 raise AdmissionError(
@@ -346,6 +516,7 @@ def _resolve_model_sizes(
                     evidence={"gguf": dict(gguf_info)},
                 ) from exc
             table = apply_overrides(table)
+            kv_context = dict(gguf_info)
             evidence = {"source": "gguf", "sizes": table.as_dict()}
             info = None
         else:
@@ -373,6 +544,7 @@ def _resolve_model_sizes(
                     evidence={"gguf": info.as_dict()},
                 )
             table = apply_overrides(table)
+            kv_context = info
             evidence = {"source": "gguf", "sizes": table.as_dict(), "gguf": info.as_dict()}
     elif model_path is not None:
         path = Path(model_path)
@@ -382,7 +554,7 @@ def _resolve_model_sizes(
                     "source": "unavailable",
                     "path": str(path),
                     "reason": "model file not found (legacy compatibility mode)",
-                }
+                }, None
             raise AdmissionError(
                 f"Memory admission rejected launch: model file is unavailable: {path}",
                 code="model_unavailable",
@@ -412,10 +584,11 @@ def _resolve_model_sizes(
                 evidence={"gguf": info.as_dict()},
             )
         table = apply_overrides(table)
+        kv_context = info
         evidence = {"source": "gguf", "sizes": table.as_dict(), "gguf": info.as_dict()}
     else:
         if allow_missing_model:
-            return None, {"source": "unavailable", "reason": "no model path supplied"}
+            return None, {"source": "unavailable", "reason": "no model path supplied"}, None
         raise AdmissionError(
             "Memory admission rejected launch: model metadata is required "
             "(provide model_path, gguf_info, or explicit size table).",
@@ -428,7 +601,29 @@ def _resolve_model_sizes(
             code="invalid_model_sizes",
             evidence=evidence,
         )
-    return table, evidence
+    if kv_context is None:
+        if gguf_info is not None:
+            kv_context = gguf_info
+        elif model_path is not None:
+            candidate_path = Path(model_path)
+            if candidate_path.is_file():
+                info = inspect_gguf(candidate_path)
+                if not info.ok:
+                    raise AdmissionError(
+                        f"Memory admission rejected launch: invalid or malformed GGUF model "
+                        f"{str(candidate_path)!r}: {info.error}",
+                        code="invalid_gguf",
+                        evidence={"gguf": info.as_dict()},
+                    )
+                if strict_data and info.data_truncated:
+                    raise AdmissionError(
+                        f"Memory admission rejected launch: GGUF tensor payload is truncated "
+                        f"for {str(candidate_path)!r}",
+                        code="invalid_gguf",
+                        evidence={"gguf": info.as_dict()},
+                    )
+                kv_context = info
+    return table, evidence, kv_context
 
 
 def _resolve_device_rows(
@@ -508,6 +703,9 @@ def _resolve_command(
     tensor_split: Any,
     rpc: str | None,
     device_ids: Sequence[str] | None,
+    model_n_layers: int | None = None,
+    include_output_layer: bool = False,
+    prediction_blocks: int = 0,
 ) -> dict[str, Any]:
     command: dict[str, Any] = {
         "argv": [str(token) for token in argv] if argv is not None else None,
@@ -750,7 +948,19 @@ def _resolve_command(
             break
         row_split_values.append(value)
     if row_split_values:
-        if not _splits_equivalent(split_values, row_split_values):
+        row_match = _splits_equivalent(split_values, row_split_values)
+        if not row_match:
+            command_blocks = _runtime_block_counts_for_compare(
+                split_values,
+                model_n_layers,
+                include_output_layer,
+                prediction_blocks=prediction_blocks,
+            )
+            if command_blocks is not None:
+                row_match = _splits_equivalent(
+                    [float(value) for value in command_blocks], row_split_values
+                )
+        if not row_match:
             raise AdmissionError(
                 "Memory admission rejected launch: --tensor-split "
                 f"{command['tensor_split_text']} does not match placement split "
@@ -767,9 +977,28 @@ def _resolve_command(
             placement.get("tensor_split"), label="placement tensor_split"
         )
     if placement_split is not None:
-        if len(placement_split) != len(split_values) or not _splits_equivalent(
+        split_match = len(placement_split) == len(split_values) and _splits_equivalent(
             split_values, placement_split
-        ):
+        )
+        if not split_match and len(placement_split) == len(split_values):
+            command_blocks = _runtime_block_counts_for_compare(
+                split_values,
+                model_n_layers,
+                include_output_layer,
+                prediction_blocks=prediction_blocks,
+            )
+            placement_blocks = _runtime_block_counts_for_compare(
+                placement_split,
+                model_n_layers,
+                include_output_layer,
+                prediction_blocks=prediction_blocks,
+            )
+            if command_blocks is not None and placement_blocks is not None:
+                split_match = _splits_equivalent(
+                    [float(value) for value in command_blocks],
+                    [float(value) for value in placement_blocks],
+                )
+        if not split_match:
             raise AdmissionError(
                 "Memory admission rejected launch: --tensor-split "
                 f"{command['tensor_split_text']} does not match placement tensor_split "
@@ -789,7 +1018,9 @@ def _resolve_layer_ranges(
     *,
     n_layers: int | None,
     placement: Mapping[str, Any] | None,
-) -> tuple[list[tuple[int, int]], int, str]:
+    include_output_layer: bool = False,
+    prediction_blocks: int = 0,
+) -> tuple[list[tuple[int, int]], int, str, dict[str, Any]]:
     explicit_ranges = [_row_layer_range(row) for row in rows]
     has_any_range = any(item is not None for item in explicit_ranges)
     if has_any_range and not all(item is not None for item in explicit_ranges):
@@ -797,6 +1028,34 @@ def _resolve_layer_ranges(
             "Memory admission rejected launch: only some device rows have layer_range.",
             code="invalid_layer_placement",
         )
+
+    all_integers = all(float(part).is_integer() for part in split_values)
+    integer_split_sum = int(sum(split_values)) if all_integers else None
+    extra_units = int(prediction_blocks) + (1 if include_output_layer else 0)
+    split_uses_runtime_units = bool(
+        n_layers is not None
+        and int(n_layers) > 0
+        and extra_units > 0
+    )
+    split_is_legacy = bool(
+        split_uses_runtime_units
+        and all_integers
+        and integer_split_sum == int(n_layers)
+    )
+    runtime_alloc = None
+    if split_uses_runtime_units and not split_is_legacy:
+        try:
+            runtime_alloc = assign_runtime_layer_units(
+                split_values,
+                int(n_layers),
+                include_output_layer=bool(include_output_layer),
+                prediction_blocks=int(prediction_blocks),
+            )
+        except ValueError as exc:
+            raise AdmissionError(
+                f"Memory admission rejected launch: invalid tensor split {list(split_values)}: {exc}",
+                code="invalid_layer_placement",
+            ) from exc
 
     if has_any_range:
         ranges = [item for item in explicit_ranges if item is not None]
@@ -837,7 +1096,15 @@ def _resolve_layer_ranges(
                 if placement and placement.get("n_layers"):
                     n_layers = int(placement.get("n_layers"))
                 else:
-                    return [], 0, "unavailable"
+                    return [], 0, "unavailable", {
+                        "include_output_layer": False,
+                        "runtime_layer_units": None,
+                        "legacy_output_unit_unadjusted": False,
+                        "expected_runtime_tensor_split": None,
+                        "output_device": None,
+                        "runtime_block_counts": None,
+                        "runtime_unit_counts": None,
+                    }
             n = int(n_layers)
             if len(rows) > n:
                 raise AdmissionError(
@@ -845,8 +1112,15 @@ def _resolve_layer_ranges(
                     f"devices for only {n} model layer(s).",
                     code="impossible_placement",
                 )
-            all_integers = all(float(part).is_integer() for part in split_values)
-            if all_integers and int(sum(split_values)) == n and all(
+            if split_uses_runtime_units and runtime_alloc is not None:
+                counts = [int(count) for count in runtime_alloc.block_counts]
+                if any(count <= 0 for count in counts) or sum(counts) != n:
+                    counts = []
+            elif split_is_legacy:
+                counts = [int(part) for part in split_values]
+                if any(count <= 0 for count in counts) or sum(counts) != n:
+                    counts = []
+            elif all_integers and int(sum(split_values)) == n and all(
                 int(part) > 0 for part in split_values
             ):
                 counts = [int(part) for part in split_values]
@@ -927,22 +1201,100 @@ def _resolve_layer_ranges(
                     f"{declared_layers} does not match layer_range {[start, end]}.",
                     code="invalid_layer_placement",
                 )
+    range_counts = [end - start for start, end in ranges]
     if source == "layer_range":
         # If split values are integer assignments, they should match layer
         # counts too rather than silently allocating different tensors.
-        integer_splits = [int(part) for part in split_values] if all(
-            float(part).is_integer() for part in split_values
-        ) else None
+        integer_splits = [int(part) for part in split_values] if all_integers else None
         if integer_splits is not None:
-            counts = [end - start for start, end in ranges]
-            if not _splits_equivalent([float(v) for v in integer_splits], [float(v) for v in counts]):
+            if (
+                split_uses_runtime_units
+                and not split_is_legacy
+                and runtime_alloc is not None
+            ):
+                if [int(count) for count in runtime_alloc.block_counts] != range_counts:
+                    raise AdmissionError(
+                        "Memory admission rejected launch: runtime tensor split "
+                        f"{integer_splits} (including output/prediction units) assigns "
+                        f"block counts {list(runtime_alloc.block_counts)} but layer "
+                        f"ranges declare {range_counts}.",
+                        code="invalid_layer_placement",
+                    )
+            elif split_is_legacy:
+                if not _splits_equivalent(
+                    [float(v) for v in integer_splits],
+                    [float(v) for v in range_counts],
+                ):
+                    raise AdmissionError(
+                        "Memory admission rejected launch: integer tensor split "
+                        f"{integer_splits} disagrees with layer ranges {range_counts}.",
+                        code="invalid_layer_placement",
+                    )
+            elif not _splits_equivalent(
+                [float(v) for v in integer_splits],
+                [float(v) for v in range_counts],
+            ):
                 raise AdmissionError(
                     "Memory admission rejected launch: integer tensor split "
-                    f"{integer_splits} disagrees with layer ranges {counts}.",
+                    f"{integer_splits} disagrees with layer ranges {range_counts}.",
                     code="invalid_layer_placement",
                 )
-    return ranges, range_total, source
+        elif split_uses_runtime_units and runtime_alloc is not None:
+            if [int(count) for count in runtime_alloc.block_counts] != range_counts:
+                raise AdmissionError(
+                    "Memory admission rejected launch: runtime tensor split "
+                    f"{list(split_values)} assigns block counts "
+                    f"{list(runtime_alloc.block_counts)} but layer ranges declare "
+                    f"{range_counts}.",
+                    code="invalid_layer_placement",
+                )
 
+    if split_uses_runtime_units and runtime_alloc is not None and not split_is_legacy:
+        output_device = runtime_alloc.output_device
+        prediction_devices = list(runtime_alloc.prediction_devices)
+        runtime_block_counts = [int(count) for count in runtime_alloc.block_counts]
+        runtime_unit_counts = [int(count) for count in runtime_alloc.unit_counts]
+    elif split_uses_runtime_units and rows:
+        output_device = len(rows) - 1 if include_output_layer else None
+        prediction_devices = (
+            [len(rows) - 1] * int(prediction_blocks)
+            if int(prediction_blocks) > 0
+            else []
+        )
+        runtime_block_counts = range_counts
+        runtime_unit_counts = None
+    else:
+        output_device = None
+        prediction_devices = []
+        runtime_block_counts = range_counts
+        runtime_unit_counts = None
+
+    runtime_layer_units = (
+        int(n_layers) + extra_units
+        if n_layers is not None and int(n_layers) > 0 and extra_units > 0
+        else (int(n_layers) if n_layers is not None and int(n_layers) > 0 else None)
+    )
+    split_meta = {
+        "include_output_layer": bool(include_output_layer),
+        "prediction_blocks": int(prediction_blocks),
+        "runtime_layer_units": runtime_layer_units,
+        "total_units": runtime_layer_units,
+        "legacy_output_unit_unadjusted": bool(split_is_legacy),
+        "expected_runtime_tensor_split": (
+            runtime_tensor_split_text(
+                range_counts,
+                include_output_layer=include_output_layer,
+                prediction_blocks=int(prediction_blocks),
+            )
+            if extra_units > 0 and range_counts
+            else ",".join(str(count) for count in range_counts)
+        ),
+        "output_device": output_device,
+        "prediction_devices": prediction_devices,
+        "runtime_block_counts": runtime_block_counts,
+        "runtime_unit_counts": runtime_unit_counts,
+    }
+    return ranges, range_total, source, split_meta
 
 def _resolve_reserve_settings(
     *,
@@ -1190,6 +1542,17 @@ def validate_launch_admission(
     rpc_overhead_mib: float | None = None,
     allow_missing_model: bool = False,
     strict_data: bool = True,
+    coordinator_memory: Mapping[str, Any] | None = None,
+    coordinator_available_mib: float | None = None,
+    coordinator_reserve_mib: float | None = None,
+    coordinator_os_reserve_mib: float | None = None,
+    coordinator_compute_output_buffers_mib: float | None = None,
+    coordinator_buffers_mib: float | None = None,
+    coordinator_output_buffers_mib: float | None = None,
+    coordinator_total_mib: float | None = None,
+    coordinator_source: str = "",
+    embedding_placement: str = "coordinator",
+    load_mtp: bool | None = None,
 ) -> dict[str, Any]:
     """Validate final launch command/placement before spawning llama-server.
 
@@ -1216,7 +1579,15 @@ def validate_launch_admission(
         if tensor_sizes is None and placement.get("tensor_sizes") is not None:
             tensor_sizes = placement.get("tensor_sizes")
 
-    model_table, model_evidence = _resolve_model_sizes(
+    embedding_mode = str(embedding_placement or "coordinator").strip().lower()
+    if embedding_mode not in {"coordinator", "first_device"}:
+        raise AdmissionError(
+            f"invalid embedding_placement {embedding_placement!r} "
+            "(expected 'coordinator' or 'first_device')",
+            code="invalid_admission_input",
+        )
+    embedding_on_coordinator = embedding_mode == "coordinator"
+    model_table, model_evidence, kv_context = _resolve_model_sizes(
         model_path=model_path,
         gguf_info=gguf_info,
         model_sizes=model_sizes,
@@ -1231,6 +1602,22 @@ def validate_launch_admission(
         allow_missing_model=allow_missing_model,
         strict_data=strict_data,
     )
+    include_output_layer = bool(
+        model_table is not None
+        and model_table.n_layers > 0
+        and (model_table.output_bytes > 0 or kv_context is not None)
+    )
+    prediction_blocks = (
+        int(model_table.prediction_blocks or 0) if model_table is not None else 0
+    )
+    prediction_bytes = int(model_table.prediction_bytes or 0) if model_table is not None else 0
+    prediction_mib = prediction_bytes / MIB
+    if load_mtp is not None:
+        load_mtp_flag = bool(load_mtp)
+    elif isinstance(placement, Mapping) and placement.get("load_mtp") is not None:
+        load_mtp_flag = bool(placement.get("load_mtp"))
+    else:
+        load_mtp_flag = False
 
     command_info = _resolve_command(
         argv=argv_obj,
@@ -1239,6 +1626,11 @@ def validate_launch_admission(
         tensor_split=tensor_split,
         rpc=rpc,
         device_ids=device_ids,
+        model_n_layers=(
+            model_table.n_layers if model_table is not None and model_table.n_layers > 0 else None
+        ),
+        include_output_layer=include_output_layer,
+        prediction_blocks=prediction_blocks,
     )
     split_values = command_info["tensor_split_values"]
 
@@ -1249,14 +1641,23 @@ def validate_launch_admission(
         raw_n = placement.get("n_layers")
         if isinstance(raw_n, int) and not isinstance(raw_n, bool) and raw_n > 0:
             expected_n_layers = raw_n
-    ranges, range_total, range_source = _resolve_layer_ranges(
+    ranges, range_total, range_source, split_meta = _resolve_layer_ranges(
         rows,
         split_values,
         n_layers=expected_n_layers,
         placement=placement,
+        include_output_layer=include_output_layer,
+        prediction_blocks=prediction_blocks,
     )
     command_info["layer_ranges"] = [list(item) for item in ranges]
     command_info["layer_range_source"] = range_source
+    command_info["runtime_split"] = dict(split_meta)
+    command_info["legacy_output_unit_unadjusted"] = bool(
+        split_meta.get("legacy_output_unit_unadjusted")
+    )
+    command_info["expected_runtime_tensor_split"] = split_meta.get(
+        "expected_runtime_tensor_split"
+    )
 
     # Structural admission still applies when model metadata is unavailable
     # (legacy placeholder paths in unit tests).
@@ -1304,16 +1705,34 @@ def validate_launch_admission(
             evidence={"ranges": [list(item) for item in ranges], "n_layers": n_layers},
         )
 
-    # Assign non-layer tensors deterministically: embedding to first slot,
-    # output/global norm/other to last slot (single slot gets all).
+    # llama.cpp loads token embeddings into coordinator CPU_Mapped memory, not
+    # onto the first RPC device.  Output/norm/other non-block weights follow the
+    # runtime output-layer unit device (last device for standard splits).
+    output_slot_raw = split_meta.get("output_device")
+    output_slot: int | None = None
+    if (
+        isinstance(output_slot_raw, int)
+        and not isinstance(output_slot_raw, bool)
+        and 0 <= output_slot_raw < len(rows)
+    ):
+        output_slot = output_slot_raw
+    elif rows:
+        output_slot = len(rows) - 1
     non_layer_by_slot: list[int] = [0 for _ in rows]
+    coordinator_mapped_bytes = 0
     if rows:
-        non_layer_by_slot[0] += model_table.embedding_bytes
-        non_layer_by_slot[-1] += (
-            model_table.output_bytes
-            + model_table.norm_bytes
-            + model_table.other_bytes
-        )
+        if embedding_on_coordinator:
+            coordinator_mapped_bytes = int(model_table.embedding_bytes)
+        else:
+            non_layer_by_slot[0] += int(model_table.embedding_bytes)
+        if output_slot is not None:
+            non_layer_by_slot[output_slot] += (
+                model_table.output_bytes
+                + model_table.norm_bytes
+                + model_table.other_bytes
+            )
+    else:
+        coordinator_mapped_bytes = int(model_table.embedding_bytes)
 
     requested_bytes_by_slot: list[int] = []
     layer_requested_by_slot: list[int] = []
@@ -1324,21 +1743,101 @@ def validate_launch_admission(
         layer_requested_by_slot.append(layer_part)
         requested_bytes_by_slot.append(requested)
         total_requested += requested
-    if total_requested != model_table.total_bytes:
+    if (
+        total_requested + coordinator_mapped_bytes + prediction_bytes
+        != model_table.total_bytes
+    ):
         raise AdmissionError(
-            "Memory admission internal consistency failure: assigned weights "
-            f"{total_requested} bytes do not equal model total {model_table.total_bytes}.",
+            "Memory admission internal consistency failure: assigned RPC weights "
+            f"{total_requested} + coordinator mapped {coordinator_mapped_bytes} + "
+            f"prediction/MTP {prediction_bytes} bytes do not equal model total "
+            f"{model_table.total_bytes}.",
             code="admission_internal_error",
         )
 
-    resolved_kv = kv_mib
-    if resolved_kv is None and isinstance(placement, Mapping) and placement.get("kv_mib") is not None:
-        try:
-            resolved_kv = float(placement.get("kv_mib"))
-        except (TypeError, ValueError):
-            resolved_kv = None
+    if ctx is not None and (
+        isinstance(ctx, bool) or not isinstance(ctx, int) or ctx < 0
+    ):
+        raise AdmissionError(
+            f"invalid ctx value: {ctx!r}", code="invalid_admission_input"
+        )
+    resolved_kv: Any = None
+    kv_source = ""
+    kv_estimate_obj = None
+    metadata_missing = False
+    if kv_context is not None and ctx is not None:
+        kv_estimate_obj = estimate_kv_cache(kv_context, ctx)
+        if kv_estimate_obj.ok:
+            # Authoritative GGUF metadata always wins over stale placement /
+            # caller placeholders (e.g. 896/2240 MiB estimates).
+            resolved_kv = kv_estimate_obj.total_mib
+            kv_source = "gguf_metadata"
+        elif kv_estimate_obj.reason == "malformed_metadata":
+            raise AdmissionError(
+                "Memory admission rejected launch: malformed GGUF KV metadata: "
+                f"{kv_estimate_obj.error}",
+                code="invalid_kv_metadata",
+                evidence={
+                    "model": model_evidence,
+                    "kv_estimate": kv_estimate_obj.as_dict(),
+                },
+            )
+        elif kv_estimate_obj.reason == "invalid_context":
+            raise AdmissionError(
+                f"invalid ctx value: {ctx!r}", code="invalid_admission_input"
+            )
+        elif kv_estimate_obj.reason == "invalid_arguments":
+            raise AdmissionError(
+                f"invalid KV estimate arguments: {kv_estimate_obj.error}",
+                code="invalid_admission_input",
+            )
+        elif kv_estimate_obj.hybrid:
+            if kv_mib is None:
+                # Hybrid/recurrent architectures (Qwen3.5) must not fall back
+                # to a fabricated proportional placeholder from incomplete
+                # metadata; require explicit kv_mib or complete metadata.
+                raise AdmissionError(
+                    "Memory admission rejected launch: cannot estimate KV/state "
+                    "cache for hybrid architecture "
+                    f"{kv_estimate_obj.architecture or 'unknown'} from incomplete "
+                    f"GGUF metadata: {kv_estimate_obj.error}. Supply kv_mib or "
+                    "complete GGUF KV/SSM metadata.",
+                    code="invalid_kv_metadata",
+                    evidence={
+                        "model": model_evidence,
+                        "kv_estimate": kv_estimate_obj.as_dict(),
+                    },
+                )
+            resolved_kv = kv_mib
+            kv_source = "explicit"
+        else:
+            metadata_missing = True
     if resolved_kv is None:
-        resolved_kv = estimate_kv_mib(ctx, approx_params)
+        candidate = kv_mib
+        candidate_source = "explicit"
+        if (
+            candidate is None
+            and isinstance(placement, Mapping)
+            and placement.get("kv_mib") is not None
+        ):
+            candidate = placement.get("kv_mib")
+            candidate_source = "placement"
+        if candidate is not None:
+            try:
+                resolved_kv = float(candidate)
+            except (TypeError, ValueError) as exc:
+                raise AdmissionError(
+                    f"invalid kv_mib value: {candidate!r}",
+                    code="invalid_admission_input",
+                ) from exc
+            kv_source = candidate_source
+        elif metadata_missing or kv_context is None or ctx is None:
+            resolved_kv = estimate_kv_mib(ctx, approx_params)
+            kv_source = "legacy_fallback" if ctx is not None else "none"
+        else:
+            # Metadata was evaluated but produced no usable value.
+            resolved_kv = estimate_kv_mib(ctx, approx_params)
+            kv_source = "legacy_fallback" if ctx is not None else "none"
     if not math.isfinite(float(resolved_kv)) or float(resolved_kv) < 0:
         raise AdmissionError(
             f"invalid kv_mib value: {resolved_kv!r}", code="invalid_admission_input"
@@ -1354,6 +1853,121 @@ def validate_launch_admission(
     rpc_reserve = float(settings["rpc_overhead_mib"])
     n_rows = len(rows)
     kv_per_row = kv_total / n_rows if n_rows else 0.0
+
+    # Coordinator-local memory accounting: CPU_Mapped embedding weights plus
+    # OS/worker reserve and compute/output buffers.  These are never charged to
+    # RPC devices; when coordinator memory evidence is supplied admission fails
+    # closed if it is insufficient.
+    coord_mapping: dict[str, Any] = {}
+    if isinstance(coordinator_memory, Mapping):
+        coord_mapping.update(dict(coordinator_memory))
+    elif (
+        isinstance(placement, Mapping)
+        and isinstance(placement.get("coordinator_memory"), Mapping)
+    ):
+        coord_mapping.update(dict(placement.get("coordinator_memory")))
+
+    def _coord_input(param_value: Any, *keys: str) -> Any:
+        if param_value is not None:
+            return param_value
+        for key in keys:
+            if key in coord_mapping and coord_mapping.get(key) is not None:
+                return coord_mapping.get(key)
+        if isinstance(placement, Mapping):
+            for key in keys:
+                if placement.get(key) is not None:
+                    return placement.get(key)
+        return None
+
+    coord_available = _coord_input(
+        coordinator_available_mib,
+        "available_mib",
+        "free_mib",
+        "memory_available_mib",
+    )
+    coord_total = _coord_input(coordinator_total_mib, "total_mib")
+    coord_os_reserve = _coord_input(
+        coordinator_os_reserve_mib,
+        "os_reserve_mib",
+        "os_worker_reserve_mib",
+    )
+    coord_reserve = _coord_input(
+        coordinator_reserve_mib,
+        "reserve_mib",
+        "coordinator_reserve_mib",
+    )
+    coord_combined = _coord_input(
+        coordinator_compute_output_buffers_mib,
+        "compute_output_buffers_mib",
+    )
+    coord_compute = _coord_input(coordinator_buffers_mib, "compute_buffers_mib")
+    coord_output = _coord_input(coordinator_output_buffers_mib, "output_buffers_mib")
+    coord_source = (
+        coordinator_source
+        or coord_mapping.get("source")
+        or (
+            placement.get("coordinator_memory_source")
+            if isinstance(placement, Mapping)
+            else None
+        )
+        or ""
+    )
+    coord_inputs_present = bool(coord_mapping) or any(
+        value is not None
+        for value in (
+            coord_available,
+            coord_total,
+            coord_os_reserve,
+            coord_reserve,
+            coord_combined,
+            coord_compute,
+            coord_output,
+        )
+    )
+    coordinator_account: CoordinatorMemoryAccount | None = None
+    coord_mapped_mib = float(coordinator_mapped_bytes) / MIB
+    coord_draft_mib = prediction_mib if load_mtp_flag else 0.0
+    if coord_mapped_mib > 0 or coord_draft_mib > 0 or coord_inputs_present:
+        try:
+            if coord_combined is not None:
+                coordinator_account = coordinator_memory_requirement(
+                    coord_mapped_mib,
+                    available_mib=coord_available,
+                    total_mib=coord_total,
+                    os_reserve_mib=coord_os_reserve,
+                    reserve_mib=coord_reserve,
+                    compute_output_buffers_mib=coord_combined,
+                    source=str(coord_source or ""),
+                    draft_model_mib=coord_draft_mib,
+                )
+            elif coord_compute is not None or coord_output is not None:
+                coordinator_account = coordinator_memory_requirement(
+                    coord_mapped_mib,
+                    available_mib=coord_available,
+                    total_mib=coord_total,
+                    os_reserve_mib=coord_os_reserve,
+                    reserve_mib=coord_reserve,
+                    compute_buffers_mib=coord_compute,
+                    output_buffers_mib=coord_output,
+                    source=str(coord_source or ""),
+                    draft_model_mib=coord_draft_mib,
+                )
+            else:
+                coordinator_account = coordinator_memory_requirement(
+                    coord_mapped_mib,
+                    available_mib=coord_available,
+                    total_mib=coord_total,
+                    os_reserve_mib=coord_os_reserve,
+                    reserve_mib=coord_reserve,
+                    compute_output_buffers_mib=compute_reserve,
+                    source=str(coord_source or ""),
+                    draft_model_mib=coord_draft_mib,
+                )
+        except (TypeError, ValueError) as exc:
+            raise AdmissionError(
+                f"invalid coordinator memory evidence: {exc}",
+                code="invalid_admission_input",
+            ) from exc
 
     seen_pc = 0
     device_records: list[dict[str, Any]] = []
@@ -1631,6 +2245,82 @@ def validate_launch_admission(
             }
         )
 
+    if (
+        coordinator_account is not None
+        and coordinator_account.capacity_checked
+        and not coordinator_account.fits
+    ):
+        coord_deficit = coordinator_account.deficit_mib
+        coord_usable = max(
+            0.0,
+            float(coordinator_account.available_mib or 0.0)
+            - coordinator_account.reserves_total_mib,
+        )
+        coord_deficit_row = {
+            "device_id": "coordinator",
+            "runtime_device_id": "coordinator",
+            "device_key": "coordinator",
+            "placement_index": None,
+            "endpoint": "coordinator",
+            "kind": "coordinator",
+            "shared_group": "coordinator",
+            "layer_range": None,
+            "layers": 0,
+            "available_mib": round(float(coordinator_account.available_mib or 0.0), 2),
+            "free_mib": round(float(coordinator_account.available_mib or 0.0), 2),
+            "total_mib": (
+                round(float(coordinator_account.total_mib), 2)
+                if coordinator_account.total_mib is not None
+                else None
+            ),
+            "usable_mib": round(coord_usable, 2),
+            "requested_mib": round(
+                coordinator_account.mapped_model_mib + coordinator_account.draft_model_mib,
+                2,
+            ),
+            "layer_requested_mib": round(
+                coordinator_account.mapped_model_mib + coordinator_account.draft_model_mib,
+                2,
+            ),
+            "non_layer_requested_mib": 0.0,
+            "deficit_mib": round(coord_deficit, 2),
+            "requested_bytes": int(coordinator_mapped_bytes),
+            "budget_source": "coordinator_memory",
+            "reserves_mib": {
+                "safety_reserve_mib": round(coordinator_account.os_reserve_mib, 2),
+                "kv_reserve_mib": 0.0,
+                "compute_buffers_mib": round(
+                    coordinator_account.compute_output_buffers_mib, 2
+                ),
+                "rpc_overhead_mib": 0.0,
+                "reserves_total_mib": round(
+                    coordinator_account.reserves_total_mib, 2
+                ),
+            },
+            "suggested_reduction": {
+                "deficit_mib": int(math.ceil(max(0.0, coord_deficit))),
+                "message": (
+                    f"free at least {int(math.ceil(max(0.0, coord_deficit)))} MiB on "
+                    "the coordinator or reduce mapped model weights/coordinator reserve"
+                ),
+            },
+        }
+        deficits.append(coord_deficit_row)
+
+    coordinator_evidence = (
+        coordinator_account.as_dict() if coordinator_account is not None else None
+    )
+    prediction_evidence = {
+        "bytes": prediction_bytes,
+        "mib": round(prediction_mib, 3),
+        "blocks": prediction_blocks,
+        "layers": [int(layer) for layer in (model_table.prediction_layers or ())],
+        "loaded": bool(load_mtp_flag),
+        "memory_target": (
+            "coordinator_draft" if load_mtp_flag else "excluded_unused"
+        ),
+        "charged_to_rpc": False,
+    }
     evidence: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
         "model": model_evidence,
@@ -1638,10 +2328,19 @@ def validate_launch_admission(
         "devices": device_evidence,
         "shared_groups": group_evidence,
         "kv_mib": round(kv_total, 3),
+        "kv_source": kv_source,
+        "kv_cache": (
+            kv_estimate_obj.as_dict() if kv_estimate_obj is not None else None
+        ),
+        "coordinator": coordinator_evidence,
+        "prediction": prediction_evidence,
         "totals": {
             "model_bytes": model_table.total_bytes,
             "model_mib": round(model_table.total_mib, 3),
             "requested_mib": round(total_requested / MIB, 3),
+            "rpc_requested_mib": round(total_requested / MIB, 3),
+            "coordinator_mapped_mib": round(coordinator_mapped_bytes / MIB, 3),
+            "prediction_mib": round(prediction_mib, 3),
             "usable_mib": round(sum(float(r["usable_mib"]) for r in device_evidence), 3),
             "deficit_mib": round(
                 sum(float(row.get("deficit_mib") or 0) for row in deficits), 3
@@ -1680,6 +2379,12 @@ def validate_launch_admission(
         "devices": device_evidence,
         "shared_groups": group_evidence,
         "kv_mib": round(kv_total, 3),
+        "kv_source": kv_source,
+        "kv_cache": (
+            kv_estimate_obj.as_dict() if kv_estimate_obj is not None else None
+        ),
+        "coordinator": coordinator_evidence,
+        "prediction": prediction_evidence,
         "totals": evidence["totals"],
     }
 

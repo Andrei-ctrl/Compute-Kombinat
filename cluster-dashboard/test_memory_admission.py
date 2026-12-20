@@ -69,16 +69,20 @@ class MemoryAdmissionTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["code"], "admitted")
         first, second = result["devices"]
-        # Embedding goes to the first slot, output/norm to the last slot.
+        # Embedding is coordinator CPU_Mapped memory, not first-slot RPC
+        # budget; output/norm stay with the last RPC slot.
         self.assertAlmostEqual(first["layer_requested_mib"], 16.0, places=2)
-        self.assertAlmostEqual(first["non_layer_requested_mib"], 2.0, places=2)
-        self.assertAlmostEqual(first["requested_mib"], 18.0, places=2)
+        self.assertAlmostEqual(first["non_layer_requested_mib"], 0.0, places=2)
+        self.assertAlmostEqual(first["requested_mib"], 16.0, places=2)
         self.assertAlmostEqual(second["layer_requested_mib"], 16.0, places=2)
         self.assertAlmostEqual(second["non_layer_requested_mib"], 4.0, places=2)
         self.assertAlmostEqual(second["requested_mib"], 20.0, places=2)
         self.assertTrue(first["fits"])
         self.assertTrue(second["fits"])
         self.assertEqual(result["totals"]["model_bytes"], 38 * 1024 * 1024)
+        self.assertAlmostEqual(result["totals"]["coordinator_mapped_mib"], 2.0, places=2)
+        self.assertAlmostEqual(result["totals"]["rpc_requested_mib"], 36.0, places=2)
+        self.assertAlmostEqual(result["coordinator"]["coordinator_mapped_mib"], 2.0, places=2)
         self.assertEqual(result["kv_mib"], 32.0)
 
     def test_recorded_qwen35_like_deficit_rejected_with_structured_error(self):
@@ -460,7 +464,10 @@ class MemoryAdmissionTests(unittest.TestCase):
         )
         self.assertTrue(result["ok"])
         self.assertEqual(result["model"]["source"], "explicit_tensor_table")
-        self.assertAlmostEqual(result["devices"][0]["requested_mib"], 4.0, places=3)
+        # 4 MiB total = 3 MiB layer + 0.5 MiB output + 0.5 MiB embedding;
+        # embedding is coordinator mapped, so RPC request is 3.5 MiB.
+        self.assertAlmostEqual(result["devices"][0]["requested_mib"], 3.5, places=3)
+        self.assertAlmostEqual(result["coordinator"]["coordinator_mapped_mib"], 0.5, places=3)
 
     def test_missing_memory_evidence_fails_closed(self):
         rows = [

@@ -7,6 +7,7 @@ import base64
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+import copy
 import io
 import json
 import hmac
@@ -143,6 +144,7 @@ from distributed import (  # noqa: E402
     inference_active_count,
     inspect_model_metadata,
     list_gguf_models,
+    load_diagnostics as last_load_diagnostics,
     llama_base_url,
     load_model as load_llama_model,
     note_inference_failure,
@@ -371,6 +373,15 @@ def _request_id_from_body(data: dict) -> str:
             and len(cleaned) <= 80
             and all(ch.isalnum() or ch in "._:-" for ch in cleaned)
         ):
+            try:
+                existing = DEPLOYMENT_HISTORY.get(cleaned)
+            except Exception:  # noqa: BLE001 - history must not block deploy
+                existing = None
+            if existing is not None:
+                # Never overwrite an earlier deployment/failure record when a
+                # caller reuses a historical request id. Preserve it and start
+                # a fresh diagnostic history entry.
+                return _new_request_id()
             return cleaned
     return _new_request_id()
 
@@ -631,6 +642,35 @@ def memory_status() -> tuple[int, int]:
     stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
     ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat))
     return int(stat.ullTotalPhys), int(stat.ullAvailPhys)
+
+
+def _coordinator_memory_evidence(total_bytes: int, available_bytes: int) -> dict | None:
+    try:
+        total_mib = float(total_bytes) / (1024.0 * 1024.0)
+        available_mib = float(available_bytes) / (1024.0 * 1024.0)
+    except (TypeError, ValueError):
+        return None
+    if total_mib <= 0 and available_mib <= 0:
+        return None
+    return {
+        "available_mib": round(max(0.0, available_mib), 3),
+        "total_mib": round(max(0.0, total_mib), 3),
+        "source": "os_memory_status",
+    }
+
+
+def _current_coordinator_memory() -> dict | None:
+    with _lock:
+        state = _cache.get("state")
+    if isinstance(state, Mapping):
+        cached = state.get("coordinator_memory")
+        if isinstance(cached, Mapping) and cached:
+            return dict(cached)
+    try:
+        total, available = memory_status()
+    except Exception:  # noqa: BLE001 - coordinator evidence is optional
+        return None
+    return _coordinator_memory_evidence(total, available)
 
 
 def port_open(host: str, port: int, timeout: float = 1.2) -> bool:
@@ -2346,6 +2386,7 @@ def _preview_for_state(
         if auto_distribute is not None
         else bool(state_map.get("auto_distribute", True))
     )
+    state_coordinator_memory = state_map.get("coordinator_memory")
     preview = build_placement_preview(
         model_id,
         rpc_devices=rpc_devices,
@@ -2354,6 +2395,11 @@ def _preview_for_state(
         mode=resolved_mode,
         ctx=resolved_ctx,
         auto_distribute=resolved_auto,
+        coordinator_memory=(
+            state_coordinator_memory
+            if isinstance(state_coordinator_memory, Mapping)
+            else None
+        ),
     )
     if isinstance(preview, dict):
         excluded = list(preview.get("excluded") or [])
@@ -3083,7 +3129,9 @@ def _correct_pool_kinds_in_rows(rows: object) -> None:
         endpoint = row.get("endpoint")
         if row.get("kind"):
             row["kind"] = _correct_pool_kind(endpoint, str(row["kind"]))
-        elif endpoint and (_server_owned_endpoint(endpoint) or _pc_owned_endpoint(endpoint)):
+        elif endpoint:
+            # Always provide a fallback kind. Unconfigured endpoints honestly
+            # become extra-* pools instead of leaking a missing kind to the UI.
             row["kind"] = _infer_pool_kind(endpoint, row.get("total_mib"))
 
 
@@ -4002,6 +4050,7 @@ def build_state(*, refresh_scope: str = "all") -> dict:
     if active_ctx.get("active"):
         online_endpoints |= set(active_ctx.get("endpoints") or [])
     model_mib = _model_size_mib(schedule_model)
+    coordinator_memory = _coordinator_memory_evidence(local_total, local_free)
     available_for_model_bytes: int | None = None
     excluded_devices: list[dict] = []
     schedule_plan: dict | None = None
@@ -4017,6 +4066,7 @@ def build_state(*, refresh_scope: str = "all") -> dict:
             mode=schedule_mode,
             ctx=schedule_ctx,
             auto_distribute=auto_distribute,
+            coordinator_memory=coordinator_memory,
         )
         candidate_plan = placement_preview.get("plan")
         schedule_plan = candidate_plan if isinstance(candidate_plan, dict) else None
@@ -4245,10 +4295,23 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         kv_preview = float((schedule_plan or {}).get("kv_mib") or 64.0)
     except (TypeError, ValueError):
         kv_preview = 64.0
-    if isinstance(schedule_plan, dict) and schedule_plan.get("weight_mib") is not None:
-        model_weight_mib: float | None = float(schedule_plan["weight_mib"])
+    plan_for_accounting = schedule_plan if isinstance(schedule_plan, dict) else {}
+    if plan_for_accounting.get("total_weight_mib") is not None:
+        model_weight_mib: float | None = float(plan_for_accounting["total_weight_mib"])
+    elif plan_for_accounting.get("weight_mib") is not None:
+        model_weight_mib = float(plan_for_accounting["weight_mib"])
     else:
         model_weight_mib = model_mib
+    plan_model_sizes = plan_for_accounting.get("model_sizes")
+    if not isinstance(plan_model_sizes, Mapping):
+        plan_model_sizes = None
+    coordinator_mapped_mib = 0.0
+    try:
+        coordinator_mapped_mib = float(
+            plan_for_accounting.get("coordinator_mapped_mib") or 0.0
+        )
+    except (TypeError, ValueError):
+        coordinator_mapped_mib = 0.0
     handshake_failed_eps = {
         str(row["endpoint"])
         for row in workers_status
@@ -4261,15 +4324,28 @@ def build_state(*, refresh_scope: str = "all") -> dict:
             for endpoint in handshake_failed_eps
             if _normalized_endpoint(endpoint) not in active_norm
         }
-    memory_accounting = cluster_capacity(
-        rpc,
-        phone_hosts=phone_hosts,
-        online_endpoints=online_endpoints,
-        configured_endpoints=configured_rpc_endpoints(),
-        handshake_failed_endpoints=handshake_failed_eps,
-        kv_mib_total=kv_preview,
-        model_weight_mib=model_weight_mib,
-    ).as_dict()
+    capacity_kwargs: dict = {
+        "phone_hosts": phone_hosts,
+        "online_endpoints": online_endpoints,
+        "configured_endpoints": configured_rpc_endpoints(),
+        "handshake_failed_endpoints": handshake_failed_eps,
+        "kv_mib_total": kv_preview,
+        "model_weight_mib": model_weight_mib,
+    }
+    if plan_model_sizes is not None or coordinator_mapped_mib > 0:
+        capacity_kwargs["model_sizes"] = plan_model_sizes
+        capacity_kwargs["coordinator_mapped_mib"] = coordinator_mapped_mib
+        if isinstance(coordinator_memory, Mapping):
+            capacity_kwargs["coordinator_available_mib"] = coordinator_memory.get(
+                "available_mib"
+            )
+            capacity_kwargs["coordinator_total_mib"] = coordinator_memory.get(
+                "total_mib"
+            )
+            capacity_kwargs["coordinator_source"] = str(
+                coordinator_memory.get("source") or ""
+            )
+    memory_accounting = cluster_capacity(rpc, **capacity_kwargs).as_dict()
     memory_accounting["host_memory"] = host_memory_caps
     if isinstance(placement_preview, Mapping):
         placement_preview = _enrich_preview_capacity(placement_preview, memory_accounting)
@@ -4366,6 +4442,7 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         "workers_up": sum(1 for m in machines if m.get("worker") == "up"),
         **memory,
         "memory_accounting": memory_accounting,
+        "coordinator_memory": coordinator_memory,
         "host_memory": host_memory_caps,
         "online_worker_endpoints": sorted(online_endpoints),
         "phone_hosts": sorted(phone_hosts),
@@ -4544,6 +4621,220 @@ def _state_snapshot(state: dict, captured_at: float | None = None) -> dict:
     return result
 
 
+def _snapshot_placement_context_endpoints(llama: Mapping | None) -> set[str]:
+    if not isinstance(llama, Mapping):
+        return set()
+    placement = llama.get("placement")
+    if not isinstance(placement, Mapping):
+        return set()
+    rows = placement.get("predicted_devices") or placement.get("devices") or []
+    endpoints: set[str] = set()
+    for row in rows:
+        if isinstance(row, Mapping) and row.get("endpoint"):
+            endpoints.add(_normalized_endpoint(str(row.get("endpoint"))))
+    return endpoints
+
+
+def _machine_matches_endpoints(item: Mapping, endpoints: set[str]) -> bool:
+    if not endpoints:
+        return False
+    name = str(item.get("name") or "")
+    ip = str(item.get("ip") or item.get("host") or "").strip().lower()
+    for endpoint in endpoints:
+        if LAYER_ENDPOINTS.get(name) and _normalized_endpoint(LAYER_ENDPOINTS.get(name) or "") == endpoint:
+            return True
+        parsed = endpoint_host_port(endpoint)
+        host = parsed[0].strip("[]").lower() if parsed else endpoint.split(":", 1)[0]
+        if host and host == ip:
+            return True
+        if PC_NAME and name == PC_NAME and PC_ENDPOINT and _normalized_endpoint(PC_ENDPOINT) == endpoint:
+            return True
+        if SERVER_NAME and name == SERVER_NAME and SERVER_ENDPOINT and _normalized_endpoint(SERVER_ENDPOINT) == endpoint:
+            return True
+    return False
+
+
+def _reconcile_cached_snapshot_with_live_llama(
+    snapshot: Mapping, llama: Mapping
+) -> dict:
+    """Keep cached machine/worker rows consistent with the live coordinator.
+
+    The state cache intentionally serves the last complete snapshot while a
+    background refresh runs.  Control-plane fields (llama/job) are always live;
+    this helper also clears stale active-placement projections from the cached
+    rows when the live coordinator is not serving that placement, so
+    ``/api/state``, workers, machines and UI never report old inference as
+    active after a failed/cancelled unload or replacement load.
+    """
+    state = copy.deepcopy(dict(snapshot)) if isinstance(snapshot, Mapping) else {}
+    state["llama"] = dict(llama)
+    live_ctx = _verified_placement_context(dict(llama))
+    devices_state = state.get("device_state") if isinstance(state.get("device_state"), dict) else None
+    placement_block = (
+        devices_state.get("placement")
+        if isinstance(devices_state, Mapping)
+        and isinstance(devices_state.get("placement"), Mapping)
+        else {}
+    )
+    machines = state.get("machines") if isinstance(state.get("machines"), list) else []
+    workers = state.get("workers_status") if isinstance(state.get("workers_status"), list) else []
+    ladder = state.get("worker_ladder") if isinstance(state.get("worker_ladder"), list) else []
+    cached_llama = snapshot.get("llama") if isinstance(snapshot, Mapping) else None
+    had_active = bool(
+        placement_block.get("active")
+        or (devices_state or {}).get("active_members")
+        or state.get("inference_members")
+        or any(
+            isinstance(m, Mapping)
+            and (
+                m.get("active_member")
+                or m.get("serving")
+                or (isinstance(m.get("device_state"), Mapping) and m["device_state"].get("active_member"))
+            )
+            for m in machines
+        )
+        or any(
+            isinstance(row, Mapping)
+            and (row.get("active_member") or row.get("active_placement") or row.get("serving"))
+            for row in workers + ladder
+        )
+    )
+    live_eps = set(live_ctx.get("endpoints") or []) if live_ctx.get("active") else set()
+    if not live_ctx.get("active"):
+        if not had_active:
+            return state
+        try:
+            for existing in worker_states.snapshot():
+                ep = str(existing.get("endpoint") or "")
+                if ep and (
+                    existing.get("inference_member")
+                    or existing.get("serving")
+                    or existing.get("state") == worker_states.ACTIVE_WORKER
+                ):
+                    worker_states.standby(
+                        ep,
+                        name=existing.get("name"),
+                        detail="standby: no active verified placement",
+                    )
+        except (ValueError, RuntimeError):
+            pass
+        state["inference_members"] = worker_states.inference_membership()
+        state["worker_ladder"] = worker_states.snapshot()
+    else:
+        cached_eps = _snapshot_placement_context_endpoints(cached_llama)
+        cached_identity = (
+            (cached_llama or {}).get("model"),
+            (cached_llama or {}).get("deployment_id"),
+            (cached_llama or {}).get("pid"),
+        )
+        live_identity = (
+            llama.get("model"),
+            llama.get("deployment_id"),
+            llama.get("pid"),
+        )
+        if had_active and cached_eps == live_eps and cached_identity == live_identity:
+            return state
+
+    if not (had_active or devices_state is not None or machines):
+        return state
+
+    observed_at = live_ctx.get("observed_at")
+    for item in machines:
+        if not isinstance(item, dict):
+            continue
+        matches = bool(live_eps) and _machine_matches_endpoints(item, live_eps)
+        if matches and item.get("layer_actual") is not None:
+            # The live deployment identity differs from the cached one; old
+            # measured shares belong to the previous process/model.
+            item["layer_actual"] = None
+            item["layer_actual_parts"] = []
+        if not matches:
+            item["active_member"] = False
+            item["serving"] = False
+            if item.get("inference_member"):
+                item["inference_member"] = False
+            if item.get("layer_actual") is not None:
+                item["layer_actual"] = None
+                item["layer_actual_parts"] = []
+            ds = item.get("device_state") if isinstance(item.get("device_state"), dict) else None
+            if ds is not None:
+                was_serving = ds.get("state") == "serving"
+                ds["active_member"] = False
+                ds["inference_member"] = False
+                ds["serving"] = False
+                if was_serving:
+                    if ds.get("offline") or not item.get("online"):
+                        ds["state"] = "offline"
+                    elif ds.get("candidate") or item.get("mobile"):
+                        ds["state"] = "candidate"
+                    elif item.get("worker") == "up":
+                        ds["state"] = "standby"
+                ds["placement_observed_at"] = None
+                ds["active_member"] = False
+                freshness = ds.get("freshness") if isinstance(ds.get("freshness"), dict) else None
+                if freshness is not None:
+                    freshness["active_member"] = False
+                    freshness["placement_observed_at"] = None
+                    if not matches:
+                        freshness["serving"] = False
+        else:
+            item["online"] = True
+            item["worker"] = "up"
+            item["active_member"] = True
+            item["inference_member"] = True
+            item["serving"] = True
+            ds = item.get("device_state") if isinstance(item.get("device_state"), dict) else None
+            if ds is not None:
+                ds["state"] = "serving"
+                ds["active_member"] = True
+                ds["inference_member"] = True
+                ds["serving"] = True
+                ds["placement_observed_at"] = observed_at
+                freshness = ds.get("freshness") if isinstance(ds.get("freshness"), dict) else None
+                if freshness is not None:
+                    freshness["active_member"] = True
+                    freshness["serving"] = True
+                    freshness["placement_observed_at"] = observed_at
+
+    for row in workers:
+        if not isinstance(row, dict):
+            continue
+        endpoint = _normalized_endpoint(str(row.get("endpoint") or ""))
+        active_row = bool(live_eps and endpoint in live_eps)
+        row["active_placement"] = active_row
+        row["active_member"] = active_row
+        if active_row:
+            row["inference_member"] = True
+            row["serving"] = True
+        else:
+            if row.get("inference_member") or row.get("serving"):
+                row["inference_member"] = False
+                row["serving"] = False
+
+    if isinstance(devices_state, dict):
+        devices_state["placement"] = {
+            "active": bool(live_ctx.get("active")),
+            "verification": live_ctx.get("verification") or "unavailable",
+            "source": live_ctx.get("source") if live_ctx.get("active") else None,
+            "observed_at": observed_at if live_ctx.get("active") else None,
+            "active_endpoints": sorted(live_eps) if live_ctx.get("active") else [],
+            "deployment_id": llama.get("deployment_id"),
+        }
+        devices_state["placement_observed_at"] = observed_at if live_ctx.get("active") else None
+        devices_state["active_members"] = sorted(live_eps) if live_ctx.get("active") else []
+        freshness = devices_state.get("freshness") if isinstance(devices_state.get("freshness"), dict) else None
+        if freshness is not None:
+            freshness["placement_observed_at"] = observed_at if live_ctx.get("active") else None
+        devices_state["machines"] = [
+            {"name": item.get("name"), **(item.get("device_state") or {})}
+            for item in machines
+            if isinstance(item, dict)
+        ]
+    if isinstance(snapshot, Mapping) and isinstance(snapshot.get("device_state"), Mapping):
+        state["device_state"] = devices_state
+    return state
+
+
 def current_state() -> dict:
     """Return a cached snapshot and refresh it asynchronously when stale.
 
@@ -4554,12 +4845,17 @@ def current_state() -> dict:
     """
     def with_live_control_plane(snapshot: dict) -> dict:
         # Worker discovery may be slow, but coordinator/job state must remain
-        # fresh for deploy controls and qualification harnesses.
-        live = dict(snapshot)
-        live["llama"] = llama_status()
+        # fresh for deploy controls and qualification harnesses. Also clear
+        # stale active-placement projections from the cached machines/workers
+        # when the live coordinator no longer serves them.
+        live_llama = llama_status()
+        reconciled = _reconcile_cached_snapshot_with_live_llama(
+            snapshot, live_llama
+        )
+        reconciled["llama"] = live_llama
         with _lock:
-            live["job"] = dict(_job)
-        return live
+            reconciled["job"] = dict(_job)
+        return reconciled
 
     # Never let a dashboard poll join the same synchronous RPC/load path as a
     # mutating job. The operator needs a responsive status endpoint precisely
@@ -4971,6 +5267,55 @@ def request_job_cancel() -> dict:
     }
 
 
+def _load_diagnostics_for_history(request_id: str | None) -> dict:
+    """Collect structured load-attempt diagnostics for deployment history."""
+    try:
+        diagnostics = last_load_diagnostics()
+    except Exception:  # noqa: BLE001
+        return {}
+    if not isinstance(diagnostics, Mapping):
+        return {}
+    diag_id = diagnostics.get("deployment_id")
+    if not request_id or str(diag_id or "") != str(request_id):
+        return {}
+    raw_attempts = diagnostics.get("attempts")
+    attempts = (
+        [dict(item) for item in raw_attempts if isinstance(item, Mapping)]
+        if isinstance(raw_attempts, list)
+        else []
+    )
+    last_attempt = attempts[-1] if attempts else {}
+    recovery = diagnostics.get("recovery")
+    if isinstance(recovery, Mapping):
+        recovery = dict(recovery)
+    else:
+        recovery = None
+    exit_code = last_attempt.get("exit_code")
+    if exit_code is None and isinstance(last_attempt.get("cleanup"), Mapping):
+        exit_code = last_attempt["cleanup"].get("exit_code")
+    cleanup_map = (
+        last_attempt.get("cleanup")
+        if isinstance(last_attempt.get("cleanup"), Mapping)
+        else {}
+    )
+    exit_reason = last_attempt.get("reason") or last_attempt.get("cleanup_reason") or cleanup_map.get("reason")
+    timed_out = bool(last_attempt.get("timed_out")) or any(
+        bool(item.get("timed_out")) for item in attempts
+    )
+    return {
+        "deployment_id": diag_id,
+        "model_id": diagnostics.get("model_id"),
+        "model_path": diagnostics.get("model_path"),
+        "attempts": attempts,
+        "exit_code": exit_code,
+        "exit_reason": exit_reason,
+        "reason": exit_reason,
+        "cleanup_reason": last_attempt.get("cleanup_reason") or cleanup_map.get("reason"),
+        "timed_out": timed_out,
+        "recovery": recovery,
+    }
+
+
 def run_job(
     action: str,
     model: str = "",
@@ -4992,13 +5337,13 @@ def run_job(
             started_at=_job.get("started_at") or now,
             finished_at=None,
             updated_at=now,
-            request_id=request_id if request_id is not None else _job.get("request_id"),
+            request_id=request_id,
             cancel_requested=False,
             cancelled=False,
             hint=None,
             failure=None,
         )
-        active_request_id = _job.get("request_id")
+        active_request_id = request_id
     _update_job_stage(
         initial_stage,
         (
@@ -5063,6 +5408,8 @@ def run_job(
                 "stage_observer": _update_job_stage,
                 "cancel_check": CANCEL_LOAD.is_set,
                 "canary_runner": run_inference_canary,
+                "deployment_id": active_request_id,
+                "coordinator_memory": _current_coordinator_memory(),
             }
             try:
                 message = load_llama_model(
@@ -5073,7 +5420,13 @@ def run_job(
             except TypeError as exc:
                 # Preserve compatibility with test doubles patched onto
                 # server.load_llama_model that only accept the historical kwargs.
-                extra_kwargs = ("stage_observer", "cancel_check", "canary_runner")
+                extra_kwargs = (
+                    "stage_observer",
+                    "cancel_check",
+                    "canary_runner",
+                    "deployment_id",
+                    "coordinator_memory",
+                )
                 if not any(name in str(exc) for name in extra_kwargs):
                     raise
                 minimal = {
@@ -5148,6 +5501,17 @@ def run_job(
                             rows[key] = device.get("layers")
                     if rows:
                         actual_layers = rows
+            success_diag = _load_diagnostics_for_history(active_request_id)
+            success_extra: dict = {}
+            if success_diag.get("attempts") and any(
+                item.get("status") in {"failed", "cancelled"}
+                for item in success_diag["attempts"]
+                if isinstance(item, Mapping)
+            ):
+                success_extra = {
+                    "attempts": success_diag["attempts"],
+                    "deployment_id": active_request_id,
+                }
             _history_update(
                 active_request_id,
                 stage=load_lifecycle.STAGE_READY,
@@ -5156,12 +5520,14 @@ def run_job(
                 placement_verification=resolved_placement_verification,
                 profile=profile_name or LAUNCH_PROFILE_NAME,
                 layers=actual_layers,
+                **({"extra": success_extra} if success_extra else {}),
             )
             _history_finish(
                 active_request_id,
                 "completed",
                 message=message,
                 placement_verification=resolved_placement_verification,
+                **({"extra": success_extra} if success_extra else {}),
             )
         elif action == "llama_unload":
             _history_update(
@@ -5178,13 +5544,22 @@ def run_job(
         with _lock:
             cancelled_message = _job.get("message")
             cancelled_hint = _job.get("hint")
+        cancel_diag = _load_diagnostics_for_history(active_request_id)
+        cancel_extra = {
+            "cancelled": True,
+            "attempts": cancel_diag.get("attempts") or [],
+            "exit_code": cancel_diag.get("exit_code"),
+            "exit_reason": cancel_diag.get("exit_reason") or "cancelled",
+            "timed_out": bool(cancel_diag.get("timed_out")),
+            "model_path": cancel_diag.get("model_path"),
+        }
         _history_finish(
             active_request_id,
             "cancelled",
             message=str(cancelled_message or "Load cancelled by operator."),
             error=str(cancelled_message or "Load cancelled by operator."),
             hint=cancelled_hint,
-            **({"extra": {"cancelled": True}}),
+            extra=cancel_extra,
         )
         _invalidate_state_cache()
         _schedule_post_job_refresh()
@@ -5193,10 +5568,31 @@ def run_job(
         with _lock:
             current_stage = _job.get("stage") or load_lifecycle.STAGE_VALIDATING_MODEL
         category = _failure_category_for_error(message)
+        failure_diag = _load_diagnostics_for_history(active_request_id)
+        recovery_info = getattr(exc, "recovery_result", None)
+        if not isinstance(recovery_info, Mapping):
+            recovery_info = failure_diag.get("recovery")
+        if isinstance(recovery_info, Mapping):
+            recovery_info = dict(recovery_info)
+        else:
+            recovery_info = None
+        failure_details = {
+            "attempts": failure_diag.get("attempts") or [],
+            "exit_code": failure_diag.get("exit_code"),
+            "exit_reason": failure_diag.get("exit_reason"),
+            "reason": failure_diag.get("reason") or failure_diag.get("exit_reason"),
+            "cleanup_reason": failure_diag.get("cleanup_reason"),
+            "timed_out": bool(failure_diag.get("timed_out")),
+            "model_id": failure_diag.get("model_id"),
+            "model_path": failure_diag.get("model_path"),
+            "deployment_id": active_request_id,
+            "recovery": recovery_info,
+        }
         failure = load_lifecycle.failure_metadata(
             message,
             category=category,
             stage=current_stage,
+            details=failure_details,
         )
         finished = time.time()
         with _lock:
@@ -5211,16 +5607,27 @@ def run_job(
                 failure=failure,
                 cancelled=CANCEL_LOAD.is_set(),
             )
+        history_extra = {
+            "failed_stage": current_stage,
+            "category": category,
+            "attempts": failure_diag.get("attempts") or [],
+            "exit_code": failure_diag.get("exit_code"),
+            "exit_reason": failure_diag.get("exit_reason"),
+            "reason": failure_diag.get("reason") or failure_diag.get("exit_reason"),
+            "cleanup_reason": failure_diag.get("cleanup_reason"),
+            "timed_out": bool(failure_diag.get("timed_out")),
+            "deployment_id": active_request_id,
+            "model_path": failure_diag.get("model_path"),
+        }
+        if recovery_info is not None:
+            history_extra["recovery"] = recovery_info
         _history_finish(
             active_request_id,
             "failed",
             message=message,
             error=message,
             hint=failure.get("hint"),
-            extra={
-                "failed_stage": current_stage,
-                "category": category,
-            },
+            extra=history_extra,
         )
         _invalidate_state_cache()
         _schedule_post_job_refresh()

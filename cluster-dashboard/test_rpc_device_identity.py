@@ -1241,6 +1241,88 @@ class RpcRuntimeEvidenceTests(unittest.TestCase):
         )
 
 
+    def test_qwen35_old_local_argv_and_failed_server_gpu_allocation_never_verify(self):
+        # Exact regression for the saved 20261219-171352 failed launch:
+        # planned persistent devices are Win CPU |RPC1, Linux GPU |RPC2 and
+        # Linux CPU |RPC3 with split 8,2,31, while the old planner emitted
+        # local --device RPC0,RPC1,RPC2.
+        planned_raw = qwen_selected_rows()
+        local_rows = []
+        for index, row in enumerate(planned_raw):
+            item = dict(row)
+            item["id"] = f"RPC{index}"
+            item["probe_id"] = f"RPC{index}"
+            item["runtime_device_id"] = f"RPC{index}"
+            local_rows.append(item)
+        resolution = lp.resolve_rpc_device_ids(
+            local_rows, qwen_enumeration(), [WIN, LINUX]
+        )
+        self.assertEqual(resolution.runtime_device_ids, ("RPC1", "RPC2", "RPC3"))
+        self.assertEqual(
+            resolution.device_keys,
+            (f"{WIN}|RPC1", f"{LINUX}|RPC2", f"{LINUX}|RPC3"),
+        )
+        placement = self._qwen_launch_placement()
+        self.assertEqual(placement["tensor_split"], "8,2,31")
+        old_argv = [
+            "llama-server",
+            "--rpc",
+            f"{WIN},{LINUX}",
+            "--device",
+            "RPC0,RPC1,RPC2",
+            "--tensor-split",
+            "8,2,31",
+        ]
+        with self.assertRaises(memory_admission.AdmissionError) as raised:
+            memory_admission.validate_launch_admission(
+                argv=old_argv,
+                devices=qwen_selected_rows(),
+                placement=placement,
+                layer_sizes_mib=[10.0] * 41,
+                kv_mib=0,
+            )
+        self.assertEqual(raised.exception.code, "command_device_mismatch")
+        self.assertIn("RPC1", str(raised.exception))
+        self.assertIn("RPC2", str(raised.exception))
+        self.assertIn("RPC3", str(raised.exception))
+
+        failed_log = [
+            "0.00.608.666 I cmn  common_param:   - RPC3    : 127.0.0.1:50053 (15880 MiB, 15880 MiB free)",
+            "using device RPC0 (192.168.250.3:50052) - 1605 MiB free",
+            "using device RPC1 (192.168.250.3:50052) - 5453 MiB free",
+            "using device RPC2 (127.0.0.1:50053) - 2229 MiB free",
+            "0.01.751.099 W [ggml_backend_rpc_buffer_type_alloc_buffer] endpoint: 127.0.0.1:50053, device: 0, size: 987.95 MiB -> failed",
+            "0.01.751.116 E ggml_backend_buft_alloc_buffer_n_default: failed to allocate RPC0[127.0.0.1:50053] buffer of size 1035938048",
+            "0.01.845.543 E llama_model_load: error loading model: unable to allocate RPC0[127.0.0.1:50053] buffer",
+        ]
+        with_placement = placement_evidence.parse_actual_allocation(
+            failed_log, placement=placement
+        )
+        if with_placement is not None:
+            match = placement_evidence.placement_match(placement, with_placement)
+            self.assertNotEqual(
+                placement_evidence.placement_verification(with_placement, match),
+                "runtime_verified",
+            )
+            self.assertFalse(with_placement.get("layers_observed"))
+        without_placement = placement_evidence.parse_actual_allocation(failed_log)
+        if without_placement is not None:
+            self.assertFalse(without_placement.get("layers_observed"))
+            self.assertEqual(
+                [row.get("observed_layers") for row in without_placement["devices"]],
+                [None] * len(without_placement["devices"]),
+            )
+            match = placement_evidence.placement_match(
+                placement, without_placement
+            )
+            self.assertNotEqual(
+                placement_evidence.placement_verification(
+                    without_placement, match
+                ),
+                "runtime_verified",
+            )
+
+
 class RpcProbeHelperTests(unittest.TestCase):
     def test_merge_covered_device_rows_preserves_keys_and_requested_order(self):
         endpoints = [WIN, LINUX]

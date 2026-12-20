@@ -641,6 +641,257 @@ def apply_host_memory_caps(
     return out, metadata
 
 
+@dataclass(frozen=True)
+class ModelWeightMemoryPartition:
+    """Split model weights into coordinator CPU_Mapped vs per-RPC budgets.
+
+    llama.cpp keeps token embeddings (``token_embd.weight``) in coordinator
+    ``CPU_Mapped`` memory instead of charging them to the first RPC device.
+    """
+
+    total_mib: float
+    coordinator_mapped_mib: float
+    prediction_mib: float
+    rpc_layer_mib: float
+    rpc_output_mib: float
+    rpc_norm_other_mib: float
+    rpc_total_mib: float
+    n_layers: int = 0
+
+    @property
+    def rpc_non_layer_mib(self) -> float:
+        return self.rpc_output_mib + self.rpc_norm_other_mib
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "total_mib": round(self.total_mib, 6),
+            "coordinator_mapped_mib": round(self.coordinator_mapped_mib, 6),
+            "prediction_mib": round(self.prediction_mib, 6),
+            "rpc_weight_mib": round(self.rpc_total_mib, 6),
+            "rpc_layer_mib": round(self.rpc_layer_mib, 6),
+            "rpc_output_mib": round(self.rpc_output_mib, 6),
+            "rpc_norm_other_mib": round(self.rpc_norm_other_mib, 6),
+            "rpc_non_layer_mib": round(self.rpc_non_layer_mib, 6),
+            "n_layers": self.n_layers,
+        }
+
+
+def split_model_weight_memory(model: Any) -> ModelWeightMemoryPartition:
+    """Build a coordinator/RPC weight partition from a GGUF/size table or mapping.
+
+    Accepts ``GGUFInfo`` (uses its ``size_table``), ``ModelSizeTable`` or any
+    object with ``layer_bytes`` and ``embedding_bytes`` attributes, or a
+    mapping with ``layer_bytes``/``layer_sizes_mib`` plus non-layer byte keys.
+    """
+    source = model
+    if hasattr(source, "size_table"):
+        table = getattr(source, "size_table")
+        if table is not None:
+            source = table
+    if isinstance(source, Mapping):
+        raw_layers = source.get("layer_bytes")
+        if raw_layers is not None:
+            layer_bytes = [int(value) for value in raw_layers]
+        else:
+            raw_mib = source.get("layer_sizes_mib")
+            if raw_mib is not None:
+                layer_bytes = [int(round(float(value) * 1024 * 1024)) for value in raw_mib]
+            else:
+                layer_bytes = []
+        embed_bytes = int(source.get("embedding_bytes", 0) or 0)
+        output_bytes = int(source.get("output_bytes", 0) or 0)
+        norm_bytes = int(source.get("norm_bytes", 0) or 0)
+        other_bytes = int(source.get("other_bytes", 0) or 0)
+        prediction_bytes = int(source.get("prediction_bytes", 0) or 0)
+    else:
+        raw_layers = getattr(source, "layer_bytes", ()) or ()
+        layer_bytes = [int(value) for value in raw_layers]
+        embed_bytes = int(getattr(source, "embedding_bytes", 0) or 0)
+        output_bytes = int(getattr(source, "output_bytes", 0) or 0)
+        norm_bytes = int(getattr(source, "norm_bytes", 0) or 0)
+        other_bytes = int(getattr(source, "other_bytes", 0) or 0)
+        prediction_bytes = int(getattr(source, "prediction_bytes", 0) or 0)
+    for label, values in (
+        ("layer_bytes", layer_bytes),
+        ("embedding_bytes", [embed_bytes]),
+        ("output_bytes", [output_bytes]),
+        ("norm_bytes", [norm_bytes]),
+        ("other_bytes", [other_bytes]),
+        ("prediction_bytes", [prediction_bytes]),
+    ):
+        if any(int(value) < 0 for value in values):
+            raise ValueError(f"{label} must be non-negative")
+    scale = 1.0 / (1024.0 * 1024.0)
+    layer_total = sum(layer_bytes)
+    total = (
+        layer_total
+        + embed_bytes
+        + output_bytes
+        + norm_bytes
+        + other_bytes
+        + prediction_bytes
+    )
+    return ModelWeightMemoryPartition(
+        total_mib=total * scale,
+        coordinator_mapped_mib=embed_bytes * scale,
+        prediction_mib=prediction_bytes * scale,
+        rpc_layer_mib=layer_total * scale,
+        rpc_output_mib=output_bytes * scale,
+        rpc_norm_other_mib=(norm_bytes + other_bytes) * scale,
+        rpc_total_mib=(total - embed_bytes - prediction_bytes) * scale,
+        n_layers=len(layer_bytes),
+    )
+
+
+@dataclass
+class CoordinatorMemoryAccount:
+    """Coordinator-local memory requirement (CPU_Mapped embedding + reserves).
+
+    Embedding weights are not charged to RPC device budgets; they live in the
+    coordinator process's CPU-mapped memory alongside OS/worker reserve and
+    compute/output buffers.
+    """
+
+    mapped_model_mib: float
+    os_reserve_mib: float
+    compute_output_buffers_mib: float
+    available_mib: float | None = None
+    total_mib: float | None = None
+    source: str = ""
+    draft_model_mib: float = 0.0
+
+    @property
+    def reserves_total_mib(self) -> float:
+        return float(self.os_reserve_mib) + float(self.compute_output_buffers_mib)
+
+    @property
+    def required_mib(self) -> float:
+        return (
+            float(self.mapped_model_mib)
+            + float(self.draft_model_mib)
+            + self.reserves_total_mib
+        )
+
+    @property
+    def capacity_checked(self) -> bool:
+        return self.available_mib is not None
+
+    @property
+    def fits(self) -> bool | None:
+        if self.available_mib is None:
+            return None
+        return self.required_mib <= float(self.available_mib) + 1e-6
+
+    @property
+    def deficit_mib(self) -> float:
+        if self.available_mib is None:
+            return 0.0
+        return max(0.0, self.required_mib - float(self.available_mib))
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "mapped_model_mib": round(float(self.mapped_model_mib), 3),
+            "coordinator_mapped_mib": round(float(self.mapped_model_mib), 3),
+            "draft_model_mib": round(float(self.draft_model_mib), 3),
+            "os_reserve_mib": round(float(self.os_reserve_mib), 3),
+            "compute_output_buffers_mib": round(
+                float(self.compute_output_buffers_mib), 3
+            ),
+            "reserves_total_mib": round(self.reserves_total_mib, 3),
+            "required_mib": round(self.required_mib, 3),
+            "available_mib": (
+                round(float(self.available_mib), 3)
+                if self.available_mib is not None
+                else None
+            ),
+            "total_mib": (
+                round(float(self.total_mib), 3)
+                if self.total_mib is not None
+                else None
+            ),
+            "capacity_checked": self.capacity_checked,
+            "fits": self.fits,
+            "deficit_mib": round(self.deficit_mib, 3),
+            "source": self.source,
+        }
+
+
+def _nonneg_float(value: Any, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be numeric")
+    number = float(value)
+    if not math.isfinite(number) or number < 0:
+        raise ValueError(f"{label} must be finite and >= 0")
+    return number
+
+
+def coordinator_memory_requirement(
+    mapped_model_mib: float,
+    *,
+    available_mib: float | None = None,
+    os_reserve_mib: float | None = None,
+    reserve_mib: float | None = None,
+    compute_output_buffers_mib: float | None = None,
+    compute_buffers_mib: float | None = None,
+    output_buffers_mib: float | None = None,
+    total_mib: float | None = None,
+    kind: str = "pc-cpu",
+    source: str = "",
+    draft_model_mib: float = 0.0,
+) -> CoordinatorMemoryAccount:
+    """Account coordinator CPU_Mapped weights + OS/worker + compute/output reserves.
+
+    ``reserve_mib`` is an alias for the coordinator OS/worker reserve.  The
+    compute/output buffer reserve defaults to the same ``COMPUTE_BUFFER_MIB``
+    used for RPC workers; pass ``compute_output_buffers_mib`` to override the
+    combined value or supply measured ``compute_buffers_mib`` /
+    ``output_buffers_mib`` components (they are summed, never double-counted).
+    """
+    mapped = _nonneg_float(mapped_model_mib, "mapped_model_mib")
+    if available_mib is not None:
+        available = _nonneg_float(available_mib, "available_mib")
+    else:
+        available = None
+    if total_mib is not None:
+        total = _nonneg_float(total_mib, "total_mib")
+    else:
+        total = None
+    if os_reserve_mib is not None:
+        os_reserve = _nonneg_float(os_reserve_mib, "os_reserve_mib")
+        if reserve_mib is not None:
+            _ = _nonneg_float(reserve_mib, "reserve_mib")
+    elif reserve_mib is not None:
+        os_reserve = _nonneg_float(reserve_mib, "reserve_mib")
+    else:
+        os_reserve = float(safety_margin_mib(kind))
+    if compute_output_buffers_mib is not None:
+        compute_output = _nonneg_float(
+            compute_output_buffers_mib, "compute_output_buffers_mib"
+        )
+    else:
+        compute_part = (
+            _nonneg_float(compute_buffers_mib, "compute_buffers_mib")
+            if compute_buffers_mib is not None
+            else float(COMPUTE_BUFFER_MIB)
+        )
+        output_part = (
+            _nonneg_float(output_buffers_mib, "output_buffers_mib")
+            if output_buffers_mib is not None
+            else 0.0
+        )
+        compute_output = compute_part + output_part
+    draft = _nonneg_float(draft_model_mib, "draft_model_mib")
+    return CoordinatorMemoryAccount(
+        mapped_model_mib=mapped,
+        os_reserve_mib=os_reserve,
+        compute_output_buffers_mib=compute_output,
+        available_mib=available,
+        total_mib=total,
+        source=str(source or ""),
+        draft_model_mib=draft,
+    )
+
+
 @dataclass
 class ReserveBreakdown:
     safety_reserve_mib: float
@@ -656,6 +907,11 @@ class ReserveBreakdown:
             + self.compute_buffers_mib
             + self.rpc_overhead_mib
         )
+
+    @property
+    def compute_output_buffers_mib(self) -> float:
+        """Alias: the compute reserve covers both compute and output buffers."""
+        return self.compute_buffers_mib
 
     def as_dict(self) -> dict[str, float]:
         return {
@@ -966,7 +1222,9 @@ class ClusterCapacitySummary:
     endpoints: list[EndpointMemoryAccount] = field(default_factory=list)
     kv_mib_total: float = 0.0
     model_weight_mib: float | None = None
+    prediction_mib: float = 0.0
     host_memory: dict[str, Any] = field(default_factory=dict)
+    coordinator: CoordinatorMemoryAccount | None = None
 
     @property
     def deployable_endpoints(self) -> list[EndpointMemoryAccount]:
@@ -1000,15 +1258,45 @@ class ClusterCapacitySummary:
     def mobile_reported_free_mib(self) -> float:
         return unified_reported_free_mib(self.mobile_candidates)
 
-    def need_mib(self) -> float | None:
+    @property
+    def coordinator_mapped_mib(self) -> float:
+        return (
+            float(self.coordinator.mapped_model_mib)
+            if self.coordinator is not None
+            else 0.0
+        )
+
+    @property
+    def rpc_model_weight_mib(self) -> float | None:
         if self.model_weight_mib is None:
             return None
-        return float(self.model_weight_mib) + float(self.kv_mib_total)
+        return max(
+            0.0,
+            float(self.model_weight_mib)
+            - self.coordinator_mapped_mib
+            - float(self.prediction_mib or 0.0),
+        )
+
+    def need_mib(self) -> float | None:
+        rpc_weight = self.rpc_model_weight_mib
+        if rpc_weight is None:
+            return None
+        return rpc_weight + float(self.kv_mib_total)
 
     def sufficient_for_model(self) -> bool | None:
         need = self.need_mib()
         if need is None:
             return None
+        if self.coordinator is not None and (
+            self.coordinator.mapped_model_mib > 0
+            or self.coordinator.draft_model_mib > 0
+        ):
+            if not self.coordinator.capacity_checked:
+                # Coordinator mapped weights are required; do not claim fit
+                # without coordinator memory evidence (fail closed).
+                return False
+            if not self.coordinator.fits:
+                return False
         return self.allocatable_mib + 1e-6 >= need
 
     def as_dict(self) -> dict[str, Any]:
@@ -1048,6 +1336,11 @@ class ClusterCapacitySummary:
             "weight_capacity_mib": round(self.weight_capacity_mib, 2),
             "kv_mib": round(float(self.kv_mib_total), 2),
             "model_weight_mib": self.model_weight_mib,
+            "rpc_model_weight_mib": self.rpc_model_weight_mib,
+            "prediction_mib": round(float(self.prediction_mib or 0.0), 3),
+            "coordinator": (
+                self.coordinator.as_dict() if self.coordinator is not None else None
+            ),
             "need_mib": round(self.need_mib(), 2) if self.need_mib() is not None else None,
             "sufficient_for_model": self.sufficient_for_model(),
             "deployable_count": len(deployable),
@@ -1079,8 +1372,28 @@ def cluster_capacity(
     host_memory: Mapping[str, Any] | None = None,
     endpoint_hosts: Mapping[str, str] | None = None,
     default_reserve_mib: float = 0.0,
+    model_sizes: Any = None,
+    coordinator_mapped_mib: float = 0.0,
+    coordinator_available_mib: float | None = None,
+    coordinator_os_reserve_mib: float | None = None,
+    coordinator_reserve_mib: float | None = None,
+    coordinator_compute_output_buffers_mib: float | None = None,
+    coordinator_buffers_mib: float | None = None,
+    coordinator_output_buffers_mib: float | None = None,
+    coordinator_total_mib: float | None = None,
+    coordinator_kind: str = "pc-cpu",
+    coordinator_source: str = "",
+    coordinator_draft_model_mib: float | None = None,
 ) -> ClusterCapacitySummary:
-    """Full cluster capacity snapshot for dashboard / API state."""
+    """Full cluster capacity snapshot for dashboard / API state.
+
+    When coordinator/CPU-mapped model weights are known, pass either
+    ``model_sizes`` (GGUFInfo/ModelSizeTable/mapping) or explicit
+    ``coordinator_mapped_mib``.  ``model_weight_mib`` is treated as the total
+    model weight including mapped weights, so only
+    ``total - coordinator_mapped`` is charged against RPC allocatable memory.
+    Embedding weights are never double-charged to RPC devices.
+    """
     inferred = infer_handshake_failed_endpoints(
         list(configured_endpoints or ()),
         raw_devices,
@@ -1109,9 +1422,45 @@ def cluster_capacity(
         endpoint_hosts=endpoint_hosts,
         default_reserve_mib=default_reserve_mib,
     )
+    mapped_mib = float(coordinator_mapped_mib or 0.0)
+    prediction_mib = 0.0
+    if model_sizes is not None:
+        partition = split_model_weight_memory(model_sizes)
+        if not mapped_mib:
+            mapped_mib = partition.coordinator_mapped_mib
+        prediction_mib = float(partition.prediction_mib)
+        if model_weight_mib is None:
+            model_weight_mib = partition.total_mib
+    coordinator_account: CoordinatorMemoryAccount | None = None
+    if (
+        mapped_mib > 0
+        or coordinator_available_mib is not None
+        or coordinator_draft_model_mib is not None
+        or coordinator_os_reserve_mib is not None
+        or coordinator_reserve_mib is not None
+        or coordinator_compute_output_buffers_mib is not None
+        or coordinator_buffers_mib is not None
+        or coordinator_output_buffers_mib is not None
+        or coordinator_total_mib is not None
+    ):
+        coordinator_account = coordinator_memory_requirement(
+            mapped_mib,
+            available_mib=coordinator_available_mib,
+            os_reserve_mib=coordinator_os_reserve_mib,
+            reserve_mib=coordinator_reserve_mib,
+            compute_output_buffers_mib=coordinator_compute_output_buffers_mib,
+            compute_buffers_mib=coordinator_buffers_mib,
+            output_buffers_mib=coordinator_output_buffers_mib,
+            total_mib=coordinator_total_mib,
+            kind=coordinator_kind,
+            source=coordinator_source,
+            draft_model_mib=float(coordinator_draft_model_mib or 0.0),
+        )
     return ClusterCapacitySummary(
         endpoints=endpoints,
         kv_mib_total=float(kv_mib_total),
         model_weight_mib=model_weight_mib,
+        prediction_mib=prediction_mib,
         host_memory=host_meta,
+        coordinator=coordinator_account,
     )

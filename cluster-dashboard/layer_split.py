@@ -23,6 +23,7 @@ from typing import Any, Literal
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from envfile import env
+from launch_plan import canonical_device_sort_key
 
 SSH_HOST = env("SSH_HOST")
 LLAMA_CLI = env("LLAMA_CLI")
@@ -111,6 +112,7 @@ class BackendBudget:
     online: bool = True
     excluded_reason: str = ""
     device_key_value: str = ""
+    canonical_sort_key: tuple[Any, ...] = ()
 
     @property
     def device_key(self) -> str:
@@ -340,7 +342,16 @@ def build_budgets(
         endpoint = str(dev["endpoint"])
         total = int(dev["total_mib"])
         free = int(dev["free_mib"])
-        kind, seen_pc = classify(endpoint, total, seen_pc, phone_hosts)
+        explicit_kind = str(
+            dev.get("kind")
+            or dev.get("device_kind")
+            or dev.get("backend_kind")
+            or ""
+        ).strip().lower()
+        if explicit_kind:
+            kind = explicit_kind
+        else:
+            kind, seen_pc = classify(endpoint, total, seen_pc, phone_hosts)
         online = True
         if online_endpoints is not None:
             online = endpoint in online_endpoints or _host_of(endpoint) in {
@@ -368,11 +379,18 @@ def build_budgets(
                 (rtt_by_endpoint or {}).get(endpoint),
             ),
             online=online,
+            canonical_sort_key=canonical_device_sort_key(
+                dev, endpoint=endpoint, kind=kind
+            ),
         )
         tentative.append(budget)
         if online:
             n_online += 1
 
+    # Canonical order is established before shared caps, KV shares, subset
+    # masks and tie-breaking run, so every input permutation schedules the same
+    # physical assignment for the same persistent device identities.
+    tentative.sort(key=lambda budget: budget.canonical_sort_key)
     kv_each = (kv_mib_total / n_online) if n_online else 0.0
     for budget in tentative:
         if not budget.online:

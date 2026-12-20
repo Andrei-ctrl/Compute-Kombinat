@@ -217,6 +217,8 @@ _canary_evidence: dict | None = None
 _persisted_pid: int | None = None
 _diag_session: DiagnosticsSessionAnnotation | None = None
 _refresh_rpc_cb: Callable[..., list[dict]] | None = None
+_active_deployment: dict | None = None
+_load_diagnostics: dict | None = None
 
 _model_manager = ModelManager(MODELS_DIR, lambda: KNOWN_MODELS)
 
@@ -258,6 +260,25 @@ def _persist_coordinator_state() -> None:
     except (OSError, TypeError, ValueError):
         # Telemetry persistence must never make a successful load fail.
         return
+
+
+def _clear_persisted_coordinator_state() -> None:
+    """Remove an advisory snapshot so stale placement cannot be re-adopted."""
+    global _persisted_pid
+    _persisted_pid = None
+    try:
+        COORDINATOR_STATE_PATH.unlink()
+    except FileNotFoundError:
+        return
+    except OSError:
+        return
+    try:
+        temporary = COORDINATOR_STATE_PATH.with_name(
+            COORDINATOR_STATE_PATH.name + ".tmp"
+        )
+        temporary.unlink()
+    except OSError:
+        pass
 
 
 def _restore_coordinator_state() -> None:
@@ -643,17 +664,46 @@ def estimate_placement(
     model_path: Path | str | None = None,
     kv_mib: float | None = None,
     min_devices: int = 2,
+    coordinator_memory: Mapping[str, Any] | None = None,
+    coordinator_available_mib: float | None = None,
+    coordinator_total_mib: float | None = None,
+    coordinator_source: str = "",
+    load_mtp: bool = False,
 ) -> dict:
-    """Predict layer placement via Adaptive Layer Scheduler (schedule_layers)."""
+    """Predict layer placement via Adaptive Layer Scheduler (schedule_layers).
+
+    Only deployable transformer/trunk blocks consume RPC layer slots.
+    Prediction/MTP blocks are accounted separately (excluded for normal
+    serving), token embeddings are coordinator CPU_Mapped memory, and
+    output/norm/other tensors travel with the last runtime layer.  The emitted
+    tensor split includes llama.cpp's output-layer unit (plus any prediction
+    blocks) while device rows retain their repeating layer counts/ranges.
+    """
+    import gguf_inspect as _gguf_inspect
+
     schedule_mode = resolve_schedule_mode(mode)
+    # Canonicalize input before any planning/partition step so preview and
+    # launch observe the same order-independent device list.
+    rpc_devices = sorted(
+        [dict(row) for row in (rpc_devices or []) if isinstance(row, Mapping)],
+        key=_launch_plan.canonical_device_sort_key,
+    )
+    coord_map: dict[str, Any] = (
+        dict(coordinator_memory) if isinstance(coordinator_memory, Mapping) else {}
+    )
+    if coordinator_available_mib is not None:
+        coord_map.setdefault("available_mib", float(coordinator_available_mib))
+    if coordinator_total_mib is not None:
+        coord_map.setdefault("total_mib", float(coordinator_total_mib))
+    if coordinator_source and not coord_map.get("source"):
+        coord_map["source"] = str(coordinator_source)
+
     path = Path(model_path) if model_path else None
     gguf_info = None
     if path is not None and path.is_file():
         # A readable GGUF is authoritative. Malformed/truncated metadata must
         # fail closed rather than silently falling back to heuristics.
         try:
-            import gguf_inspect as _gguf_inspect
-
             gguf_info = _gguf_inspect.inspect_gguf(path)
         except Exception as exc:  # noqa: BLE001 — fail closed on inspector errors
             return _placement_failure(
@@ -696,13 +746,23 @@ def estimate_placement(
     profile = load_model_profile(path)
 
     weight_mib = float(model_mib)
+    total_weight_mib = weight_mib
+    coordinator_mapped_mib = 0.0
+    prediction_mib = 0.0
+    prediction_blocks = 0
+    prediction_layers: list[int] = []
+    model_blocks: int | None = None
+    transformer_blocks: int | None = None
+    model_sizes: dict[str, Any] | None = None
     layers = n_layers
     sizes = layer_sizes_mib
     if profile:
         if profile.get("weight_mib") is not None:
             weight_mib = float(profile["weight_mib"])
+            total_weight_mib = weight_mib
         elif profile.get("size_mib") is not None:
             weight_mib = float(profile["size_mib"])
+            total_weight_mib = weight_mib
         if layers is None and profile.get("n_layers") is not None:
             layers = int(profile["n_layers"])
         if sizes is None and profile.get("layer_sizes_mib"):
@@ -712,29 +772,78 @@ def estimate_placement(
     # placement and admission agree on real layer count (including uneven
     # MoE layers) and exact tensor weight bytes (excluding file padding).
     if gguf_info is not None:
-        layers = int(gguf_info.n_layers)
-        sizes = list(gguf_info.layer_sizes_mib)
-        # Match the admission controller's deterministic policy for
-        # non-layer tensors: embedding on the first slot, output and global
-        # norms on the last slot. This keeps the scheduler's layer budget
-        # reconciled with actual GGUF bytes.
+        table = gguf_info.size_table
+        if table is not None:
+            layers = int(table.n_layers)
+            trunk_bytes = tuple(table.layer_bytes)
+            output_bytes = int(table.output_bytes)
+            norm_bytes = int(table.norm_bytes)
+            other_bytes = int(table.other_bytes)
+            model_sizes = table.as_dict()
+        else:
+            layers = int(gguf_info.deployable_layer_count)
+            trunk_bytes = tuple(gguf_info.deployable_layer_bytes)
+            output_bytes = int(gguf_info.output_bytes)
+            norm_bytes = int(gguf_info.norm_bytes)
+            other_bytes = int(gguf_info.other_bytes)
+        if layers <= 0:
+            return _placement_failure(
+                schedule_mode,
+                f"GGUF model metadata is invalid: {path} has no deployable trunk layers",
+                min_devices=min_devices,
+            )
+        scale = 1.0 / (1024.0 * 1024.0)
+        sizes = [int(value) * scale for value in trunk_bytes]
+        # Token embeddings stay in coordinator CPU_Mapped memory.  Output,
+        # global norm and any other non-layer tensors travel with the last
+        # runtime layer exactly once; prediction/MTP bytes are separate and
+        # excluded from normal serving (load_mtp=False).
         if sizes:
-            sizes[0] += gguf_info.embedding_bytes / (1024 * 1024)
-            sizes[-1] += (
-                gguf_info.output_bytes
-                + gguf_info.norm_bytes
-                + gguf_info.other_bytes
-            ) / (1024 * 1024)
-        weight_mib = gguf_info.total_bytes / (1024 * 1024)
+            sizes[-1] += (output_bytes + norm_bytes + other_bytes) * scale
+        total_weight_mib = gguf_info.total_bytes * scale
+        coordinator_mapped_mib = gguf_info.embedding_bytes * scale
+        prediction_mib = gguf_info.prediction_bytes * scale
+        prediction_blocks = int(gguf_info.prediction_blocks)
+        prediction_layers = [int(layer) for layer in gguf_info.prediction_layers]
+        model_blocks = int(gguf_info.n_layers)
+        transformer_blocks = int(gguf_info.transformer_blocks)
+        weight_mib = sum(sizes) if sizes else gguf_info.rpc_weight_mib
+    elif transformer_blocks is None:
+        transformer_blocks = int(layers) if layers is not None else None
+        model_blocks = transformer_blocks
 
     if layers is None:
         layers = heuristic_n_layers(weight_mib)
 
+    kv_source = ""
+    kv_cache: dict[str, Any] | None = None
     if kv_mib is None:
-        if profile and profile.get("kv_mib") is not None:
+        if gguf_info is not None:
+            kv_est = gguf_info.estimate_kv_cache(ctx)
+            kv_cache = kv_est.as_dict()
+            if kv_est.ok:
+                kv_mib = kv_est.total_mib
+                kv_source = "gguf_metadata"
+            elif kv_est.reason in {"malformed_metadata", "invalid_context", "invalid_arguments"}:
+                return _placement_failure(
+                    schedule_mode,
+                    f"GGUF KV metadata is invalid: {kv_est.error or kv_est.reason}",
+                    n_layers=int(layers or 0),
+                    min_devices=min_devices,
+                    weight_mib=weight_mib,
+                )
+            else:
+                # Missing KV metadata: preserve legacy dense fallback behavior.
+                kv_mib = estimate_kv_mib(ctx, approx_params)
+                kv_source = "legacy_fallback"
+        elif profile and profile.get("kv_mib") is not None:
             kv_mib = float(profile["kv_mib"])
+            kv_source = "profile"
         else:
             kv_mib = estimate_kv_mib(ctx, approx_params)
+            kv_source = "legacy_fallback"
+    else:
+        kv_source = "explicit"
 
     online_devs, offline_devs = partition_rpc_devices(rpc_devices, online_endpoints)
     # Mark offline explicitly so schedule_layers / build_budgets exclude them.
@@ -771,9 +880,26 @@ def estimate_placement(
         min_devices=effective_min,
     )
     payload = plan.as_dict()
-    predicted = list(payload.get("devices") or [])
+    predicted = [dict(row) for row in payload.get("devices") or []]
+    base_counts = [
+        int(row.get("split", row.get("layers", 0)) or 0) for row in predicted
+    ]
+    runtime_parts: tuple[int, ...] = ()
+    if predicted and all(part > 0 for part in base_counts):
+        runtime_parts = _gguf_inspect.runtime_tensor_split_for_layer_counts(
+            base_counts,
+            include_output_layer=True,
+            prediction_blocks=int(prediction_blocks),
+        )
+        for row, base_count, runtime_part in zip(predicted, base_counts, runtime_parts):
+            row["repeating_split"] = int(base_count)
+            row["split"] = int(runtime_part)
+        emitted_tensor_split = ",".join(str(part) for part in runtime_parts)
+    else:
+        emitted_tensor_split = payload.get("tensor_split") or ""
+
     excluded = list(payload.get("excluded") or [])
-    for row in offline_devs:
+    for row in sorted(offline_devs, key=_launch_plan.canonical_device_sort_key):
         excluded.append(
             {
                 "endpoint": str(row.get("endpoint") or ""),
@@ -784,29 +910,49 @@ def estimate_placement(
         )
 
     need_mib = weight_mib + float(kv_mib) + PLACEMENT_MARGIN_MIB
+    runtime_layer_units = (
+        int(layers) + int(prediction_blocks) + 1
+        if predicted and int(payload.get("n_layers") or layers) > 0
+        else None
+    )
     result = {
         "ok": bool(payload.get("ok")),
         "mode": schedule_mode,
-        "tensor_split": payload.get("tensor_split") or "",
+        "tensor_split": emitted_tensor_split,
         "predicted_devices": predicted,
         "devices": predicted,  # compat alias
         "excluded": excluded,
         "n_layers": payload.get("n_layers") or layers,
+        "model_blocks": model_blocks,
+        "transformer_blocks": transformer_blocks,
+        "prediction_blocks": prediction_blocks,
+        "prediction_layers": prediction_layers,
         "estimated_time_ms": payload.get("estimated_time_ms"),
         "rpc_overhead_ms": payload.get("rpc_overhead_ms"),
         "need_mib": payload.get("need_mib") if payload.get("need_mib") else need_mib,
         "weight_mib": weight_mib,
+        "total_weight_mib": total_weight_mib,
+        "rpc_weight_mib": weight_mib,
+        "coordinator_mapped_mib": coordinator_mapped_mib,
+        "prediction_mib": prediction_mib,
+        "runtime_layer_units": runtime_layer_units,
+        "load_mtp": bool(load_mtp),
         "kv_mib": float(kv_mib),
+        "kv_source": kv_source,
+        "kv_cache": kv_cache,
         "margin_mib": PLACEMENT_MARGIN_MIB,
         "have_mib": payload.get("have_mib"),
         "min_devices": effective_min,
         "error": payload.get("error") or "",
         "predicted": True,
     }
+    if model_sizes is not None:
+        result["model_sizes"] = model_sizes
+    if coord_map:
+        result["coordinator_memory"] = coord_map
     if not result["ok"] and not result["error"]:
         result["error"] = "Model does not fit the cluster under the current schedule."
     return result
-
 
 def _metadata_number(value: Any) -> float | None:
     if isinstance(value, bool) or value is None:
@@ -1060,9 +1206,14 @@ def _fingerprint_device_rows(
             number = _metadata_number(value)
             return None if number is None else int(round(float(number) / 1024.0))
 
+        identity_row = dict(row)
+        identity_row["kind"] = str(kind or "")
+        identity = _launch_plan.canonical_device_identity(
+            identity_row, endpoint=endpoint, kind=str(kind or "")
+        )
         entry: dict[str, Any] = {
             "endpoint": endpoint,
-            "id": rid,
+            "device_key": identity,
             "kind": str(kind or ""),
             "total_mib": total,
             "free_mib_bucket": _bucket(free),
@@ -1072,7 +1223,9 @@ def _fingerprint_device_rows(
             if row.get(extra_key) is not None:
                 entry[extra_key] = row.get(extra_key)
         normalized.append(entry)
-    normalized.sort(key=lambda item: (item["endpoint"], item["id"]))
+    normalized.sort(
+        key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":"), default=str)
+    )
     return normalized
 
 
@@ -1185,6 +1338,11 @@ def _preview_capacity(
     weight_mib = _metadata_number(plan.get("weight_mib"))
     if weight_mib is None:
         weight_mib = _metadata_number(meta.get("tensor_weight_mib")) or 0.0
+    total_weight_mib = _metadata_number(plan.get("total_weight_mib"))
+    if total_weight_mib is None:
+        total_weight_mib = _metadata_number(meta.get("tensor_weight_mib")) or weight_mib
+    coordinator_mapped_mib = _metadata_number(plan.get("coordinator_mapped_mib")) or 0.0
+    prediction_mib = _metadata_number(plan.get("prediction_mib")) or 0.0
     kv_mib = _metadata_number(plan.get("kv_mib")) or 0.0
     margin_mib = _metadata_number(plan.get("margin_mib"))
     if margin_mib is None:
@@ -1194,16 +1352,70 @@ def _preview_capacity(
     if need_mib is None or need_mib <= 0:
         need_mib = weight_mib + kv_mib + margin_mib
     sufficient = bool(plan.get("ok"))
+    coordinator_capacity: dict[str, Any] | None = None
+    coordinator_deficit_mib = 0.0
+    coordinator_memory = plan.get("coordinator_memory")
+    if coordinator_mapped_mib > 0 and isinstance(coordinator_memory, Mapping) and coordinator_memory:
+        try:
+            from memory_accounting import coordinator_memory_requirement
+
+            def _coord_first(*keys: str) -> Any:
+                for key in keys:
+                    if coordinator_memory.get(key) is not None:
+                        return coordinator_memory.get(key)
+                return None
+
+            account = coordinator_memory_requirement(
+                coordinator_mapped_mib,
+                available_mib=_coord_first(
+                    "available_mib", "free_mib", "memory_available_mib"
+                ),
+                total_mib=coordinator_memory.get("total_mib"),
+                os_reserve_mib=_coord_first(
+                    "os_reserve_mib", "os_worker_reserve_mib"
+                ),
+                reserve_mib=_coord_first("reserve_mib", "coordinator_reserve_mib"),
+                compute_output_buffers_mib=coordinator_memory.get(
+                    "compute_output_buffers_mib"
+                ),
+                compute_buffers_mib=coordinator_memory.get("compute_buffers_mib"),
+                output_buffers_mib=coordinator_memory.get("output_buffers_mib"),
+                source=str(coordinator_memory.get("source") or ""),
+                draft_model_mib=(
+                    prediction_mib
+                    if bool(plan.get("load_mtp"))
+                    else 0.0
+                ),
+            )
+            coordinator_capacity = account.as_dict()
+            if account.capacity_checked and not account.fits:
+                sufficient = False
+                coordinator_deficit_mib = float(account.deficit_mib)
+        except (TypeError, ValueError):
+            coordinator_capacity = None
     # ``have_mib`` comes from layer_split's weight budgets, which are already
     # net of per-device KV/compute/RPC/safety reserves. A schedulable plan is
     # therefore sufficient with zero deficit; comparing gross ``need_mib``
     # against net ``have_mib`` would report a contradictory deficit.
-    deficit_mib = 0.0 if sufficient else max(0.0, need_mib - have_mib)
+    deficit_mib = 0.0 if sufficient else max(
+        coordinator_deficit_mib,
+        max(0.0, need_mib - have_mib) if not bool(plan.get("ok")) else 0.0,
+    )
     if sufficient:
         headroom = max(0.0, have_mib - weight_mib)
         message = (
             f"Model fits: weights {weight_mib:.1f} MiB, {have_mib:.1f} MiB "
             f"allocatable after reserves ({headroom:.1f} MiB headroom)."
+        )
+    elif coordinator_deficit_mib > 0 and bool(plan.get("ok")):
+        coord = coordinator_capacity or {}
+        message = (
+            "Insufficient coordinator memory: coordinator needs "
+            f"{float(coord.get('required_mib') or 0.0):.1f} MiB "
+            f"(mapped {coordinator_mapped_mib:.1f} MiB + reserves "
+            f"{float(coord.get('reserves_total_mib') or 0.0):.1f} MiB) but only "
+            f"{float(coord.get('available_mib') or 0.0):.1f} MiB is available; "
+            f"free at least {coordinator_deficit_mib:.1f} MiB on the coordinator."
         )
     elif deficit_mib > 0 and weight_mib > 0:
         message = (
@@ -1216,7 +1428,7 @@ def _preview_capacity(
     else:
         reason = str(plan.get("error") or "placement could not be scheduled")
         message = f"Insufficient capacity: {reason}"
-    return {
+    capacity = {
         "sufficient": sufficient,
         "need_mib": need_mib,
         "allocatable_mib": have_mib,
@@ -1224,10 +1436,16 @@ def _preview_capacity(
         "deficit_mib": deficit_mib,
         "message": message,
         "weight_mib": weight_mib,
+        "total_weight_mib": total_weight_mib,
+        "rpc_weight_mib": weight_mib,
+        "coordinator_mapped_mib": coordinator_mapped_mib,
+        "prediction_mib": prediction_mib,
         "kv_mib": kv_mib,
         "margin_mib": margin_mib,
     }
-
+    if coordinator_capacity is not None:
+        capacity["coordinator"] = coordinator_capacity
+    return capacity
 
 def build_placement_preview(
     model_spec_or_path: str | Path,
@@ -1240,14 +1458,20 @@ def build_placement_preview(
     auto_distribute: bool = True,
     approx_params: int | None = None,
     min_devices: int | None = None,
+    coordinator_memory: Mapping[str, Any] | None = None,
+    coordinator_available_mib: float | None = None,
+    coordinator_total_mib: float | None = None,
+    coordinator_source: str = "",
+    load_mtp: bool = False,
 ) -> dict[str, Any]:
     """Preview placement using the exact estimate_placement/GGUF planner."""
     computed_at = time.time()
     schedule_mode = resolve_schedule_mode(mode)
     auto_flag = bool(auto_distribute)
-    devices_input = [
-        dict(row) for row in (rpc_devices or []) if isinstance(row, Mapping)
-    ]
+    devices_input = sorted(
+        [dict(row) for row in (rpc_devices or []) if isinstance(row, Mapping)],
+        key=_launch_plan.canonical_device_sort_key,
+    )
     online_set = (
         None
         if online_endpoints is None
@@ -1363,6 +1587,11 @@ def build_placement_preview(
         online_endpoints=online_set,
         model_path=metadata.get("path"),
         min_devices=desired_min,
+        coordinator_memory=coordinator_memory,
+        coordinator_available_mib=coordinator_available_mib,
+        coordinator_total_mib=coordinator_total_mib,
+        coordinator_source=coordinator_source,
+        load_mtp=load_mtp,
     )
     if plan.get("ok"):
         return _finish(True, True, None, plan)
@@ -1496,7 +1725,11 @@ def _profile_name_and_endpoints(
     if profile is None and get_core_profile is not None:
         profile = get_core_profile()
     if isinstance(profile, dict):
-        name = str(profile.get("name") or CORE_PROFILE_NAME)
+        name = str(
+            profile.get("name")
+            or profile.get("profile")
+            or CORE_PROFILE_NAME
+        )
         endpoints = [normalize_endpoint(str(e)) for e in (profile.get("endpoints") or []) if e]
         return name, endpoints
     if profile is not None and hasattr(profile, "endpoints"):
@@ -1734,6 +1967,14 @@ def _capture_last_known_good() -> LastKnownGoodSnapshot | None:
     except (TypeError, ValueError):
         return None
     profile_name, endpoints = _profile_name_and_endpoints(profile)
+    match = placement_match(placement, actual)
+    verification = placement_verification(actual, match)
+    operational = (
+        match is not False
+        and not (isinstance(actual, dict) and actual.get("mapping_error"))
+        and verification
+        in {"runtime_verified", "runtime_memory_observed", "runtime_device_observed"}
+    )
     if (
         not path
         or not model_id
@@ -1745,7 +1986,7 @@ def _capture_last_known_good() -> LastKnownGoodSnapshot | None:
         }
         or not endpoints
         or len(endpoints) != len(set(endpoints))
-        or placement_match(placement, actual) is not True
+        or not (match is True or operational)
         or loaded.get("actual_placement") != actual_placement_fingerprint(actual)
     ):
         return None
@@ -2394,7 +2635,11 @@ def _validate_plan_admission(
         "approx_params": meta.get("approx_params"),
         "phone_hosts": phone_hosts,
         "allow_missing_model": allow_missing_model,
+        "coordinator_memory": placement.get("coordinator_memory"),
+        "load_mtp": placement.get("load_mtp"),
     }
+    if not Path(path).is_file() or placement.get("kv_source") == "explicit":
+        kwargs["kv_mib"] = placement.get("kv_mib")
     for key in (
         "model_sizes",
         "gguf_info",
@@ -2439,6 +2684,8 @@ def refresh_actual_allocation() -> dict | None:
         if parsed is not None:
             current_source = str((current or {}).get("source") or "")
             if current is None or current_source != "runtime_log":
+                parsed = dict(parsed)
+                parsed.setdefault("observed_at", time.time())
                 _actual_allocation = parsed
                 current = parsed
         elif current is not None:
@@ -2678,8 +2925,11 @@ def runtime_process_allocation(pid: int | None, predicted: dict | None) -> dict 
         "layers_observed": layers_observed,
         "memory_observed": memory_observed,
         "evidence": "live_coordinator_command_line_and_device_buffers",
+        "evidence_kind": "exact_layers" if layers_observed else "device_memory_buffers",
         "rpc_endpoints": list(rpc_endpoints),
         "command": command,
+        "observed_at": time.time(),
+        "process": {"pid": pid},
     }
 
 
@@ -2726,12 +2976,18 @@ def _append_log(line: str) -> None:
             if len(_allocation_lines) > 80:
                 _allocation_lines[:] = _allocation_lines[-80:]
             # Incremental best-effort refresh when allocation-ish lines appear.
-            parsed = parse_actual_allocation(
-                _allocation_lines,
-                placement=dict(_placement) if isinstance(_placement, dict) else None,
-            )
-            if parsed:
-                _actual_allocation = parsed
+            # Only attach evidence to an active process; logs from a failed
+            # attempt remain in the log tail for diagnostics but must never
+            # resurrect active runtime placement after cleanup.
+            if _proc is not None:
+                parsed = parse_actual_allocation(
+                    _allocation_lines,
+                    placement=dict(_placement) if isinstance(_placement, dict) else None,
+                )
+                if parsed:
+                    parsed = dict(parsed)
+                    parsed.setdefault("observed_at", time.time())
+                    _actual_allocation = parsed
         if READINESS_RE.search(stripped):
             _ready = True
 
@@ -2788,10 +3044,12 @@ def server_healthy() -> bool:
 
 def reset_deployment_for_tests() -> None:
     global _inference_active, _last_exit_noted, _joint_list_devices_cb
-    global _admission_evidence, _canary_evidence
+    global _admission_evidence, _canary_evidence, _active_deployment, _load_diagnostics
     with _lock:
         _admission_evidence = None
         _canary_evidence = None
+        _active_deployment = None
+        _load_diagnostics = None
     with _deployment_lock:
         _deployment.clear()
         _deployment.update(
@@ -3243,58 +3501,92 @@ def _model_label(meta: dict | None, path_hint: str = "") -> str:
     return str(meta.get("name") or meta.get("id") or meta.get("filename") or path_hint or "")
 
 
-def _cleanup_incomplete_process() -> None:
-    """Terminate a failed/partial llama-server without wiping placement diagnostics."""
-    global _proc, _log_thread, _ready
+def _clear_active_runtime_state_locked(*, clear_logs: bool = False) -> None:
+    """Clear every field that could be mistaken for active inference placement.
+
+    Logs and the last structured load diagnostics are intentionally preserved
+    separately from active placement state.
+    """
+    global _active_deployment, _canary_evidence, _error, _launch_membership
+    global _loaded, _placement, _ready, _rpc_used, _schedule_mode
+    global _tensor_split, _actual_allocation
+    _ready = False
+    _loaded = None
+    _placement = None
+    _actual_allocation = None
+    _tensor_split = None
+    _rpc_used = None
+    _schedule_mode = None
+    _launch_membership = None
+    _canary_evidence = None
+    _active_deployment = None
+    if clear_logs:
+        _log_lines.clear()
+        _allocation_lines.clear()
+
+
+def _cleanup_incomplete_process() -> dict[str, Any]:
+    """Terminate a failed/partial llama-server and clear active placement.
+
+    Returns structured cleanup diagnostics (pid/reason/exit_code) so callers
+    can preserve the failed attempt in deployment history.  Log tail and
+    failed-attempt diagnostics remain available; active placement fields are
+    cleared so APIs/UI never report old inference after a failed load.
+    """
+    global _proc, _log_thread
     with _lock:
         proc = _proc
         _proc = None
-        ready_was = _ready
-        _ready = False
-    if proc is None:
-        return
-    exit_code: int | None = None
-    try:
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                exit_code = proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                exit_code = proc.wait(timeout=5)
-        else:
-            exit_code = proc.poll()
-    except OSError:
-        pass
-    _finalize_diag_session(exit_code, reason="cleanup")
-    if _log_thread and _log_thread.is_alive():
-        _log_thread.join(timeout=2)
+        ready_was = bool(_ready)
+        pid = getattr(proc, "pid", None) if proc is not None else None
+    cleanup: dict[str, Any] = {
+        "pid": pid,
+        "reason": "no_process",
+        "exit_code": None,
+        "was_ready": ready_was,
+    }
+    if proc is not None:
+        exit_code: int | None = None
+        try:
+            code = proc.poll()
+            if code is not None:
+                exit_code = code
+                cleanup["reason"] = "exited_before_cleanup"
+            else:
+                proc.terminate()
+                try:
+                    exit_code = proc.wait(timeout=10)
+                    cleanup["reason"] = "terminated"
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    exit_code = proc.wait(timeout=5)
+                    cleanup["reason"] = "killed"
+        except OSError:
+            cleanup["reason"] = "cleanup_error"
+        cleanup["exit_code"] = exit_code
+        _finalize_diag_session(exit_code, reason="cleanup")
+        if _log_thread and _log_thread.is_alive():
+            _log_thread.join(timeout=2)
     with _lock:
         _log_thread = None
-        if not ready_was:
-            # Keep logs from the failed attempt for the next status payload.
-            pass
+        # Keep logs from the failed attempt for diagnostics, but never keep
+        # stale active placement/loaded/process evidence.
+        _clear_active_runtime_state_locked(clear_logs=False)
+    _clear_persisted_coordinator_state()
+    return cleanup
 
 
 def unload() -> str:
-    global _proc, _log_thread, _ready, _error, _loaded, _placement
-    global _tensor_split, _rpc_used, _actual_allocation, _schedule_mode, _launch_membership
-    global _canary_evidence
+    """Stop the active coordinator and clear all active placement evidence."""
+    global _proc, _log_thread, _error
     with _lock:
         proc = _proc
         _proc = None
     if proc is None:
         with _lock:
-            _ready = False
-            _loaded = None
-            _placement = None
-            _actual_allocation = None
-            _tensor_split = None
-            _rpc_used = None
-            _schedule_mode = None
-            _launch_membership = None
-            _canary_evidence = None
+            _clear_active_runtime_state_locked(clear_logs=False)
             _error = None
+        _clear_persisted_coordinator_state()
         return "llama-server is not running."
     exit_code: int | None = None
     try:
@@ -3310,18 +3602,9 @@ def unload() -> str:
         _log_thread.join(timeout=2)
     with _lock:
         _log_thread = None
-        _ready = False
-        _loaded = None
-        _placement = None
-        _actual_allocation = None
-        _tensor_split = None
-        _rpc_used = None
-        _schedule_mode = None
-        _launch_membership = None
-        _canary_evidence = None
+        _clear_active_runtime_state_locked(clear_logs=True)
         _error = None
-        _log_lines.clear()
-        _allocation_lines.clear()
+    _clear_persisted_coordinator_state()
     return "llama-server stopped."
 
 
@@ -3339,7 +3622,7 @@ def _start_server_process(
 ) -> None:
     global _proc, _log_thread, _ready, _error, _loaded, _placement
     global _tensor_split, _rpc_used, _actual_allocation, _schedule_mode
-    global _launch_membership, _diag_session, _admission_evidence
+    global _launch_membership, _diag_session, _admission_evidence, _active_deployment
     if _diag_session is not None:
         _finalize_diag_session(None, reason="superseded")
     raw_snapshot = [
@@ -3473,16 +3756,24 @@ def _start_server_process(
     # and ordered local device snapshot before any process/diagnostics state is
     # created.  Never run inside _lock.
     try:
+        placement_kv = placement.get("kv_mib") if isinstance(placement, dict) else None
+        admission_kv = (
+            placement_kv
+            if (not Path(path).is_file())
+            or (isinstance(placement, dict) and placement.get("kv_source") == "explicit")
+            else None
+        )
         admission = _memory_admission.validate_launch_admission(
             argv=cmd,
             devices=snapshot,
             placement=launch_placement,
             model_path=path,
             ctx=ctx,
-            kv_mib=placement.get("kv_mib") if isinstance(placement, dict) else None,
+            kv_mib=admission_kv,
             approx_params=meta.get("approx_params"),
             phone_hosts=phone_hosts,
             allow_missing_model=not Path(path).is_file(),
+            load_mtp=placement.get("load_mtp") if isinstance(placement, dict) else None,
         )
     except _memory_admission.AdmissionError as exc:
         with _lock:
@@ -3542,7 +3833,12 @@ def _start_server_process(
         _log_thread = thread
         _ready = False
         _error = None
-        _loaded = {
+        active_identity = (
+            dict(_active_deployment)
+            if isinstance(_active_deployment, dict)
+            else None
+        )
+        loaded_identity = {
             "id": meta.get("id"),
             "name": meta.get("name"),
             "filename": meta.get("filename") or path.name,
@@ -3552,6 +3848,16 @@ def _start_server_process(
             "n_parallel": 1,
             **fingerprint,
         }
+        if active_identity:
+            for key in ("deployment_id", "request_id", "attempt"):
+                if active_identity.get(key) is not None:
+                    loaded_identity[key] = active_identity[key]
+            _active_deployment = {
+                **active_identity,
+                "pid": proc.pid,
+                "process_started_at": time.time(),
+            }
+        _loaded = loaded_identity
         _placement = launch_placement
         _actual_allocation = None
         _tensor_split = launch_tensor_split
@@ -3656,6 +3962,8 @@ def prepare_launch_plan(
     phone_hosts: set[str] | None,
     joint_list_devices: Callable[[str], list[dict]] | None = None,
     profile: LaunchProfileAnnotation | dict | None = None,
+    coordinator_memory: Mapping[str, Any] | None = None,
+    load_mtp: bool = False,
 ) -> dict[str, Any]:
     """Validate core membership + placement without touching a running server.
 
@@ -3717,9 +4025,18 @@ def prepare_launch_plan(
         mode=mode,
         online_endpoints=online_eps or None,
         model_path=path,
+        coordinator_memory=coordinator_memory,
+        load_mtp=load_mtp,
     )
     if not placement.get("ok"):
         raise RuntimeError(placement.get("error") or "Model does not fit the cluster.")
+    if (
+        isinstance(coordinator_memory, Mapping)
+        and coordinator_memory
+        and not isinstance(placement.get("coordinator_memory"), Mapping)
+    ):
+        placement = dict(placement)
+        placement["coordinator_memory"] = dict(coordinator_memory)
 
     # A measured diagnostic split can be supplied for a known heterogeneous
     # canary. Keep it inside the plan so command, evidence and reuse identity
@@ -3755,14 +4072,10 @@ def prepare_launch_plan(
         placement["predicted_devices"] = updated_rows
         placement["devices"] = list(updated_rows)
 
-    # Align predicted device order with frozen membership when possible.
-    predicted = placement.get("predicted_devices") or placement.get("devices") or []
-    if predicted and order_devices_by_endpoints is not None:
-        ordered_pred = order_devices_by_endpoints(predicted, membership["endpoints"])
-        if ordered_pred:
-            placement = dict(placement)
-            placement["predicted_devices"] = ordered_pred
-
+    # Placement row order is authoritative and already canonical from the
+    # scheduler. Never reorder rows against tensor_split/layer ranges here:
+    # launch endpoints, --device mapping, snapshots and tensor-split all follow
+    # this exact order.
     placement = dict(placement)
     selected_before_resolution = [
         dict(row)
@@ -3944,6 +4257,8 @@ def _attempt_load_time_recovery(
             "accepting_requests": False,
             "reason": error,
         }
+    if isinstance(result, dict):
+        result.setdefault("original_error", load_error)
     return LoadRecoveryError(load_error, result)
 
 
@@ -3965,12 +4280,16 @@ def load_model(
     stage_observer: Callable[[str, str | None], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     canary_runner: Callable[..., Mapping[str, Any]] | None = None,
+    deployment_id: str | None = None,
+    coordinator_memory: Mapping[str, Any] | None = None,
+    load_mtp: bool = False,
+    _allow_recovery: bool = True,
 ) -> str:
     """Load a GGUF on llama-server with Adaptive Layer Scheduler placement.
 
     Default launch membership is the named **core** profile (PC + cluster-server).
     Candidate validation (joint probe, ids, placement) runs before unloading a
-    working server. Distributed RPC is mandatory when ≥2 online workers exist.
+    working server. Distributed RPC is mandatory when >=2 online workers exist.
     """
     if ctx < 64 or ctx > 131072:
         raise ValueError("Context must be between 64 and 131072.")
@@ -3979,13 +4298,85 @@ def load_model(
     retries = LOAD_RETRIES if max_retries is None else max(0, int(max_retries))
     last_known_good = _capture_last_known_good()
     global _refresh_rpc_cb, _joint_list_devices_cb, _error, _actual_allocation
-    global _canary_evidence
+    global _canary_evidence, _load_diagnostics, _active_deployment
     _refresh_rpc_cb = refresh_rpc
     _joint_list_devices_cb = joint_list_devices
+
+    resolved_deployment_id = str(
+        deployment_id or f"load-{int(time.time() * 1000):x}-{time.time_ns() & 0xffffff:06x}"
+    )
+    model_name = str(meta.get("name") or path.name)
+    load_started_at = time.time()
+    current_stage = _load_lifecycle.STAGE_VALIDATING_MODEL
+    attempts: list[dict[str, Any]] = []
+    load_diag: dict[str, Any] = {
+        "deployment_id": resolved_deployment_id,
+        "request_id": resolved_deployment_id,
+        "model_id": meta.get("id"),
+        "model": model_name,
+        "model_path": str(path),
+        "ctx": ctx,
+        "schedule_mode": mode,
+        "max_retries": retries,
+        "started_at": load_started_at,
+        "attempts": attempts,
+        "status": "running",
+        "final_error": None,
+        "recovery": None,
+    }
+
+    def _remember_active_deployment(*, attempt: int, stage: str) -> None:
+        global _active_deployment
+        with _lock:
+            proc_now = _proc
+            proc_alive = proc_now is not None and proc_now.poll() is None
+            existing_map = (
+                dict(_active_deployment)
+                if isinstance(_active_deployment, dict)
+                else {}
+            )
+            if (
+                attempt == 0
+                and proc_alive
+                and existing_map.get("deployment_id") != resolved_deployment_id
+            ):
+                # Candidate validation happens before an existing healthy
+                # deployment is displaced; keep its process identity active.
+                return
+            existing = (
+                existing_map
+                if existing_map.get("deployment_id") == resolved_deployment_id
+                else {}
+            )
+            _active_deployment = {
+                **existing,
+                "deployment_id": resolved_deployment_id,
+                "request_id": resolved_deployment_id,
+                "model_id": meta.get("id"),
+                "model": model_name,
+                "model_path": str(path),
+                "ctx": ctx,
+                "schedule_mode": mode,
+                "attempt": attempt,
+                "stage": stage,
+                "started_at": load_started_at,
+            }
+
+    def _sync_diagnostics(**fields: Any) -> None:
+        global _load_diagnostics
+        with _lock:
+            load_diag.update(fields)
+            load_diag["attempts"] = attempts
+            _load_diagnostics = load_diag
+
+    _remember_active_deployment(attempt=0, stage=current_stage)
     with _lock:
         _canary_evidence = None
+        _load_diagnostics = load_diag
 
     def _emit_stage(stage: str, message: str | None = None) -> None:
+        nonlocal current_stage
+        current_stage = stage
         if stage_observer is None:
             return
         try:
@@ -4000,11 +4391,93 @@ def load_model(
         if _is_cancelled():
             raise LoadCancelled("Load cancelled by operator.")
 
-    _emit_stage(
-        _load_lifecycle.STAGE_VALIDATING_MODEL,
-        "Validating model path and GGUF metadata…",
-    )
-    _raise_if_cancelled()
+    def _new_attempt(stage: str) -> dict[str, Any]:
+        record: dict[str, Any] = {
+            "attempt": len(attempts) + 1,
+            "deployment_id": resolved_deployment_id,
+            "model_id": meta.get("id"),
+            "model": model_name,
+            "model_path": str(path),
+            "ctx": ctx,
+            "stage": stage,
+            "started_at": time.time(),
+            "status": "running",
+            "reason": None,
+            "error": None,
+            "timed_out": False,
+            "exit_code": None,
+            "cleanup": None,
+        }
+        attempts.append(record)
+        _sync_diagnostics(status="running", attempts=attempts)
+        return record
+
+    def _safe_cleanup() -> dict[str, Any] | None:
+        try:
+            cleanup = _cleanup_incomplete_process()
+        except Exception as exc:  # noqa: BLE001 - cleanup diagnostics must not mask failure
+            return {
+                "pid": None,
+                "reason": f"cleanup_exception: {exc}",
+                "exit_code": None,
+                "was_ready": False,
+            }
+        return cleanup if isinstance(cleanup, dict) else None
+
+    def _finish_attempt(
+        record: dict[str, Any],
+        *,
+        reason: str,
+        error: str | None,
+        cleanup: dict[str, Any] | None = None,
+        exit_code: int | None = None,
+        timed_out: bool = False,
+        timeout_s: float | None = None,
+        canary: Mapping[str, Any] | None = None,
+        cancelled: bool = False,
+        process: Mapping[str, Any] | None = None,
+    ) -> None:
+        record["finished_at"] = time.time()
+        try:
+            record["duration_s"] = round(
+                max(0.0, float(record["finished_at"]) - float(record.get("started_at") or record["finished_at"])),
+                3,
+            )
+        except (TypeError, ValueError):
+            record["duration_s"] = None
+        record["reason"] = reason
+        record["error"] = str(error) if error is not None else None
+        record["timed_out"] = bool(timed_out)
+        if timeout_s is not None:
+            record["timeout_s"] = float(timeout_s)
+        record["cancelled"] = bool(cancelled)
+        record["status"] = "cancelled" if cancelled else "failed"
+        record["stage"] = record.get("stage") or current_stage
+        cleanup_map = cleanup if isinstance(cleanup, Mapping) else None
+        if cleanup_map is not None:
+            record["cleanup"] = dict(cleanup_map)
+            record["cleanup_reason"] = cleanup_map.get("reason")
+            if exit_code is None:
+                raw_code = cleanup_map.get("exit_code")
+                if isinstance(raw_code, int) and not isinstance(raw_code, bool):
+                    exit_code = raw_code
+        if exit_code is not None:
+            record["exit_code"] = int(exit_code)
+        if process is not None:
+            record["process"] = dict(process)
+            if record.get("pid") is None and process.get("pid") is not None:
+                record["pid"] = process.get("pid")
+            if exit_code is None and process.get("exit_code") is not None:
+                exit_code = process.get("exit_code")
+                if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+                    record["exit_code"] = int(exit_code)
+        if canary is not None:
+            record["canary"] = deepcopy(dict(canary))
+        _sync_diagnostics(
+            status="cancelled" if cancelled else "failed",
+            final_error=str(error) if error is not None else None,
+            attempts=attempts,
+        )
 
     def _record_failed_admission(exc: _memory_admission.AdmissionError) -> None:
         global _error
@@ -4040,6 +4513,123 @@ def load_model(
             candidate_placement["admission"] = admission
         _record_admission_evidence(admission)
 
+    def _try_generic_restore(
+        snapshot: LastKnownGoodSnapshot | None,
+        *,
+        original_error: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Reload a previously displaced known-good model after failure.
+
+        This runs only when the caller loaded a replacement over a validated
+        existing deployment (``snapshot``) and normal recovery did not handle
+        the failure.  The original candidate failure is never hidden: callers
+        raise :class:`LoadRecoveryError` containing both errors.  Placement is
+        only reported from the restored deployment's own runtime evidence.
+        """
+        global _load_diagnostics
+        nonlocal current_stage
+        if not _allow_recovery or snapshot is None:
+            return None
+        restore_id = f"{resolved_deployment_id}-restore"
+        restore_profile: Any = snapshot.profile
+        if LaunchProfile is not None and isinstance(snapshot.profile, dict):
+            profile_name, profile_endpoints = _profile_name_and_endpoints(
+                snapshot.profile
+            )
+            try:
+                restore_profile = LaunchProfile(
+                    name=profile_name,
+                    endpoints=tuple(profile_endpoints),
+                    members=tuple(snapshot.profile.get("members") or ()),
+                )
+            except TypeError:
+                restore_profile = snapshot.profile
+        try:
+            message = load_model(
+                snapshot.path,
+                snapshot.ctx,
+                rpc_targets=rpc_targets,
+                refresh_rpc=refresh_rpc,
+                phone_hosts=phone_hosts,
+                wait_timeout=wait_timeout,
+                schedule_mode=str(snapshot.loaded.get("schedule_mode") or mode),
+                max_retries=0,
+                joint_list_devices=joint_list_devices,
+                profile=restore_profile,
+                load_failure_observer=None,
+                stage_observer=None,
+                cancel_check=None,
+                canary_runner=canary_runner,
+                deployment_id=restore_id,
+                coordinator_memory=coordinator_memory,
+                load_mtp=load_mtp,
+                _allow_recovery=False,
+            )
+            restored_status = status_dict()
+            verification = restored_status.get("placement_verification")
+            match = restored_status.get("placement_match")
+            accepting = bool(
+                restored_status.get("running")
+                and restored_status.get("ready")
+                and restored_status.get("healthy")
+                and match is not False
+                and verification
+                in {
+                    "runtime_verified",
+                    "runtime_memory_observed",
+                    "runtime_device_observed",
+                }
+            )
+            result: dict[str, Any] = {
+                "ok": accepting,
+                "outcome": (
+                    "restored_last_known_good"
+                    if accepting
+                    else "restore_unverified"
+                ),
+                "accepting_requests": accepting,
+                "restored": accepting,
+                "trigger": "replacement_failure",
+                "original_error": original_error,
+                "restored_model": snapshot.model_id,
+                "restored_model_path": snapshot.path,
+                "restored_deployment_id": restore_id,
+                "placement_verification": verification,
+                "placement_match": match,
+                "message": message if isinstance(message, str) else None,
+            }
+            if not accepting:
+                result["reason"] = (
+                    "restored model did not reach operational verified placement"
+                )
+            return result
+        except Exception as exc:  # noqa: BLE001 - preserve original failure
+            return {
+                "ok": False,
+                "outcome": "restore_failed",
+                "accepting_requests": False,
+                "restored": False,
+                "trigger": "replacement_failure",
+                "original_error": original_error,
+                "restored_model": snapshot.model_id,
+                "restored_model_path": snapshot.path,
+                "restored_deployment_id": restore_id,
+                "reason": f"last-known-good restore failed: {exc}",
+                "error": str(exc),
+            }
+        finally:
+            # Nested recovery loads must not replace the failed candidate's
+            # diagnostic record that is reported to deployment history.
+            with _lock:
+                load_diag["attempts"] = attempts
+                _load_diagnostics = load_diag
+
+    _emit_stage(
+        _load_lifecycle.STAGE_VALIDATING_MODEL,
+        "Validating model path and GGUF metadata…",
+    )
+    _raise_if_cancelled()
+
     # Validate the candidate before touching a healthy server.
     _emit_stage(
         _load_lifecycle.STAGE_PLANNING_ALLOCATION,
@@ -4057,13 +4647,19 @@ def load_model(
             phone_hosts=phone_hosts,
             joint_list_devices=joint_list_devices,
             profile=profile,
+            coordinator_memory=coordinator_memory,
+            load_mtp=load_mtp,
         )
     except _memory_admission.AdmissionError as exc:
         # Capacity/GGUF admission failures are deterministic; fail fast with a
         # structured error instead of waiting on health or worker recovery.
+        record = _new_attempt(current_stage)
         _record_failed_admission(exc)
+        _finish_attempt(record, reason="admission_rejected", error=str(exc))
         raise
     except Exception as exc:
+        record = _new_attempt(current_stage)
+        _finish_attempt(record, reason="planning_failed", error=str(exc))
         # Preserve the working server when the new candidate cannot be validated.
         recovery_error = _attempt_load_time_recovery(
             load_error=str(exc),
@@ -4071,9 +4667,20 @@ def load_model(
             last_known_good=last_known_good,
         )
         if recovery_error is not None:
+            _sync_diagnostics(
+                status="failed",
+                final_error=str(exc),
+                recovery=recovery_error.recovery_result,
+                attempts=attempts,
+            )
             raise recovery_error from exc
         raise
-    _admit_plan(plan)
+    try:
+        _admit_plan(plan)
+    except _memory_admission.AdmissionError as exc:
+        record = _new_attempt(current_stage)
+        _finish_attempt(record, reason="admission_rejected", error=str(exc))
+        raise
     _emit_stage(
         _load_lifecycle.STAGE_CONNECTING_WORKERS,
         "Connecting RPC workers with the validated launch plan…",
@@ -4097,12 +4704,17 @@ def load_model(
         return f"{meta.get('name') or path.name} is already loaded on {llama_base_url()}."
     if running and model_reuse_compatible(loaded_snap, candidate, ready=ready):
         return f"{meta.get('name') or path.name} is already loaded on {llama_base_url()}."
+
+    displaced_last_good: LastKnownGoodSnapshot | None = None
     if running:
+        if last_known_good is not None:
+            displaced_last_good = last_known_good
         unload()
 
     last_error = "load failed"
     for attempt in range(retries + 1):
         if attempt > 0:
+            record = _new_attempt(_load_lifecycle.STAGE_PLANNING_ALLOCATION)
             try:
                 plan = prepare_launch_plan(
                     path,
@@ -4114,14 +4726,22 @@ def load_model(
                     phone_hosts=phone_hosts,
                     joint_list_devices=joint_list_devices,
                     profile=profile,
+                    coordinator_memory=coordinator_memory,
+                    load_mtp=load_mtp,
                 )
             except _memory_admission.AdmissionError as exc:
                 _record_failed_admission(exc)
+                _finish_attempt(record, reason="admission_rejected", error=str(exc))
                 raise
             except Exception as exc:  # noqa: BLE001
                 last_error = str(exc)
+                _finish_attempt(record, reason="planning_failed", error=last_error)
                 break
-            _admit_plan(plan)
+            try:
+                _admit_plan(plan)
+            except _memory_admission.AdmissionError as exc:
+                _finish_attempt(record, reason="admission_rejected", error=str(exc))
+                raise
 
         membership = plan["membership"]
         placement = plan["placement"]
@@ -4131,11 +4751,30 @@ def load_model(
         # still records every device returned by the joint probe, while the
         # tensor split and --device list must have matching cardinality.
         devices = list(placement.get("predicted_devices") or plan["devices"])
+        if attempt == 0:
+            record = _new_attempt(_load_lifecycle.STAGE_CONNECTING_WORKERS)
+        else:
+            record["stage"] = _load_lifecycle.STAGE_CONNECTING_WORKERS
+        record["started_at"] = time.time()
+        _remember_active_deployment(
+            attempt=record["attempt"], stage=_load_lifecycle.STAGE_CONNECTING_WORKERS
+        )
         _emit_stage(
             _load_lifecycle.STAGE_CONNECTING_WORKERS,
             "Connecting RPC workers and launching llama-server…",
         )
-        _raise_if_cancelled()
+        try:
+            _raise_if_cancelled()
+        except LoadCancelled:
+            cleanup = _safe_cleanup()
+            _finish_attempt(
+                record,
+                reason="cancelled",
+                error="Load cancelled by operator.",
+                cleanup=cleanup,
+                cancelled=True,
+            )
+            raise
         try:
             _start_server_process(
                 path,
@@ -4151,12 +4790,48 @@ def load_model(
             )
         except _memory_admission.AdmissionError as exc:
             _record_failed_admission(exc)
-            _cleanup_incomplete_process()
+            cleanup = _safe_cleanup()
+            _finish_attempt(
+                record, reason="admission_rejected", error=str(exc), cleanup=cleanup
+            )
+            if displaced_last_good is not None and _allow_recovery:
+                restore_result = _try_generic_restore(
+                    displaced_last_good, original_error=str(exc)
+                )
+                if restore_result is not None:
+                    _sync_diagnostics(
+                        status="failed",
+                        final_error=str(exc),
+                        recovery=restore_result,
+                        attempts=attempts,
+                    )
+                    if not restore_result.get("accepting_requests"):
+                        with _deployment_lock:
+                            _deployment["state"] = "FAILED"
+                            _deployment["last_error"] = (
+                                f"{exc}; {restore_result.get('reason') or 'last-known-good restore failed'}"
+                            )
+                            _deployment["last_failure_at"] = time.time()
+                    raise LoadRecoveryError(str(exc), restore_result) from exc
             raise
         except (OSError, ValueError) as exc:
             last_error = str(exc)
-            _cleanup_incomplete_process()
-            continue
+            cleanup = _safe_cleanup()
+            _finish_attempt(
+                record,
+                reason="process_start_failed",
+                error=last_error,
+                cleanup=cleanup,
+            )
+            if attempt < retries:
+                time.sleep(0.5)
+                continue
+            break
+        with _lock:
+            if record.get("pid") is None and isinstance(_active_deployment, dict):
+                active_pid = _active_deployment.get("pid")
+                if isinstance(active_pid, int):
+                    record["pid"] = active_pid
         _emit_stage(
             _load_lifecycle.STAGE_ALLOCATING_BUFFERS,
             "Allocating RPC buffers and transferring model weights…",
@@ -4184,39 +4859,85 @@ def load_model(
             # runtime_process_allocation() takes _lock internally, so it must
             # never be called from inside a _lock critical section.
             with _lock:
-                runtime_pid = _proc.pid if _proc is not None else None
+                proc_now = _proc
+                runtime_pid = (
+                    proc_now.pid
+                    if proc_now is not None and proc_now.poll() is None
+                    else None
+                )
                 need_runtime_allocation = _actual_allocation is None and runtime_pid is not None
             if need_runtime_allocation:
                 runtime_actual = runtime_process_allocation(runtime_pid, placement)
                 if runtime_actual is not None:
                     with _lock:
                         if _actual_allocation is None:
+                            runtime_actual = dict(runtime_actual)
+                            runtime_actual.setdefault("observed_at", time.time())
+                            runtime_actual.setdefault("process", {"pid": runtime_pid})
                             _actual_allocation = runtime_actual
             with _lock:
                 if _actual_allocation is None:
                     # Newer llama.cpp builds may omit per-layer allocation
                     # lines while still proving a successful model load. A
                     # health poll is readiness evidence only. Keep it
-                    # distinct so qualification cannot mistake a launch plan
-                    # for observed device-level placement.
+                    # distinct and never copy planned layer counts into
+                    # observed_layers/layers.
                     selected = list(placement.get("predicted_devices") or [])
                     _actual_allocation = {
                         "tensor_split": tensor_split or "",
                         "devices": [
                             {
                                 "id": str(row.get("id") or ""),
-                                "layers": int(row.get("layers") or 0),
-                                "layer_range": row.get("layer_range"),
+                                "runtime_device_id": str(
+                                    row.get("runtime_device_id") or row.get("id") or ""
+                                ),
+                                "device_key": row.get("device_key")
+                                or row.get("backend_id"),
+                                "endpoint": normalize_endpoint(
+                                    str(row.get("endpoint") or "")
+                                ),
+                                "placement_index": row.get("placement_index"),
+                                "observed_layers": None,
+                                "layers_observed": False,
+                                "layers": None,
                             }
                             for row in selected
                         ],
                         "source": "health_verified",
                         "verification": "health_verified",
                         "evidence": "health_poll_after_accepted_launch",
+                        "device_observed": False,
+                        "layers_observed": False,
+                        "memory_observed": False,
+                        "observed_at": time.time(),
                     }
+                if isinstance(_actual_allocation, dict):
+                    _actual_allocation.setdefault(
+                        "deployment_id", resolved_deployment_id
+                    )
+                    _actual_allocation.setdefault("model_id", meta.get("id"))
+                    _actual_allocation.setdefault("model_path", str(path))
+                    _actual_allocation.setdefault(
+                        "process",
+                        {"pid": runtime_pid} if runtime_pid is not None else None,
+                    )
                 if _loaded is not None:
-                    _loaded["actual_placement"] = actual_placement_fingerprint(_actual_allocation)
-                actual_for_qualification = dict(_actual_allocation) if _actual_allocation else None
+                    _loaded["deployment_id"] = resolved_deployment_id
+                    _loaded["attempt"] = record["attempt"]
+                    _loaded["actual_placement"] = actual_placement_fingerprint(
+                        _actual_allocation
+                    )
+                if isinstance(_active_deployment, dict):
+                    _active_deployment.update(
+                        {
+                            "attempt": record["attempt"],
+                            "stage": _load_lifecycle.STAGE_VERIFYING_PLACEMENT,
+                            "pid": runtime_pid,
+                        }
+                    )
+                actual_for_qualification = (
+                    dict(_actual_allocation) if _actual_allocation else None
+                )
             match_for_qualification = placement_match(placement, actual_for_qualification)
             verification_for_qualification = placement_verification(
                 actual_for_qualification, match_for_qualification
@@ -4226,7 +4947,18 @@ def load_model(
                     _load_lifecycle.STAGE_RUNNING_CANARY,
                     "Running a short generation canary before declaring readiness…",
                 )
-                _raise_if_cancelled()
+                try:
+                    _raise_if_cancelled()
+                except LoadCancelled:
+                    cleanup = _safe_cleanup()
+                    _finish_attempt(
+                        record,
+                        reason="cancelled",
+                        error="Load cancelled by operator.",
+                        cleanup=cleanup,
+                        cancelled=True,
+                    )
+                    raise
                 canary_model = str(
                     (_loaded or {}).get("name")
                     or meta.get("name")
@@ -4260,7 +4992,14 @@ def load_model(
                     )
                     with _lock:
                         _error = last_error
-                    _cleanup_incomplete_process()
+                    cleanup = _safe_cleanup()
+                    _finish_attempt(
+                        record,
+                        reason="canary_failed",
+                        error=last_error,
+                        cleanup=cleanup,
+                        canary=canary_map,
+                    )
                     if attempt < retries:
                         time.sleep(0.5)
                         continue
@@ -4288,23 +5027,75 @@ def load_model(
                 except Exception:  # noqa: BLE001 — never fail load on telemetry
                     pass
             _emit_stage(_load_lifecycle.STAGE_READY, "Model is ready.")
+            with _lock:
+                if isinstance(_active_deployment, dict):
+                    _active_deployment["stage"] = _load_lifecycle.STAGE_READY
+            record["status"] = "succeeded"
+            record["finished_at"] = time.time()
+            record["duration_s"] = round(
+                max(0.0, record["finished_at"] - float(record["started_at"])), 3
+            )
+            _sync_diagnostics(
+                status="succeeded",
+                final_error=None,
+                finished_at=time.time(),
+                attempts=attempts,
+            )
             return (
                 f"{meta.get('name') or path.name} is served at {llama_base_url()} "
                 f"(RPC layer split, mode={mode}, profile={membership.get('profile')})."
             )
 
         if _is_cancelled():
-            _cleanup_incomplete_process()
+            cleanup = _safe_cleanup()
+            _finish_attempt(
+                record,
+                reason="cancelled",
+                error="Load cancelled by operator.",
+                cleanup=cleanup,
+                cancelled=True,
+            )
             raise LoadCancelled("Load cancelled by operator.")
         tail = log_tail(12)
         with _lock:
-            code = _proc.poll() if _proc else None
+            proc_now = _proc
+            code = proc_now.poll() if proc_now else None
+            pid_now = proc_now.pid if proc_now is not None else None
             _error = f"llama-server did not become ready (exit {code})."
             last_error = _error
         refresh_actual_allocation()
-        _cleanup_incomplete_process()
+        cleanup = _safe_cleanup()
+        timed_out = code is None
+        failure_reason = "timeout" if timed_out else "exited_before_ready"
+        if timed_out:
+            last_error = (
+                f"{last_error} Timed out waiting for readiness after "
+                f"{per_attempt_timeout:g}s."
+            )
+        if isinstance(cleanup, dict) and cleanup.get("exit_code") is not None:
+            last_error = (
+                f"{last_error} Cleanup {cleanup.get('reason')} "
+                f"exit code {cleanup.get('exit_code')}."
+            )
         detail = "\n".join(tail)
         last_error = last_error + (f"\n{detail}" if detail else "")
+        _finish_attempt(
+            record,
+            reason=failure_reason,
+            error=last_error,
+            cleanup=cleanup,
+            timed_out=timed_out,
+            timeout_s=per_attempt_timeout if timed_out else None,
+            process={
+                "pid": pid_now,
+                "exit_code": (
+                    cleanup.get("exit_code")
+                    if isinstance(cleanup, dict)
+                    else code
+                ),
+                "exited_before_cleanup": code is not None,
+            },
+        )
         # Bounded retry with a fresh plan; no Ollama fallback / quant change.
         if attempt < retries:
             time.sleep(0.5)
@@ -4313,14 +5104,62 @@ def load_model(
 
     with _lock:
         _error = last_error
+    _sync_diagnostics(status="failed", final_error=last_error, attempts=attempts)
     recovery_error = _attempt_load_time_recovery(
         load_error=last_error,
         observer=load_failure_observer,
         last_known_good=last_known_good,
     )
     if recovery_error is not None:
+        _sync_diagnostics(
+            status="failed",
+            final_error=last_error,
+            recovery=recovery_error.recovery_result,
+            attempts=attempts,
+        )
         raise recovery_error
+    if _allow_recovery and displaced_last_good is not None:
+        restore_result = _try_generic_restore(
+            displaced_last_good, original_error=last_error
+        )
+        if restore_result is not None:
+            _sync_diagnostics(
+                status="failed",
+                final_error=last_error,
+                recovery=restore_result,
+                attempts=attempts,
+            )
+            if not restore_result.get("accepting_requests"):
+                with _deployment_lock:
+                    _deployment["state"] = "FAILED"
+                    _deployment["last_error"] = (
+                        f"{last_error}; {restore_result.get('reason') or 'last-known-good restore failed'}"
+                    )
+                    _deployment["last_failure_at"] = time.time()
+            raise LoadRecoveryError(last_error, restore_result)
+    with _lock:
+        proc_now = _proc
+        alive_healthy = (
+            proc_now is not None
+            and proc_now.poll() is None
+            and bool(_ready)
+        )
+    if not alive_healthy:
+        with _deployment_lock:
+            _deployment["state"] = "FAILED"
+            _deployment["last_error"] = last_error
+            _deployment["last_failure_at"] = time.time()
     raise RuntimeError(last_error)
+
+def load_diagnostics() -> dict | None:
+    """Return a defensive copy of the latest load attempt diagnostics."""
+    with _lock:
+        if not isinstance(_load_diagnostics, dict):
+            return None
+        return deepcopy(_load_diagnostics)
+
+
+last_load_failure_details = load_diagnostics
 
 
 def log_tail(limit: int = 20) -> list[str]:
@@ -4333,9 +5172,9 @@ def status_dict() -> dict:
         proc = _proc
         alive = proc is not None and proc.poll() is None
         pid = proc.pid if alive and proc else None
+        raw_loaded = dict(_loaded) if _loaded else None
         placement = dict(_placement) if _placement else None
         actual = dict(_actual_allocation) if _actual_allocation else None
-        loaded = dict(_loaded) if _loaded else None
         membership = dict(_launch_membership) if _launch_membership else None
         persisted_pid = _persisted_pid
         ready = bool(_ready and alive)
@@ -4345,37 +5184,38 @@ def status_dict() -> dict:
         error = _error
         admission = dict(_admission_evidence) if _admission_evidence else None
         canary = dict(_canary_evidence) if _canary_evidence else None
-        log_tail = list(_log_lines[-24:])
+        load_tail = list(_log_lines[-24:])
         allocation_log = list(_allocation_lines[-24:])
         download = _model_manager.status()
-        # Re-parse if we have logs but no actual yet.
-        if actual is None and (_allocation_lines or _log_lines):
-            actual = parse_actual_allocation(
-                list(_allocation_lines) + list(_log_lines),
-                placement=placement,
-            )
-        match = placement_match(placement, actual)
-        verification = placement_verification(actual, match)
-        predicted = None
-        if placement:
-            predicted = {
-                "mode": placement.get("mode") or _schedule_mode,
-                "tensor_split": placement.get("tensor_split"),
-                "devices": placement.get("predicted_devices") or placement.get("devices"),
-                "excluded": placement.get("excluded"),
-                "estimated_time_ms": placement.get("estimated_time_ms"),
-                "n_layers": placement.get("n_layers"),
-                "admission": placement.get("admission"),
-            }
-        try:
-            binary = str(_server_binary())
-        except FileNotFoundError:
-            binary = str(LOCAL_LLAMA_SERVER)
-        diag_session = str(_diag_session.path) if _diag_session else None
-        try:
-            diag_root = str(_diagnostics_root(MODELS_DIR)) if _diagnostics_root else str(MODELS_DIR / "diagnostics")
-        except TypeError:
-            diag_root = str(MODELS_DIR / "diagnostics")
+        active_deployment = (
+            dict(_active_deployment) if isinstance(_active_deployment, dict) else None
+        )
+        diagnostics = (
+            deepcopy(_load_diagnostics) if isinstance(_load_diagnostics, dict) else None
+        )
+        persisted_loaded = deepcopy(raw_loaded) if raw_loaded else None
+        # A dead/absent process has no active deployment placement. Preserve
+        # the old snapshot only as explicitly stale diagnostics, never as an
+        # active model/placement/verification state.
+        if not alive:
+            loaded = None
+            placement = None
+            actual = None
+            membership = None
+            tensor_split = None
+            rpc = None
+            schedule_mode = None
+        else:
+            loaded = raw_loaded
+            # Re-parse if we have logs but no actual yet for a live process.
+            if actual is None and (allocation_log or load_tail):
+                parsed = parse_actual_allocation(
+                    list(_allocation_lines) + list(_log_lines),
+                    placement=placement,
+                )
+                if parsed:
+                    actual = dict(parsed)
+                    actual.setdefault("observed_at", time.time())
 
     healthy = server_healthy()
     orphan = False
@@ -4396,11 +5236,8 @@ def status_dict() -> dict:
             # Best-effort: Windows listener PID is owned by dashboard elsewhere.
             pid = None
 
-    persisted_loaded = deepcopy(loaded) if loaded else None
     persisted_stale = bool(persisted_loaded) and not alive
     if persisted_stale:
-        # A persisted snapshot is useful for recovery diagnostics, but must
-        # not be presented as an active model after its coordinator is gone.
         loaded = None
         placement = None
         actual = None
@@ -4408,6 +5245,108 @@ def status_dict() -> dict:
         tensor_split = None
         rpc = None
         schedule_mode = None
+        ready = False
+    if not alive:
+        placement = None
+        actual = None
+        loaded = None
+        membership = None
+        tensor_split = None
+        rpc = None
+        schedule_mode = None
+        ready = False
+
+    identity: dict[str, Any] | None = None
+    if alive:
+        deployment = active_deployment or {}
+        identity = {
+            "deployment_id": (
+                deployment.get("deployment_id")
+                or (loaded or {}).get("deployment_id")
+            ),
+            "request_id": (
+                deployment.get("request_id")
+                or deployment.get("deployment_id")
+                or (loaded or {}).get("deployment_id")
+            ),
+            "model_id": (loaded or {}).get("id") or deployment.get("model_id"),
+            "model": (
+                (loaded or {}).get("name")
+                or deployment.get("model")
+                or deployment.get("model_id")
+            ),
+            "model_path": (loaded or {}).get("path")
+            or deployment.get("model_path"),
+            "attempt": deployment.get("attempt")
+            or (loaded or {}).get("attempt"),
+            "process": {
+                "pid": pid,
+                "alive": pid is not None,
+                "started_at": deployment.get("process_started_at")
+                or deployment.get("started_at"),
+            },
+        }
+    elif isinstance(diagnostics, dict):
+        last_attempt = None
+        raw_attempts = diagnostics.get("attempts")
+        if isinstance(raw_attempts, list) and raw_attempts:
+            candidate_attempt = raw_attempts[-1]
+            if isinstance(candidate_attempt, Mapping):
+                last_attempt = candidate_attempt
+        identity = {
+            "deployment_id": diagnostics.get("deployment_id"),
+            "request_id": diagnostics.get("request_id")
+            or diagnostics.get("deployment_id"),
+            "model_id": diagnostics.get("model_id"),
+            "model": diagnostics.get("model") or diagnostics.get("model_id"),
+            "model_path": diagnostics.get("model_path"),
+            "attempt": (last_attempt or {}).get("attempt"),
+            "process": {
+                "pid": (last_attempt or {}).get("pid"),
+                "alive": False,
+                "exit_code": (last_attempt or {}).get("exit_code"),
+            },
+        }
+
+    if isinstance(actual, dict) and identity is not None:
+        for key in ("deployment_id", "model_id", "model_path"):
+            if identity.get(key) is not None and key not in actual:
+                actual[key] = identity[key]
+        if identity.get("process") is not None and "process" not in actual:
+            actual["process"] = dict(identity["process"])
+
+    match = placement_match(placement, actual) if alive else None
+    verification = placement_verification(actual, match)
+    if isinstance(actual, dict):
+        actual.setdefault("verification", verification)
+    predicted = None
+    if placement:
+        predicted = {
+            "mode": placement.get("mode") or _schedule_mode,
+            "tensor_split": placement.get("tensor_split"),
+            "devices": placement.get("predicted_devices") or placement.get("devices"),
+            "excluded": placement.get("excluded"),
+            "estimated_time_ms": placement.get("estimated_time_ms"),
+            "n_layers": placement.get("n_layers"),
+            "admission": placement.get("admission"),
+        }
+    evidence_summary = _placement_evidence.build_placement_evidence(
+        placement,
+        actual,
+        match=match,
+        verification=verification,
+        identity=identity,
+    )
+    try:
+        binary = str(_server_binary())
+    except FileNotFoundError:
+        binary = str(LOCAL_LLAMA_SERVER)
+    diag_session = str(_diag_session.path) if _diag_session else None
+    try:
+        diag_root = str(_diagnostics_root(MODELS_DIR)) if _diagnostics_root else str(MODELS_DIR / "diagnostics")
+    except TypeError:
+        diag_root = str(MODELS_DIR / "diagnostics")
+
     model_name = _model_label(loaded, (loaded or {}).get("path", "") if loaded else "")
     # A live, healthy coordinator with verified runtime placement is the
     # authoritative truth. Do not let an earlier failed recovery attempt keep
@@ -4448,6 +5387,7 @@ def status_dict() -> dict:
         "model": model_name or None,
         "model_info": loaded,
         "persisted_model_info": persisted_loaded if persisted_stale else None,
+        "deployment_id": (identity or {}).get("deployment_id"),
         "profile": (loaded or {}).get("profile") or (membership or {}).get("profile"),
         "membership": membership,
         "rpc": rpc,
@@ -4459,10 +5399,16 @@ def status_dict() -> dict:
         "actual_allocation": actual,
         "placement_match": match,
         "placement_verification": verification,
+        "requested_placement": evidence_summary.get("requested"),
+        "observed_placement": evidence_summary.get("observed"),
+        "verified_placement": evidence_summary.get("verified"),
+        "placement_evidence": evidence_summary,
         "admission": admission,
         "canary": canary,
+        "load_diagnostics": diagnostics,
+        "last_load_failure": diagnostics,
         "error": error,
-        "log_tail": log_tail,
+        "log_tail": load_tail,
         "allocation_log": allocation_log,
         "models_dir": str(MODELS_DIR),
         "download": download,

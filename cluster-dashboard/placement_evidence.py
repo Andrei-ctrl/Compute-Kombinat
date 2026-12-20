@@ -24,6 +24,28 @@ DEVICE_LAYERS_RE = re.compile(
     + r"\s*[:=].*?(?:layers?\s*[:=]?\s*|offload(?:ing|ed)?\s+)(\d+)",
     re.IGNORECASE,
 )
+# Explicit runtime layer assignment lines in several common llama.cpp-ish
+# shapes.  These are the only inputs allowed to promote exact layer counts.
+DEVICE_ASSIGN_LAYERS_RE = re.compile(
+    _DEVICE_TOKEN
+    + _ENDPOINT_QUALIFIER
+    + r"\s*[:=]?\s*(?:assigned|assigning|offloaded|offloading|has|with)?\s*"
+    + r"(\d+)\s+layers?\b",
+    re.IGNORECASE,
+)
+DEVICE_LAYER_RANGE_RE = re.compile(
+    _DEVICE_TOKEN
+    + _ENDPOINT_QUALIFIER
+    + r"\s*[:=]?\s*(?:assigned|assigning|has|with)?\s*layers?\s*[:=]?\s*(\d+)\s*[-–]\s*(\d+)",
+    re.IGNORECASE,
+)
+OFFLOAD_LAYERS_TO_DEVICE_RE = re.compile(
+    r"(?:assign(?:ing|ed)?|offload(?:ing|ed)?)\s+(\d+)\s+layers?\s+"
+    + r"(?:to|on|onto|→|->)\s+"
+    + _DEVICE_TOKEN
+    + _ENDPOINT_QUALIFIER,
+    re.IGNORECASE,
+)
 LAYER_RANGE_RE = re.compile(
     r"(?:layers?|assign(?:ing|ed)?)\s+(\d+)\s*[-–]\s*(\d+)\s+(?:to|on|→|->)\s+"
     + _DEVICE_TOKEN
@@ -222,6 +244,24 @@ def _parse_observations(
             device_id = match.group(1)
             endpoint_raw = match.group(2)
             _record(device_id, endpoint_raw, layers=int(match.group(3)))
+        for match in DEVICE_ASSIGN_LAYERS_RE.finditer(line):
+            device_id = match.group(1)
+            endpoint_raw = match.group(2)
+            _record(device_id, endpoint_raw, layers=int(match.group(3)))
+        for match in DEVICE_LAYER_RANGE_RE.finditer(line):
+            device_id = match.group(1)
+            endpoint_raw = match.group(2)
+            start = int(match.group(3))
+            end = int(match.group(4))
+            if end >= start:
+                _record(
+                    device_id,
+                    endpoint_raw,
+                    layer_range=[start, end + 1],
+                    layers=max(0, end - start + 1),
+                )
+        for match in OFFLOAD_LAYERS_TO_DEVICE_RE.finditer(line):
+            _record(match.group(2), match.group(3), layers=int(match.group(1)))
         range_match = LAYER_RANGE_RE.search(line)
         if range_match:
             start = int(range_match.group(1))
@@ -764,6 +804,190 @@ def _actual_memory_observed(actual: Mapping[str, Any]) -> bool:
     return False
 
 
+def _as_evidence_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    endpoint = _normalize_endpoint(str(row.get("endpoint") or ""))
+    return {
+        "placement_index": row.get("placement_index"),
+        "id": row.get("id"),
+        "runtime_device_id": row.get("runtime_device_id") or row.get("id"),
+        "device_key": (
+            row.get("device_key")
+            or row.get("persistent_device_key")
+            or row.get("backend_id")
+        ),
+        "endpoint": endpoint or row.get("endpoint"),
+    }
+
+
+def build_placement_evidence(
+    placement: Mapping[str, Any] | None = None,
+    actual: Mapping[str, Any] | None = None,
+    *,
+    match: bool | None = None,
+    verification: str | None = None,
+    identity: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return an explicit requested / observed / verified evidence split.
+
+    ``requested`` contains only the planned/requested allocation.  ``observed``
+    contains only facts parsed from runtime logs/process evidence, keeping
+    unavailable layer counts as ``None``.  ``verified`` states which claims the
+    runtime evidence actually supports: exact layer placement is true only for
+    ``runtime_verified``, never for buffer/memory logs or tensor-split values.
+    """
+    placement_map = placement if isinstance(placement, Mapping) else None
+    actual_map = actual if isinstance(actual, Mapping) else None
+    if verification is None:
+        verification = placement_verification(actual_map, match)
+    if match is None and placement_map is not None and actual_map is not None:
+        match = placement_match(dict(placement_map), dict(actual_map))
+
+    requested_devices: list[dict[str, Any]] = []
+    if placement_map is not None:
+        for raw in placement_map.get("predicted_devices") or placement_map.get("devices") or []:
+            if not isinstance(raw, Mapping):
+                continue
+            item = _as_evidence_row(raw)
+            item.update(
+                {
+                    "requested_layers": raw.get("layers"),
+                    "requested_layer_range": (
+                        list(raw.get("layer_range"))
+                        if isinstance(raw.get("layer_range"), (list, tuple))
+                        else None
+                    ),
+                    "requested_split": raw.get("split"),
+                }
+            )
+            requested_devices.append(item)
+    requested = None
+    if placement_map is not None:
+        requested = {
+            "source": "requested_plan",
+            "tensor_split": placement_map.get("tensor_split"),
+            "devices": requested_devices,
+        }
+
+    observed_devices: list[dict[str, Any]] = []
+    if actual_map is not None:
+        for raw in actual_map.get("devices") or []:
+            if not isinstance(raw, Mapping):
+                continue
+            item = _as_evidence_row(raw)
+            observed_layers = raw.get("observed_layers")
+            if "observed_layers" not in raw and "layers_observed" not in raw:
+                observed_layers = raw.get("layers")
+            observed_flag = (
+                raw.get("layers_observed")
+                if "layers_observed" in raw
+                else observed_layers is not None
+            )
+            if raw.get("layers_observed") is False:
+                observed_flag = False
+                observed_layers = None
+            item.update(
+                {
+                    "observed_layers": observed_layers,
+                    "layers_observed": bool(observed_flag)
+                    and observed_layers is not None,
+                    "observed_layer_range": (
+                        list(raw.get("layer_range"))
+                        if isinstance(raw.get("layer_range"), (list, tuple))
+                        else None
+                    ),
+                    "observed_model_mib": raw.get("observed_model_mib"),
+                    "observed_kv_mib": raw.get("observed_kv_mib"),
+                    "observed_compute_mib": raw.get("observed_compute_mib"),
+                    "planned_split": raw.get("planned_split"),
+                }
+            )
+            observed_devices.append(item)
+
+    observed = None
+    if actual_map is not None:
+        layers_observed = _actual_layers_observed(actual_map)
+        memory_observed = _actual_memory_observed(actual_map)
+        observed = {
+            "source": actual_map.get("source"),
+            "evidence": actual_map.get("evidence"),
+            "evidence_kind": (
+                "exact_layers"
+                if layers_observed
+                else "device_memory_buffers"
+                if memory_observed
+                else "device_identity"
+                if actual_map.get("device_observed") is True
+                else "split_only"
+                if actual_map.get("tensor_split")
+                else "none"
+            ),
+            "device_observed": actual_map.get("device_observed") is True,
+            "layers_observed": layers_observed,
+            "memory_observed": memory_observed,
+            "mapping_error": actual_map.get("mapping_error"),
+            "tensor_split": actual_map.get("tensor_split"),
+            "observed_at": actual_map.get("observed_at"),
+            "devices": observed_devices,
+        }
+
+    exact_layers_verified = (
+        verification == "runtime_verified"
+        and bool((observed or {}).get("layers_observed"))
+    )
+    operational = (
+        verification in {"runtime_verified", "runtime_memory_observed", "runtime_device_observed"}
+        and match is not False
+        and not (actual_map or {}).get("mapping_error")
+    )
+    verified = {
+        "verification": verification,
+        "match": match,
+        "source": (actual_map or {}).get("source"),
+        "exact_layer_placement_verified": exact_layers_verified,
+        "operational_serving": operational,
+        "layers_observed": bool((observed or {}).get("layers_observed")),
+        "memory_observed": bool((observed or {}).get("memory_observed")),
+        "device_observed": bool((observed or {}).get("device_observed")),
+        "verified_devices": (
+            [
+                {
+                    "placement_index": row.get("placement_index"),
+                    "id": row.get("id"),
+                    "runtime_device_id": row.get("runtime_device_id"),
+                    "device_key": row.get("device_key"),
+                    "endpoint": row.get("endpoint"),
+                    "observed_layers": row.get("observed_layers"),
+                    "observed_layer_range": row.get("observed_layer_range"),
+                }
+                for row in observed_devices
+            ]
+            if exact_layers_verified
+            else None
+        ),
+    }
+
+    ident = dict(identity) if isinstance(identity, Mapping) else {}
+    evidence: dict[str, Any] = {
+        "schema_version": 1,
+        "deployment_id": ident.get("deployment_id"),
+        "model_id": ident.get("model_id"),
+        "model": ident.get("model") or ident.get("model_id"),
+        "model_path": ident.get("model_path"),
+        "process": (
+            dict(ident.get("process"))
+            if isinstance(ident.get("process"), Mapping)
+            else None
+        ),
+        "source": (actual_map or {}).get("source"),
+        "verification": verification,
+        "match": match,
+        "requested": requested,
+        "observed": observed,
+        "verified": verified,
+    }
+    return evidence
+
+
 def placement_verification(actual: dict | None, match: bool | None) -> str:
     """Classify the strength of placement evidence.
 
@@ -792,7 +1016,9 @@ def placement_verification(actual: dict | None, match: bool | None) -> str:
     # devices received layers, so this source must remain below the runtime
     # qualification gate until device-level evidence is observed.
     if source == "health_verified":
-        return "health_verified" if match is True else "runtime_mismatch"
+        if match is False:
+            return "runtime_mismatch"
+        return "health_verified"
     if source == "launch_verified":
         return "launch_verified"
     return "unknown"

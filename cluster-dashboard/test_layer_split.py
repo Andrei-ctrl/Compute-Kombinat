@@ -1,5 +1,7 @@
 import unittest
+from unittest import mock
 
+import layer_split
 from layer_split import (
     InsufficientCapacity,
     classify,
@@ -113,19 +115,29 @@ class LayerSplitTests(unittest.TestCase):
         model_mib = 8566.0
         sizes = [model_mib / n_layers] * n_layers
         plans = []
-        for devices in (base, list(reversed(base))):
-            plan = schedule_layers(
-                devices,
-                model_mib=model_mib,
-                n_layers=n_layers,
-                layer_sizes_mib=sizes,
-                mode="balanced",
-                ctx=2048,
-                kv_mib=896.0,
-                min_devices=2,
-            )
-            self.assertTrue(plan.ok, plan.error)
-            plans.append(plan)
+        # Avoid ambient .env endpoint config influencing classification/defaults;
+        # this regression test must be clean-environment deterministic.
+        with mock.patch.multiple(
+            layer_split,
+            PC_ENDPOINT="",
+            SERVER_ENDPOINT="",
+            SERVER_PROBE_HOST="",
+            PHONE_HOST="",
+            SERVER_HOSTS=set(),
+        ):
+            for devices in (base, list(reversed(base))):
+                plan = schedule_layers(
+                    devices,
+                    model_mib=model_mib,
+                    n_layers=n_layers,
+                    layer_sizes_mib=sizes,
+                    mode="balanced",
+                    ctx=2048,
+                    kv_mib=896.0,
+                    min_devices=2,
+                )
+                self.assertTrue(plan.ok, plan.error)
+                plans.append(plan)
         first = {row["kind"]: row["layers"] for row in plans[0].devices}
         second = {row["kind"]: row["layers"] for row in plans[1].devices}
         self.assertEqual(first, second)

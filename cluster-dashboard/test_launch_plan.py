@@ -141,7 +141,7 @@ class LaunchPlanPlacementTests(unittest.TestCase):
 
         self.assertEqual(
             [slot.backend_id for slot in first.slots],
-            ["a:cpu", "a:gpu", "b:gpu"],
+            ["a:gpu", "a:cpu", "b:gpu"],
         )
         self.assertEqual(first.plan_id, reordered.plan_id)
         self.assertEqual(first.slots, reordered.slots)
@@ -201,9 +201,9 @@ class LaunchPlanPlacementTests(unittest.TestCase):
             max_devices=2,
         )
         self.assertEqual(
-            [slot.backend_id for slot in plan.slots], ["b:gpu", "c:gpu"]
+            [slot.backend_id for slot in plan.slots], ["c:gpu", "b:gpu"]
         )
-        self.assertEqual(plan.slots[0].endpoint, "10.0.0.2:50053")
+        self.assertEqual(plan.slots[0].endpoint, "10.0.0.3:50054")
 
     def test_missing_required_backend_is_rejected(self):
         with self.assertRaises(lp.PlacementPlanningError):
@@ -387,7 +387,7 @@ class LaunchPlanPlacementTests(unittest.TestCase):
             n_layers=12,
         )
         self.assertEqual(
-            [slot.backend_id for slot in plan.slots], ["a:cpu", "a:gpu", "b:gpu"]
+            [slot.backend_id for slot in plan.slots], ["a:gpu", "a:cpu", "b:gpu"]
         )
         self.assertEqual(
             [slot.endpoint for slot in plan.slots],
@@ -401,7 +401,7 @@ class LaunchPlanPlacementTests(unittest.TestCase):
         self.assertEqual(command.local_device_ids, ("RPC0", "RPC1", "RPC2"))
         self.assertEqual(
             command.local_to_backend,
-            {"RPC0": "a:cpu", "RPC1": "a:gpu", "RPC2": "b:gpu"},
+            {"RPC0": "a:gpu", "RPC1": "a:cpu", "RPC2": "b:gpu"},
         )
         self.assertEqual(
             command.argv[command.argv.index("--rpc") + 1],

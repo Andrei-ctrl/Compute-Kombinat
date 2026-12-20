@@ -14,6 +14,7 @@ from typing import Any, Iterable, Mapping
 
 import membership_policy as _membership_policy
 from envfile import env
+from launch_plan import canonical_device_sort_key
 
 CORE_PROFILE_NAME = "core"
 SERVER_ONLY_PROFILE_NAME = "server-only"
@@ -199,8 +200,10 @@ def order_devices_by_endpoints(
 ) -> list[dict]:
     """Reorder devices to follow the frozen endpoint order.
 
-    Within each endpoint the original enumeration order is preserved (a host
-    may expose multiple backends such as GPU then CPU). Deduplication uses the
+    Within each endpoint backends are ordered by the shared canonical identity
+    key (stable backend identity/kind, never a probe-assigned ``RPCn`` number);
+    otherwise-indistinguishable rows keep their probe enumeration order so
+    runtime device numbering remains aligned. Deduplication uses the
     persistent ``(endpoint, identity)`` pair, never a bare runtime ``id`` that
     may repeat across endpoints or change after endpoint reordering.
     """
@@ -216,7 +219,12 @@ def order_devices_by_endpoints(
     seen: set[tuple[str, str]] = set()
     for endpoint in endpoints:
         key = normalize_endpoint(endpoint)
-        for row in by_endpoint.get(key, []):
+        bucket = by_endpoint.get(key, [])
+        if len(bucket) > 1:
+            # Sort only by persistent endpoint/backend identity/kind; leave
+            # totally indistinguishable probe rows in their original order.
+            bucket = sorted(bucket, key=lambda row: canonical_device_sort_key(row)[:5])
+        for row in bucket:
             explicit = str(
                 row.get("device_key")
                 or row.get("persistent_device_key")

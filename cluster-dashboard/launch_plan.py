@@ -24,8 +24,11 @@ from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
+
+from gguf_inspect import runtime_tensor_split_for_layer_counts
 
 SCHEMA_VERSION = 1
 
@@ -653,6 +656,166 @@ def device_row_endpoint(row: Mapping[str, Any]) -> str:
     return normalize_endpoint(str(raw))
 
 
+_PROBE_RUNTIME_ID_RE = re.compile(r"^RPC\d+$", re.IGNORECASE)
+
+
+def is_probe_runtime_id(value: Any) -> bool:
+    """True for probe/compile-time ``RPCn`` identifiers (never persistent)."""
+    return bool(_PROBE_RUNTIME_ID_RE.match(str(value or "").strip()))
+
+
+def stable_backend_identity(
+    row: Mapping[str, Any] | None,
+    endpoint: str | None = None,
+) -> str:
+    """Return the stable backend identity component for canonical ordering.
+
+    Probe-assigned ``RPCn`` suffixes (and placement indices) are deliberately
+    ignored: re-enumerating the same hardware in another order must not change
+    its physical identity. Explicit persistent identifiers such as
+    ``device_key="pc|gpu"`` or ``backend_id="a:cpu"`` are preserved for
+    ordering while runtime evidence may keep its original ``device_key``.
+    """
+    mapping = row if isinstance(row, Mapping) else {}
+    for name in (
+        "backend_key",
+        "backend_uuid",
+        "device_uuid",
+        "hardware_id",
+        "serial",
+        "worker_id",
+        "device_id",
+    ):
+        value = str(mapping.get(name) or "").strip()
+        if not value or is_probe_runtime_id(value):
+            continue
+        if "|" in value and is_probe_runtime_id(value.rsplit("|", 1)[1]):
+            continue
+        return value.casefold()
+    for name in ("backend_id", "device_key", "persistent_device_key"):
+        value = str(mapping.get(name) or "").strip()
+        if not value or is_probe_runtime_id(value):
+            continue
+        if "|" in value and is_probe_runtime_id(value.rsplit("|", 1)[1]):
+            continue
+        return value.casefold()
+    raw_id = str(mapping.get("id") or mapping.get("probe_id") or "").strip()
+    if raw_id and not is_probe_runtime_id(raw_id):
+        return raw_id.casefold()
+    return ""
+
+
+def _device_sort_kind(row: Mapping[str, Any], explicit_kind: str | None = None) -> str:
+    if explicit_kind is not None:
+        return str(explicit_kind or "").strip().lower()
+    return str(
+        row.get("kind")
+        or row.get("device_kind")
+        or row.get("backend_kind")
+        or ""
+    ).strip().lower()
+
+
+def _kind_sort_rank(kind: str) -> int:
+    # GPU/unified backends first; ties stay deterministic via the kind text and
+    # stable identity components. This also keeps legacy enumeration stable
+    # while physical ordering never relies on probe-assigned RPC indices.
+    text = str(kind or "").strip().lower()
+    if text in {"gpu", "server-gpu", "extra-gpu", "phone", "unified"} or "gpu" in text:
+        return 0
+    return 1
+
+
+def _endpoint_role_rank(kind: str) -> int:
+    """Order the core PC endpoint before the server endpoint canonically.
+
+    Derived from the stable backend kind rather than ambient config or probe
+    order so preview and launch agree. Endpoints with generic kinds all share
+    rank 0 and fall back to normalized endpoint ordering.
+    """
+    text = str(kind or "").strip().lower()
+    if text.startswith("server-"):
+        return 1
+    return 0
+
+
+def _sort_number(value: Any) -> float:
+    if isinstance(value, bool) or value is None:
+        return -1.0
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return -1.0
+    if not math.isfinite(number):
+        return -1.0
+    return number
+
+
+def canonical_device_sort_key(
+    row: Mapping[str, Any] | None,
+    *,
+    endpoint: str | None = None,
+    kind: str | None = None,
+) -> tuple[Any, ...]:
+    """Order-independent physical device ordering key.
+
+    Primary identity is the normalized endpoint plus stable backend identity
+    (or kind when the backend identity is unavailable), with server-kind rows
+    ordered after PC/generic rows so core PC-then-server membership order is
+    preserved without consulting ambient config. Probe/placement indices and
+    runtime ``RPCn`` numbering are never used. Memory totals are only
+    last-resort tie breakers for otherwise indistinguishable backends so the
+    key stays stable for all input permutations.
+    """
+    mapping = row if isinstance(row, Mapping) else {}
+    raw_endpoint = (
+        endpoint
+        if endpoint is not None
+        else (
+            mapping.get("endpoint")
+            or mapping.get("address")
+            or mapping.get("endpoint_address")
+            or ""
+        )
+    )
+    endpoint_value = normalize_endpoint(str(raw_endpoint or "")) or str(raw_endpoint or "").strip()
+    kind_value = _device_sort_kind(mapping, kind)
+    token = stable_backend_identity(mapping, endpoint_value)
+    return (
+        _endpoint_role_rank(kind_value),
+        endpoint_value,
+        _kind_sort_rank(kind_value),
+        kind_value,
+        token,
+        _sort_number(mapping.get("total_mib")),
+        _sort_number(mapping.get("free_mib")),
+    )
+
+
+def canonical_device_identity(
+    row: Mapping[str, Any] | None,
+    *,
+    endpoint: str | None = None,
+    kind: str | None = None,
+) -> str:
+    """Persistent, probe-index-independent identity string for fingerprints."""
+    mapping = row if isinstance(row, Mapping) else {}
+    raw_endpoint = (
+        endpoint
+        if endpoint is not None
+        else (
+            mapping.get("endpoint")
+            or mapping.get("address")
+            or mapping.get("endpoint_address")
+            or ""
+        )
+    )
+    endpoint_value = normalize_endpoint(str(raw_endpoint or "")) or str(raw_endpoint or "").strip()
+    kind_value = _device_sort_kind(mapping, kind)
+    backend = stable_backend_identity(mapping, endpoint_value) or kind_value or "unknown"
+    return f"{endpoint_value}|{backend}"
+
+
 def persistent_device_key(row: Mapping[str, Any], endpoint: str | None = None) -> str:
     """Return the persistent device key without deriving it from slot index.
 
@@ -807,6 +970,8 @@ def resolve_rpc_device_ids(
             entry["endpoint"] = endpoint
             entry["device_key"] = key
             entry["backend_id"] = key
+            entry["id"] = runtime_id
+            entry["local_device_id"] = runtime_id
             entry["runtime_device_id"] = runtime_id
             entry["selected"] = False
             entry["placement_index"] = None
@@ -1775,7 +1940,7 @@ def _enumeration_from_observations(
         endpoint = str(row["endpoint"])
         grouped.setdefault(endpoint, []).append(row)
     for endpoint in sorted(grouped):
-        bucket = sorted(grouped[endpoint], key=lambda item: _probe_runtime_sort_key(item))
+        bucket = sorted(grouped[endpoint], key=canonical_device_sort_key)
         rows.extend(bucket)
     return tuple(rows)
 
@@ -1793,13 +1958,15 @@ def plan_placement(
     min_devices: int = 1,
     max_devices: int | None = None,
     candidate_backend_ids: Iterable[str] | None = None,
+    prediction_blocks: int = 0,
 ) -> PlacementPlan:
     """Deterministically place contiguous layers from explicit observations.
 
     Selection and ordering depend only on explicit observation fields, never
     on input iteration order: required/pinned backends are always included;
-    remaining eligible backends are ordered by ``(endpoint, endpoint_id,
-    backend_id)``.  Ties and strided allocation are deterministic.
+    remaining eligible backends follow the shared canonical device order
+    (normalized endpoint + stable backend identity/kind), never a probe/runtime
+    ``RPCn`` index. Ties and strided allocation are deterministic.
     """
     _validate_request(request)
     weight = _positive_number(model_weight_mib, "model_weight_mib")
@@ -1890,11 +2057,7 @@ def plan_placement(
 
     selected = sorted(
         candidates,
-        key=lambda obs: (
-            normalize_endpoint(obs.endpoint),
-            obs.endpoint_id,
-            obs.backend_id,
-        ),
+        key=lambda obs: canonical_device_sort_key(_observation_device_row(obs)),
     )
     explicit_set = set(explicit)
     if max_devices is not None and len(selected) > max_devices:
@@ -1959,12 +2122,22 @@ def plan_placement(
         reserves.append(reserve)
 
     counts = _allocate_layers(budgets, layer_weights, n_layers)
+    if isinstance(prediction_blocks, bool) or not isinstance(prediction_blocks, int) or prediction_blocks < 0:
+        raise PlanValidationError("prediction_blocks must be a non-negative integer")
+    # llama.cpp applies integer tensor splits over repeating blocks plus any
+    # prediction/MTP blocks and one output-layer unit.  Emit that runtime split
+    # while slots retain their repeating layer counts and ranges.
+    runtime_counts = runtime_tensor_split_for_layer_counts(
+        counts,
+        include_output_layer=True,
+        prediction_blocks=prediction_blocks,
+    )
 
     raw_slots: list[PlannedSlot] = []
     cursor = 0
     extra_assumptions: list[str] = []
-    for obs, budget, measured, assumed, reserve, amount in zip(
-        selected, budgets, measured_flags, assumed_values, reserves, counts
+    for obs, budget, measured, assumed, reserve, amount, runtime_split in zip(
+        selected, budgets, measured_flags, assumed_values, reserves, counts, runtime_counts
     ):
         start = cursor
         cursor += amount
@@ -1983,7 +2156,7 @@ def plan_placement(
                 kind=obs.kind,
                 layers=amount,
                 layer_range=(start, cursor),
-                split=amount,
+                split=runtime_split,
                 budget_mib=budget,
                 sample_provenance=provenance,
                 assumptions=obs.assumptions,
@@ -2003,7 +2176,7 @@ def plan_placement(
         raw_slots,
         source="planner",
         n_layers=n_layers,
-        tensor_split=",".join(str(amount) for amount in counts),
+        tensor_split=",".join(str(amount) for amount in runtime_counts),
         assumptions=extra_assumptions,
         device_enumeration=_enumeration_from_observations(obs_list),
         rpc_endpoints=included_endpoints,
@@ -2132,6 +2305,40 @@ def placement_plan_from_dict(
     placement_split_parts: list[float] | None = None
     if placement_split_raw:
         placement_split_parts = _parse_split_text(placement_split_raw)
+    runtime_split_adjusted = False
+    if placement_split_parts is not None and len(placement_split_parts) == len(rows):
+        row_layer_counts: list[int] = []
+        for raw_row in rows:
+            raw_layers = raw_row.get("layers")
+            if raw_layers is None:
+                raw_layers = raw_row.get("split")
+            try:
+                value = int(float(raw_layers))
+            except (TypeError, ValueError):
+                row_layer_counts = []
+                break
+            row_layer_counts.append(value)
+        if (
+            row_layer_counts
+            and all(value > 0 for value in row_layer_counts)
+            and all(float(part).is_integer() and part > 0 for part in placement_split_parts)
+        ):
+            layer_sum = sum(row_layer_counts)
+            split_sum = int(round(sum(placement_split_parts)))
+            extra_units = split_sum - layer_sum
+            if extra_units > 0:
+                try:
+                    expected_runtime = list(
+                        runtime_tensor_split_for_layer_counts(
+                            row_layer_counts,
+                            include_output_layer=True,
+                            prediction_blocks=extra_units - 1,
+                        )
+                    )
+                except Exception:  # noqa: BLE001 - malformed split handled by validate_plan
+                    expected_runtime = []
+                if expected_runtime == [int(part) for part in placement_split_parts]:
+                    runtime_split_adjusted = True
 
     raw_slots: list[PlannedSlot] = []
     cursor = 0
@@ -2217,6 +2424,33 @@ def placement_plan_from_dict(
             raise PlacementPlanningError(
                 f"placement row {index} has invalid split value {split_raw!r}"
             ) from exc
+        if (
+            runtime_split_adjusted
+            and placement_split_parts is not None
+            and len(placement_split_parts) == len(rows)
+        ):
+            target_part = placement_split_parts[index]
+            try:
+                numeric_value = float(split_value)
+                numeric_layers = float(layers)
+            except (TypeError, ValueError):
+                numeric_value = numeric_layers = float("nan")
+            if (
+                math.isfinite(numeric_value)
+                and math.isclose(numeric_value, numeric_layers, rel_tol=0.0, abs_tol=1e-9)
+                and numeric_value >= 0
+                and not math.isclose(
+                    numeric_value, float(target_part), rel_tol=0.0, abs_tol=1e-9
+                )
+            ):
+                # Placement tensor_split may already include the runtime
+                # output/prediction units while the row keeps repeating layer
+                # counts; upgrade the slot split to the emitted runtime part.
+                split_value = (
+                    int(target_part)
+                    if float(target_part).is_integer()
+                    else target_part
+                )
 
         range_raw = row.get("layer_range")
         if range_raw is not None:
@@ -2698,6 +2932,8 @@ __all__ = [
     "compile_rpc_command",
     "device_row_endpoint",
     "endpoint_host",
+    "canonical_device_identity",
+    "canonical_device_sort_key",
     "enumerate_rpc_devices",
     "expected_placement_fingerprint",
     "from_placement_dict",
@@ -2713,6 +2949,7 @@ __all__ = [
     "resolve_rpc_device_ids",
     "resolve_rpc_device_mapping",
     "slot_has_measured_memory_evidence",
+    "stable_backend_identity",
     "validate_plan",
     "validate_rpc_command_plan",
 ]

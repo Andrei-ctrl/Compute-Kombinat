@@ -83,13 +83,28 @@ class ModelProfileTests(unittest.TestCase):
             self.assertEqual(profile["quant"], "F32")
             self.assertIsNotNone(profile["layer_sizes_mib"])
             self.assertEqual(len(profile["layer_sizes_mib"]), 2)
-            # Global embedding/output tensors are charged to the boundary layers.
-            self.assertAlmostEqual(profile["layer_sizes_mib"][0] * 1024 * 1024, 224.0, places=3)
+            # Embedding is coordinator CPU_Mapped memory (not layer 0); output
+            # stays with the last RPC slot.
+            self.assertAlmostEqual(profile["layer_sizes_mib"][0] * 1024 * 1024, 192.0, places=3)
             self.assertAlmostEqual(profile["layer_sizes_mib"][1] * 1024 * 1024, 160.0, places=3)
             self.assertAlmostEqual(profile["embed_mib"] * 1024 * 1024, 32.0, places=3)
+            self.assertAlmostEqual(profile["coordinator_mapped_mib"] * 1024 * 1024, 32.0, places=3)
             self.assertAlmostEqual(profile["output_mib"] * 1024 * 1024, 32.0, places=3)
             self.assertGreater(profile["weight_mib"], 0)
-            self.assertAlmostEqual(sum(profile["layer_sizes_mib"]), profile["weight_mib"], places=9)
+            self.assertAlmostEqual(
+                sum(profile["layer_sizes_mib"]) + profile["embed_mib"],
+                profile["weight_mib"],
+                places=9,
+            )
+            self.assertAlmostEqual(
+                profile["rpc_weight_mib"],
+                sum(profile["layer_sizes_mib"]),
+                places=9,
+            )
+            self.assertEqual(profile["prediction_blocks"], 0)
+            self.assertEqual(profile["transformer_blocks"], 2)
+            self.assertIsNone(profile["kv_mib_at_2048"])
+            self.assertEqual(profile["kv_source"], "unavailable")
 
     def test_missing_file(self):
         profile = model_profile.profile_gguf(Path("/nonexistent/nope.gguf"))

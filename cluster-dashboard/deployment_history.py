@@ -416,10 +416,55 @@ class DeploymentHistory:
             conn = self._connect()
             with conn:
                 existing = conn.execute(
-                    "SELECT created_at FROM deployments WHERE request_id = ?",
+                    "SELECT * FROM deployments WHERE request_id = ?",
                     (rid,),
                 ).fetchone()
+                reset_extra_json: str | None = None
                 if existing is not None:
+                    # Preserve earlier terminal/failed attempts instead of
+                    # silently overwriting their diagnostic history when a
+                    # caller reuses a request id.
+                    existing_status = str(existing["status"] or "").strip().lower()
+                    if existing_status not in {"queued", "running"}:
+                        previous_record = self._row_to_record(existing)
+                        previous_extra = (
+                            dict(previous_record.get("extra") or {})
+                            if isinstance(previous_record.get("extra"), Mapping)
+                            else {}
+                        )
+                        prior_attempts = list(
+                            previous_extra.pop("prior_attempts", []) or []
+                        )
+                        snapshot = {
+                            key: previous_record.get(key)
+                            for key in (
+                                "request_id",
+                                "model",
+                                "mode",
+                                "ctx",
+                                "fingerprint",
+                                "status",
+                                "stage",
+                                "message",
+                                "error",
+                                "hint",
+                                "placement_verification",
+                                "worker",
+                                "profile",
+                                "layers",
+                                "started_at",
+                                "updated_at",
+                                "finished_at",
+                                "created_at",
+                            )
+                        }
+                        if previous_extra:
+                            snapshot["extra"] = previous_extra
+                        prior_attempts.append(snapshot)
+                        prior_attempts = prior_attempts[-20:]
+                        reset_extra_json = _dump_flexible({
+                            "prior_attempts": prior_attempts
+                        })
                     conn.execute(
                         """
                         UPDATE deployments SET
@@ -429,7 +474,7 @@ class DeploymentHistory:
                             placement_verification = NULL, worker = NULL,
                             profile = NULL, layers = NULL,
                             started_at = ?, updated_at = ?, finished_at = NULL,
-                            extra_json = NULL
+                            extra_json = ?
                         WHERE request_id = ?
                         """,
                         (
@@ -439,6 +484,7 @@ class DeploymentHistory:
                             fingerprint_text,
                             started_iso,
                             updated_iso,
+                            reset_extra_json,
                             rid,
                         ),
                     )
