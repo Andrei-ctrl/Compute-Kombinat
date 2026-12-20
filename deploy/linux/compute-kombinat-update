@@ -12,7 +12,7 @@ RPC_SERVICE="compute-kombinat-rpc.service"
 HEALTH_URL="${COMPUTE_KOMBINAT_HEALTH_URL:-}"
 BACKEND_INFO_URL="${COMPUTE_KOMBINAT_BACKEND_INFO_URL:-}"
 HEALTH_TIMEOUT="${COMPUTE_KOMBINAT_HEALTH_TIMEOUT:-30}"
-HEALTH_RETRIES="${COMPUTE_KOMBINAT_HEALTH_RETRIES:-10}"
+HEALTH_RETRIES="${COMPUTE_KOMBINAT_HEALTH_RETRIES:-180}"
 CA_CERT="${COMPUTE_KOMBINAT_CA_CERT:-/etc/compute-kombinat/tls/compute-kombinat-ca.crt}"
 LLAMA_BUILD_DIR="${COMPUTE_KOMBINAT_LLAMA_BUILD:-/home/ckoperator/src/llama-b11200-vulkan/llama-b11200}"
 BIN_DIR="/opt/compute-kombinat/bin"
@@ -281,6 +281,9 @@ copy_release_tree() {
         file_mode=0555
       else
         file_mode=0444
+        case "$rel" in
+          *.sh) file_mode=0555 ;;
+        esac
       fi
       install -d -o root -g root -m 0755 "$(dirname "$out_path")" || return 1
       install -o root -g root -m "$file_mode" "$src_path" "$out_path" || return 1
