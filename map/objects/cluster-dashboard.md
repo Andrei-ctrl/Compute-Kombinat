@@ -47,9 +47,11 @@ The dashboard is the coordination boundary: it turns worker observations into sa
   RPC membership.
 - `mdns_discovery.py` performs dependency-free DNS-SD discovery of
   `_privatelm._tcp.local`. The dashboard attaches the phone worker's advertised
-  `ram` (measured available MiB) and optional `total` to the matching mobile
-  machine row; it does not synthesize a missing total or admit the phone into
-  RPC placement.
+  `ram`, `alloc` and optional `total` to the matching mobile machine row. An
+  explicit `alloc` value is treated as the worker's post-reserve model budget,
+  so the historical worker overhead is retained as evidence without being
+  subtracted a second time. `mobile_rpc_policy.py` admits each phone using its
+  own fresh budget and excludes only devices whose telemetry or capacity fails.
 - `security.py` requires a dashboard bearer token before a non-loopback bind is
   allowed to serve API requests and requires a TLS certificate pair for LAN
   binds. Browser sessions are issued through the login endpoint.
