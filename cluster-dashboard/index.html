@@ -55,7 +55,17 @@
 .nav button{background:#26291c;color:var(--gold);border:1px solid var(--edge);padding:7px 11px;font-size:10px;letter-spacing:.6px;text-transform:uppercase}
 .nav button[aria-selected="true"]{background:#8e271e;color:var(--cream);border-color:var(--gold);box-shadow:2px 2px 0 var(--shadow)}
 .live{border:2px solid var(--gold);background:linear-gradient(180deg,#2a2e20,#1c2016);box-shadow:3px 3px 0 var(--shadow);padding:12px 13px;margin:0 0 14px}
-.live-top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;align-items:baseline;margin-bottom:10px}
+.live-top{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0;cursor:pointer;list-style:none}
+.live-top::-webkit-details-marker{display:none}
+.live-heading{font-size:13px;letter-spacing:1px;color:var(--gold);text-transform:uppercase;font-weight:bold}
+.live-summary-model{font-size:11px;color:var(--cream);overflow-wrap:anywhere}
+.live-top .live-meta{margin-left:auto}
+.live-toggle{color:var(--gold);font-size:12px}
+.live-toggle::after{content:"▸"}
+#liveInferenceDetails[open] .live-toggle::after{content:"▾"}
+.live-top:focus-visible{outline:2px dashed var(--gold);outline-offset:4px}
+#liveInferenceDetails[open] .live-top{margin-bottom:10px}
+#liveInference:has(details:not([open])){padding-top:8px;padding-bottom:8px}
 .live-top h2{margin:0;font-size:13px;letter-spacing:1px;color:var(--gold);text-transform:uppercase}
 .live-meta{font-size:10px;color:var(--muted);letter-spacing:.4px}
 .live-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
@@ -227,6 +237,7 @@ body.radio-mode .radio-room{flex:1;min-height:0;height:auto;display:flex;flex-di
 @keyframes radio-blink{to{visibility:hidden}}
 @media(max-width:900px){.radio-sidebar{position:absolute;inset:0 auto 0 0;z-index:8;width:min(84vw,290px);box-shadow:4px 0 0 #070905}.radio-select{max-width:46vw}.radio-room .transcript{padding:13px 11px}.radio-heading h2 .pixel-svg{max-width:120px}}
 @media(max-width:550px){body.radio-mode .shell{padding:5px 6px 5px}body.radio-mode .topline{font-size:8px;gap:5px}body.radio-mode .topline .mode{gap:5px;flex-wrap:wrap;justify-content:flex-end}body.radio-mode .nav{gap:4px;margin:3px 0 5px;padding-bottom:4px}body.radio-mode .nav button{padding:5px 6px;font-size:8px}.radio-topbar{padding:8px;gap:7px;min-height:0}.radio-heading{width:100%;justify-content:space-between}.radio-heading h2{font-size:14px}.radio-heading h2 .pixel-svg{height:12px;max-width:110px}.radio-controls{width:100%;gap:7px}.radio-field{flex:1;min-width:0}.radio-select{flex:1;max-width:none;min-width:0;width:100%}.radio-summary{width:100%;justify-content:space-between;gap:5px}.radio-devices{white-space:normal;font-size:9px}.radio-actions{width:100%}.radio-actions .btn{flex:1;min-height:36px}.radio-info-strip{padding:6px 8px;gap:5px;font-size:10px}.radio-meters{gap:5px 9px}.radio-meter .bar{width:52px}.radio-meter b{font-size:10px}.radio-notice{margin:6px 8px 0}.radio-room .transcript{padding:9px 7px}.radio-room .bubble{font-size:14px;padding:10px 11px;margin-bottom:10px}.radio-room .bubble .msg-content{font-size:14px;line-height:1.55}.code-block pre{font-size:12px;padding:9px}.radio-room .chat-form{padding:8px 8px calc(8px + env(safe-area-inset-bottom))}.radio-room .chat-form textarea{min-width:0;width:100%;font-size:16px;min-height:46px}.composer-row{gap:6px}.composer-buttons{width:100%;gap:5px}.composer-buttons .btn,.attach-btn{flex:1;min-width:calc(50% - 5px);min-height:40px;padding:8px 6px}.composer-hint{font-size:9px}.radio-jump{right:10px;bottom:168px}.radio-sidebar{width:min(88vw,280px)}}
+.gpu-tag{display:inline-block;margin-left:4px;padding:1px 4px;border:1px solid #9a7a45;background:#2d2a1c;color:#e8c87d;font-size:8px;letter-spacing:.5px;vertical-align:middle;text-transform:uppercase}.device-list{list-style:none;margin:5px 0 0;padding:0;display:flex;flex-direction:column;gap:4px;min-width:0}.device-row{border:1px solid #4f4a32;background:#1b1f15;padding:4px 5px;min-width:0}.device-line{display:flex;flex-wrap:wrap;align-items:center;gap:4px 5px;min-width:0}.device-name{font-size:10px;line-height:1.25;color:#f2e0b5;overflow-wrap:anywhere}.device-status{font-size:8px;line-height:1.2;letter-spacing:.4px;padding:1px 4px;border:1px solid #615338;background:#292e20;color:#d7ad5b;text-transform:uppercase;overflow-wrap:anywhere}.device-status.serving{color:#c4e08e;border-color:#6a7e45;background:#243018}.device-status.standby{color:#e6b85e;border-color:#80653a;background:#2c2718}.device-status.offline,.device-status.unverified{color:#d99076;border-color:#7a4b3c;background:#30201a}.device-status.discovered{color:#d8c38e;border-color:#615338;background:#262a1c}.device-tag{font-size:8px;line-height:1.2;padding:1px 4px;border:1px solid #7d6a3e;background:#2b2c1f;color:#e6c57c;letter-spacing:.35px;text-transform:uppercase}.device-meta{display:block;margin-top:3px;color:var(--muted);font-size:9px;line-height:1.35;overflow-wrap:anywhere}@media(max-width:550px){.device-row{padding:3px 4px}.device-name{font-size:8px}.device-meta,.device-status,.device-tag,.gpu-tag{font-size:7.5px}}
 </style></head><body>
 <aside class="poster" aria-hidden="true"><img src="data:image/png;base64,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" alt=""></aside>
 <main class="shell">
@@ -244,10 +255,13 @@ body.radio-mode .radio-room{flex:1;min-height:0;height:auto;display:flex;flex-di
 </nav>
 
 <section class="live" id="liveInference" aria-label="Live inference">
-  <div class="live-top">
-    <h2>Live inference</h2>
-    <div class="live-meta" id="liveStamp">ENGINE · RPC</div>
-  </div>
+ <details id="liveInferenceDetails">
+  <summary class="live-top">
+    <span class="live-heading">Live inference</span>
+    <span class="live-summary-model" id="liveSummaryModel">—</span>
+    <span class="live-meta" id="liveStamp">ENGINE · RPC</span>
+    <span class="live-toggle" aria-hidden="true"></span>
+  </summary>
   <div class="live-grid">
     <div class="live-cell"><small>Model</small><b id="liveModel">—</b></div>
     <div class="live-cell"><small>Quant</small><b id="liveQuant">—</b></div>
@@ -269,6 +283,7 @@ body.radio-mode .radio-room{flex:1;min-height:0;height:auto;display:flex;flex-di
   <div class="worker-roles" id="workerRoles" aria-label="Serving vs reserve workers"></div>
   <div class="field-label" style="margin-top:11px">SCHEDULING PROFILES</div>
   <div id="scheduleProfiles" class="profile-cards"><div class="history-empty">Profile availability not reported.</div></div>
+ </details>
 </section>
 
 <div class="ops-strip" role="group" aria-label="Cluster actions">
@@ -503,12 +518,403 @@ function shortName(name){
   return n.length>12?n.slice(0,12):n||'NODE';
 }
 
-function gpuLabel(m){
-  const g=(m.gpus&&m.gpus[0])||null;
-  if(!g) return {name:'—',note:''};
-  if(g.note) return {name:g.name||'GPU',note:g.note};
-  if(g.total) return {name:g.name||'GPU',note:`${gb(g.free)} / ${gb(g.total)}`};
-  return {name:g.name||'GPU',note:''};
+function finiteHardwareNumber(value){
+  if(value==null||value==='') return null;
+  const n=Number(value);
+  return Number.isFinite(n)?n:null;
+}
+function positiveHardwareNumber(value){
+  const n=finiteHardwareNumber(value);
+  return n!=null&&n>0?n:null;
+}
+function nonNegativeHardwareNumber(value){
+  const n=finiteHardwareNumber(value);
+  return n!=null&&n>=0?n:null;
+}
+function hardwareIsMobileMachine(m){
+  if(!m||typeof m!=='object') return false;
+  if(m.mobile===true) return true;
+  return /android|ios|iphone|ipad/i.test(String(m.os||''));
+}
+function hardwareHasKnownMobileOs(m){
+  const os=String((m&&m.os)||'').trim().toLowerCase();
+  return os.includes('android')||os.includes('ios')||os.includes('iphone')||os.includes('ipad');
+}
+function mobileHardwareLabel(osName){
+  const os=String(osName||'').trim().toLowerCase();
+  if(os.includes('ios')||os.includes('iphone')||os.includes('ipad')) return 'Apple GPU (Metal)';
+  if(os.includes('android')) return 'GPU (Vulkan)';
+  return 'Mobile GPU';
+}
+function hardwareIsGenericName(name){
+  const n=String(name||'').trim().toLowerCase();
+  return !n||['gpu','cpu','device','phone gpu','mobile gpu','unified'].includes(n);
+}
+function hardwareNameFor(raw, category, m, mobile){
+  const rawName=String((raw&&(raw.name||raw.label||raw.device_name||raw.model))||'').trim();
+  if(category==='unified-gpu'){
+    if(hardwareIsGenericName(rawName)) return mobileHardwareLabel(m&&m.os);
+    return rawName;
+  }
+  if(category==='gpu') return rawName||'GPU';
+  if(category==='cpu') return rawName||'CPU';
+  if(rawName) return rawName;
+  const kind=String((raw&&(raw.kind||raw.device_kind||raw.type))||'').trim();
+  return kind||'Device';
+}
+function hardwareCategoryFor(raw, mobile, source){
+  const kind=String((raw&&(raw.kind||raw.device_kind||raw.type||raw.backend_kind))||'').trim().toLowerCase();
+  const name=String((raw&&(raw.name||raw.label||raw.device_name||raw.model))||'').trim().toLowerCase();
+  const text=kind+' '+name;
+  if(mobile&&(source==='gpus'||source==='devices')) return 'unified-gpu';
+  if(/(phone|mobile|vulkan|metal)/.test(text)) return 'unified-gpu';
+  if(mobile&&source==='parts'&&!/\bcpu\b/.test(text)) return 'unified-gpu';
+  if(/\bcpu\b/.test(text)) return 'cpu';
+  if(/(gpu|vulkan|metal|cuda|rocm|accelerator)/.test(text)) return mobile?'unified-gpu':'gpu';
+  if(mobile) return 'unified-gpu';
+  return 'device';
+}
+function hardwareMemoryBytes(raw){
+  if(!raw||typeof raw!=='object') return {total:null,free:null};
+  let total=positiveHardwareNumber(raw.total);
+  if(total==null) total=positiveHardwareNumber(raw.total_bytes);
+  if(total==null){
+    const totalMib=positiveHardwareNumber(raw.total_mib!=null?raw.total_mib:raw.memory_total_mib);
+    if(totalMib!=null) total=totalMib*1024*1024;
+  }
+  let free=nonNegativeHardwareNumber(raw.free);
+  if(free==null) free=nonNegativeHardwareNumber(raw.free_bytes);
+  if(free==null){
+    const freeMib=nonNegativeHardwareNumber(raw.free_mib!=null?raw.free_mib:(raw.memory_free_mib!=null?raw.memory_free_mib:raw.memory_available_mib));
+    if(freeMib!=null) free=freeMib*1024*1024;
+  }
+  return {total,free};
+}
+function hardwareKeyFor(raw){
+  if(!raw||typeof raw!=='object') return '';
+  return String(raw.device_key!=null?raw.device_key:(raw.key!=null?raw.key:'')).trim();
+}
+function hardwareBoolean(value){
+  if(value===true||value===false) return value;
+  if(value==='true'||value===1||value==='1') return true;
+  if(value==='false'||value===0||value==='0') return false;
+  return null;
+}
+function hardwareReasonFor(raw){
+  if(!raw||typeof raw!=='object') return '';
+  return String(raw.exclusion_reason||raw.excluded_reason||raw.selection_reason||raw.reason||raw.message||'').trim();
+}
+function hardwareRangeFor(raw){
+  const value=raw&&raw.layer_range;
+  if(value==null||value==='') return '';
+  if(Array.isArray(value)) return value.map(item=>String(item)).join('–');
+  if(typeof value==='object') return '';
+  return String(value);
+}
+function newHardwareEntry(raw, category, m, mobile){
+  const mem=hardwareMemoryBytes(raw);
+  const note=raw&&raw.note!=null?String(raw.note):'';
+  return {
+    name:hardwareNameFor(raw,category,m,mobile),
+    category,
+    unified:category==='unified-gpu',
+    key:hardwareKeyFor(raw),
+    memTotalBytes:mem.total,
+    memFreeBytes:mem.free,
+    hardwareNote:note,
+    selected:null,
+    serving:null,
+    standby:null,
+    layersObserved:null,
+    layerRange:hardwareRangeFor(raw),
+    plannedKnown:false,
+    plannedLayers:null,
+    plannedShare:null,
+    actualPart:false,
+    actualLayers:null,
+    actualShare:null,
+    partMemUsedMib:null,
+    partMemAvailMib:null,
+    participation:'',
+    exclusionReason:'',
+    excluded:false,
+    order:0,
+  };
+}
+function findHardwareEntry(entries, category, name, boundSet, key){
+  const targetKey=String(key||'').trim();
+  if(targetKey){
+    for(const entry of entries){
+      if(!entry||!entry.key||entry.key!==targetKey) continue;
+      if(boundSet&&boundSet.has(entry)) continue;
+      return entry;
+    }
+  }
+  const targetName=String(name||'').trim().toLowerCase();
+  for(const entry of entries){
+    if(!entry||entry.category!==category) continue;
+    if(boundSet&&boundSet.has(entry)) continue;
+    if(targetName&&String(entry.name||'').trim().toLowerCase()===targetName) return entry;
+  }
+  for(const entry of entries){
+    if(!entry||entry.category!==category) continue;
+    if(boundSet&&boundSet.has(entry)) continue;
+    return entry;
+  }
+  return null;
+}
+function applyHardwareDeviceFields(entry, raw, m, sourceActual){
+  if(!entry||!raw||typeof raw!=='object') return;
+  const key=hardwareKeyFor(raw);
+  if(key&&!entry.key) entry.key=key;
+  const selected=hardwareBoolean(raw.selected);
+  if(selected!=null) entry.selected=selected;
+  const serving=hardwareBoolean(raw.serving);
+  if(serving!=null) entry.serving=serving;
+  const standby=hardwareBoolean(raw.standby);
+  if(standby!=null) entry.standby=standby;
+  const observed=hardwareBoolean(raw.layers_observed);
+  if(observed!=null) entry.layersObserved=observed;
+  const reason=hardwareReasonFor(raw);
+  if(reason&&!entry.exclusionReason) entry.exclusionReason=reason;
+  if(raw.excluded===true||entry.selected===false||(entry.selected!==true&&(raw.exclusion_reason||raw.excluded_reason))) entry.excluded=true;
+  const plannedRaw=sourceActual?raw.planned_layers:(raw.planned_layers!=null?raw.planned_layers:raw.layers);
+  const planned=finiteHardwareNumber(plannedRaw);
+  if(planned!=null&&!entry.plannedKnown){
+    entry.plannedKnown=true;
+    entry.plannedLayers=planned;
+  }
+  const actualRaw=sourceActual?(raw.actual_layers!=null?raw.actual_layers:raw.layers):raw.actual_layers;
+  const actual=finiteHardwareNumber(actualRaw);
+  if(actual!=null) entry.actualLayers=actual;
+  const share=finiteHardwareNumber(raw.share);
+  if(share!=null){
+    if(entry.serving===true) entry.actualShare=share;
+    else entry.plannedShare=share;
+  }
+  const range=hardwareRangeFor(raw);
+  if(range&&!entry.layerRange) entry.layerRange=range;
+  const used=finiteHardwareNumber(raw.memory_used_mib!=null?raw.memory_used_mib:raw.estimated_weight_mib);
+  if(used!=null&&entry.partMemUsedMib==null) entry.partMemUsedMib=used;
+  const avail=finiteHardwareNumber(raw.memory_available_mib!=null?raw.memory_available_mib:raw.usable_mib);
+  if(avail!=null&&entry.partMemAvailMib==null) entry.partMemAvailMib=avail;
+}
+function applyHardwarePart(entry, part, sourceActual, mobile, m){
+  if(!entry||!part||typeof part!=='object') return;
+  const name=hardwareNameFor(part,entry.category,m,mobile);
+  if(hardwareIsGenericName(entry.name)&&!hardwareIsGenericName(name)) entry.name=name;
+  const participation=String(part.participation||'').trim();
+  const status=String(part.status||'').trim();
+  const exclusion=hardwareReasonFor(part);
+  const explicitlyExcluded=/^(excluded|not selected|unsched|standby)/i.test(participation)||/^(excluded|not selected)/i.test(status)||part.excluded===true||hardwareBoolean(part.selected)===false;
+  if(participation&&(!entry.participation||explicitlyExcluded)) entry.participation=participation;
+  if(exclusion&&!entry.exclusionReason) entry.exclusionReason=exclusion;
+  if(explicitlyExcluded) entry.excluded=true;
+  applyHardwareDeviceFields(entry,part,m,sourceActual);
+  if(!explicitlyExcluded){
+    if(sourceActual){
+      entry.actualPart=true;
+      const layers=finiteHardwareNumber(part.actual_layers!=null?part.actual_layers:part.layers);
+      if(layers!=null) entry.actualLayers=layers;
+      const share=finiteHardwareNumber(part.share);
+      if(share!=null) entry.actualShare=share;
+    }else{
+      entry.plannedKnown=true;
+      const layers=finiteHardwareNumber(part.planned_layers!=null?part.planned_layers:part.layers);
+      if(layers!=null) entry.plannedLayers=layers;
+      const share=finiteHardwareNumber(part.share);
+      if(share!=null) entry.plannedShare=share;
+      if(part.actual_layers!=null&&part.actual_layers!==''){
+        const actual=finiteHardwareNumber(part.actual_layers);
+        if(actual!=null){
+          entry.actualPart=true;
+          entry.actualLayers=actual;
+        }
+      }
+    }
+  }
+  const used=finiteHardwareNumber(part.memory_used_mib!=null?part.memory_used_mib:part.estimated_weight_mib);
+  if(used!=null&&entry.partMemUsedMib==null) entry.partMemUsedMib=used;
+  const avail=finiteHardwareNumber(part.memory_available_mib!=null?part.memory_available_mib:part.usable_mib);
+  if(avail!=null&&entry.partMemAvailMib==null) entry.partMemAvailMib=avail;
+}
+function machineHardwareEntries(m){
+  if(!m||typeof m!=='object') return [];
+  const mobile=hardwareIsMobileMachine(m);
+  const entries=[];
+  const gpus=Array.isArray(m.gpus)?m.gpus:[];
+  for(const raw of gpus){
+    if(!raw||typeof raw!=='object') continue;
+    const category=hardwareCategoryFor(raw,mobile,'gpus');
+    entries.push(newHardwareEntry(raw,category,m,mobile));
+  }
+  const devices=Array.isArray(m.devices)?m.devices:[];
+  const deviceBound=new Set();
+  for(const raw of devices){
+    if(!raw||typeof raw!=='object') continue;
+    const category=hardwareCategoryFor(raw,mobile,'devices');
+    const name=hardwareNameFor(raw,category,m,mobile);
+    const key=hardwareKeyFor(raw);
+    let entry=findHardwareEntry(entries,category,name,mobile&&category==='unified-gpu'?null:deviceBound,key);
+    if(entry){
+      const mem=hardwareMemoryBytes(raw);
+      if(entry.memTotalBytes==null&&mem.total!=null) entry.memTotalBytes=mem.total;
+      if(entry.memFreeBytes==null&&mem.free!=null) entry.memFreeBytes=mem.free;
+      if(!entry.hardwareNote&&raw.note) entry.hardwareNote=String(raw.note);
+      if(hardwareIsGenericName(entry.name)&&!hardwareIsGenericName(name)) entry.name=name;
+      applyHardwareDeviceFields(entry,raw,m,false);
+      if(!(mobile&&category==='unified-gpu')) deviceBound.add(entry);
+    }else{
+      const created=newHardwareEntry(raw,category,m,mobile);
+      applyHardwareDeviceFields(created,raw,m,false);
+      entries.push(created);
+      if(!(mobile&&category==='unified-gpu')) deviceBound.add(created);
+    }
+  }
+  const planned=Array.isArray(m.layer_parts)?m.layer_parts:[];
+  const plannedBound=new Set();
+  for(const part of planned){
+    if(!part||typeof part!=='object') continue;
+    const category=hardwareCategoryFor(part,mobile,'parts');
+    const name=hardwareNameFor(part,category,m,mobile);
+    const key=hardwareKeyFor(part);
+    let entry=findHardwareEntry(entries,category,name,plannedBound,key);
+    if(!entry){
+      entry=newHardwareEntry(part,category,m,mobile);
+      entries.push(entry);
+    }
+    plannedBound.add(entry);
+    applyHardwarePart(entry,part,false,mobile,m);
+  }
+  const actual=Array.isArray(m.layer_actual_parts)?m.layer_actual_parts:[];
+  const actualBound=new Set();
+  for(const part of actual){
+    if(!part||typeof part!=='object') continue;
+    const category=hardwareCategoryFor(part,mobile,'parts');
+    const name=hardwareNameFor(part,category,m,mobile);
+    const key=hardwareKeyFor(part);
+    let entry=findHardwareEntry(entries,category,name,actualBound,key);
+    if(!entry){
+      entry=newHardwareEntry(part,category,m,mobile);
+      entries.push(entry);
+    }
+    actualBound.add(entry);
+    applyHardwarePart(entry,part,true,mobile,m);
+  }
+  if(mobile&&hardwareHasKnownMobileOs(m)&&!entries.some(entry=>entry.category==='unified-gpu')){
+    entries.push(newHardwareEntry({name:mobileHardwareLabel(m.os)},'unified-gpu',m,mobile));
+  }
+  for(const entry of entries){
+    if(!entry.unified) continue;
+    if(entry.memTotalBytes==null&&entry.memFreeBytes==null){
+      const ramTotal=positiveHardwareNumber(m.ram_total);
+      const ramFree=nonNegativeHardwareNumber(m.ram_free);
+      if(ramTotal!=null) entry.memTotalBytes=ramTotal;
+      if(ramFree!=null) entry.memFreeBytes=ramFree;
+    }
+  }
+  entries.forEach((entry,index)=>{entry.order=index;});
+  const rank=category=>category==='unified-gpu'||category==='gpu'?0:(category==='cpu'?1:2);
+  entries.sort((a,b)=>rank(a.category)-rank(b.category)||a.order-b.order);
+  return entries;
+}
+function hardwareMemoryText(entry, m){
+  if(!entry||typeof entry!=='object') return '';
+  const bits=[];
+  const total=positiveHardwareNumber(entry.memTotalBytes);
+  const free=nonNegativeHardwareNumber(entry.memFreeBytes);
+  const prefix=entry.unified?'Unified memory ':'';
+  if(total!=null&&free!=null) bits.push(`${prefix}${gb(free)} / ${gb(total)}`);
+  else if(total!=null) bits.push(`${prefix}${gb(total)} total`);
+  else if(free!=null&&free>0) bits.push(`${prefix}${gb(free)} free`);
+  const used=finiteHardwareNumber(entry.partMemUsedMib);
+  const avail=finiteHardwareNumber(entry.partMemAvailMib);
+  if(!bits.length&&(used!=null||avail!=null)){
+    const partBits=[];
+    if(used!=null) partBits.push(`planned ${mib(used)}`);
+    if(avail!=null) partBits.push(`${mib(avail)} usable`);
+    bits.push(partBits.join(' · '));
+  }
+  if(entry.hardwareNote) bits.push(String(entry.hardwareNote));
+  return bits.join(' · ');
+}
+function hardwareLayersText(entry, m){
+  if(!entry||typeof entry!=='object') return '';
+  const actual=finiteHardwareNumber(entry.actualLayers);
+  const planned=finiteHardwareNumber(entry.plannedLayers);
+  const observed=actual!=null&&entry.layersObserved!==false&&!(m&&m.layers_observed===false);
+  if(observed){
+    const bits=[`${actual} L actual`];
+    if(planned!=null&&planned!==actual) bits.push(`${planned} L planned`);
+    return bits.join(' · ');
+  }
+  const bits=[];
+  if(planned!=null) bits.push(`${planned} L planned`);
+  if(actual!=null||entry.layersObserved===false||planned!=null) bits.push('actual UNVERIFIED');
+  return bits.join(' · ');
+}
+function machineHasActualLayerParts(m){
+  if(!m||typeof m!=='object') return false;
+  const parts=Array.isArray(m.layer_actual_parts)?m.layer_actual_parts:[];
+  if(parts.some(part=>part&&typeof part==='object')) return true;
+  const planned=Array.isArray(m.layer_parts)?m.layer_parts:[];
+  return planned.some(part=>part&&typeof part==='object'&&finiteHardwareNumber(part.actual_layers)!=null);
+}
+function machineHasLayerPartRows(m){
+  if(!m||typeof m!=='object') return false;
+  const planned=Array.isArray(m.layer_parts)?m.layer_parts:[];
+  const actual=Array.isArray(m.layer_actual_parts)?m.layer_actual_parts:[];
+  return planned.some(part=>part&&typeof part==='object')||actual.some(part=>part&&typeof part==='object');
+}
+function hardwareEntryHasSelectionData(entry){
+  return !!(entry&&(entry.selected!=null||entry.serving!=null||entry.standby!=null||entry.excluded||entry.plannedKnown||entry.actualPart||entry.actualLayers!=null||entry.actualShare!=null||entry.participation));
+}
+function hardwareEntryStatus(entry, m, data, role, list){
+  role=role||roleForMachine(m,data);
+  const label=role&&role.label?String(role.label):'UNKNOWN';
+  const cls=role&&role.cls?String(role.cls):'standby';
+  if(machineIsOffline(m)) return {label:'OFFLINE',cls:'offline',detail:''};
+  const explicitServing=entry.serving===true||entry.serving===false?entry.serving:null;
+  const explicitSelected=entry.selected===true||entry.selected===false?entry.selected:null;
+  const layersObserved=entry.layersObserved!==false&&!(m&&m.layers_observed===false);
+  const actualSelected=(layersObserved&&entry.actualLayers!=null&&Number(entry.actualLayers)>0)||(entry.actualShare!=null&&Number(entry.actualShare)>0)||(entry.actualPart===true&&entry.actualLayers==null&&entry.actualShare==null);
+  const scheduled=String(entry.participation||'').trim().toLowerCase()==='scheduled';
+  const hasPlannedNumbers=entry.plannedLayers!=null||entry.plannedShare!=null;
+  const plannedSelected=!entry.excluded&&((entry.plannedLayers!=null&&Number(entry.plannedLayers)>0)||(entry.plannedShare!=null&&Number(entry.plannedShare)>0)||(scheduled&&!hasPlannedNumbers)||(entry.plannedKnown===true&&!hasPlannedNumbers&&!entry.excluded));
+  if(label==='SERVING'){
+    if(entry.excluded||explicitSelected===false||entry.standby===true) return {label:'STANDBY',cls:'standby',detail:'NOT SELECTED'};
+    if(explicitServing===true) return {label:'SERVING',cls:'serving',detail:''};
+    if(explicitServing===false) return {label:'STANDBY',cls:'standby',detail:explicitSelected===true?'':'NOT SELECTED'};
+    if(actualSelected) return {label:'SERVING',cls:'serving',detail:''};
+    if(machineHasActualLayerParts(m)) return {label:'STANDBY',cls:'standby',detail:'NOT SELECTED'};
+    if(plannedSelected) return {label:'SERVING',cls:'serving',detail:''};
+    const rows=Array.isArray(list)?list:[];
+    if(rows.length===1&&!rows.some(hardwareEntryHasSelectionData)&&!machineHasLayerPartRows(m)) return {label:'SERVING',cls:'serving',detail:''};
+    return {label:'STANDBY',cls:'standby',detail:'NOT SELECTED'};
+  }
+  if((entry.excluded||explicitSelected===false)&&label==='STANDBY') return {label:'STANDBY',cls:'standby',detail:'NOT SELECTED'};
+  return {label:label,cls:cls,detail:''};
+}
+function gpuLabel(m, entries){
+  const list=Array.isArray(entries)?entries:machineHardwareEntries(m);
+  const gpu=list.find(entry=>entry&&(entry.category==='gpu'||entry.category==='unified-gpu'));
+  if(!gpu) return {name:'—',note:list.length?'No GPU reported':'Hardware telemetry unavailable',kind:'unknown'};
+  return {name:gpu.name||'GPU',note:hardwareMemoryText(gpu,m),kind:gpu.unified?'unified':'gpu'};
+}
+function hardwareBreakdownHtml(m, data, role, entries){
+  const list=Array.isArray(entries)?entries:machineHardwareEntries(m);
+  if(!list.length) return '';
+  role=role||roleForMachine(m,data);
+  return '<ul class="device-list" aria-label="Hardware devices">'+list.map(entry=>{
+    const status=hardwareEntryStatus(entry,m,data,role,list);
+    const memory=hardwareMemoryText(entry,m);
+    const layers=hardwareLayersText(entry,m);
+    const meta=[memory,layers].filter(Boolean).join(' · ');
+    const statusText=status.label+(status.detail?' · '+status.detail:'');
+    const tag=entry.unified?'<span class="device-tag">UNIFIED</span>':'';
+    const title=[entry.participation,entry.exclusionReason,entry.hardwareNote].filter(Boolean).join(' · ');
+    return `<li class="device-row" data-device-kind="${esc(entry.category)}" title="${esc(title)}"><span class="device-line"><b class="device-name">${esc(entry.name)}</b>${tag}<span class="device-status ${esc(status.cls)}">${esc(statusText)}</span></span>${meta?`<span class="device-meta">${esc(meta)}</span>`:''}</li>`;
+  }).join('')+'</ul>';
 }
 
 function layerCount(m,totalLayers){
@@ -1063,7 +1469,8 @@ function renderMachines(data){
     const freeKnown=Number.isFinite(Number(m.ram_free))&&Number(m.ram_free)>0;
     const memorySource=m.ram_free_source||m.memory_source||'';
     const memoryTitle=memorySource?`Memory telemetry: ${memorySource}${total?'':' · total RAM not reported'}`:'Memory telemetry unavailable';
-    const gpu=gpuLabel(m);
+    const hwEntries=machineHardwareEntries(m);
+    const gpu=gpuLabel(m,hwEntries);
     const role=roleForMachine(m,data);
     const ready=m.worker==='up';
     const offline=machineIsOffline(m);
@@ -1079,7 +1486,7 @@ function renderMachines(data){
     const lanOnline=Boolean(m.lan_online);
     const tailscaleOnline=Boolean(m.tailscale_online);
     const routeOnline=Boolean(m.online);
-    return `<tr class="${routeOnline?'':'offline'}"><td><div class="unit"><img class="avatar" src="${AVATAR}" alt=""><div><span class="unitname">${esc(m.name)}</span><span class="role">${esc(title)}</span><span class="detail">${esc(detail)}</span></div></div></td><td><div class="memory" title="${esc(memoryTitle)}">${freeKnown?gb(free).replace(' GB',''):'—'} <span>/ ${total?gb(total):'—'}</span></div>${total?bars(free/total,true):''}</td><td><div class="gpu">${esc(gpu.name)}</div><span class="detail">${esc(gpu.note)}</span></td><td><div class="machine-health"><span class="${lanOnline?'peer-online':'peer-offline'}">LAN: ${lanOnline?'ONLINE':'OFFLINE'}</span><span class="${tailscaleOnline?'peer-online':'peer-offline'}">TAILSCALE: ${tailscaleOnline?'ONLINE':'OFFLINE'}</span><span class="${rpcReady?'worker-ready':'worker-down'}" title="${esc(String(watch.detail||''))}">${esc(workerLabel)}</span></div><div class="layers">${esc(role.label)}${lc!=null?' · '+lc+' L':''}</div></td></tr>`;
+    return `<tr class="${routeOnline?'':'offline'}"><td><div class="unit"><img class="avatar" src="${AVATAR}" alt=""><div><span class="unitname">${esc(m.name)}</span><span class="role">${esc(title)}</span><span class="detail">${esc(detail)}</span></div></div></td><td><div class="memory" title="${esc(memoryTitle)}">${freeKnown?gb(free).replace(' GB',''):'—'} <span>/ ${total?gb(total):'—'}</span></div>${total?bars(free/total,true):''}</td><td><div class="gpu">${esc(gpu.name)}${gpu.kind==='unified'?' <span class="gpu-tag">UNIFIED</span>':''}</div><span class="detail">${esc(gpu.note)}</span>${hardwareBreakdownHtml(m,data,role,hwEntries)}</td><td><div class="machine-health"><span class="${lanOnline?'peer-online':'peer-offline'}">LAN: ${lanOnline?'ONLINE':'OFFLINE'}</span><span class="${tailscaleOnline?'peer-online':'peer-offline'}">TAILSCALE: ${tailscaleOnline?'ONLINE':'OFFLINE'}</span><span class="${rpcReady?'worker-ready':'worker-down'}" title="${esc(String(watch.detail||''))}">${esc(workerLabel)}</span></div><div class="layers">${esc(role.label)}${lc!=null?' · '+lc+' L':''}</div></td></tr>`;
   }).join('')||'<tr><td colspan="4"><span class="detail">No machines reported.</span></td></tr>';
   $('workerCount').textContent=`${up} / ${machines.length} READY`;
   $('chips').innerHTML=machines.map(m=>{
@@ -1151,6 +1558,7 @@ function renderLive(data){
   const decode=rates.decode_tok_s??rates.decode??light.decode_tok_s??null;
   const prefill=rates.prefill_tok_s??rates.prefill??light.prefill_tok_s??null;
   $('liveModel').textContent=model;
+  $('liveSummaryModel').textContent=model;
   $('liveQuant').innerHTML=quant?esc(quant):pending();
   $('liveCtx').innerHTML=ctx!=null?esc(String(ctx)):pending();
   $('liveEngine').textContent='RPC';
@@ -3497,4 +3905,14 @@ renderLifecycle({});
 refresh();
 setInterval(refresh,5000);
 
+</script>
+<script>
+(function(){
+  const details=document.getElementById('liveInferenceDetails');
+  const key='computeKombinat.liveInference.open';
+  try { details.open=localStorage.getItem(key)==='1'; } catch(e) {}
+  details.addEventListener('toggle',()=>{
+    try { localStorage.setItem(key,details.open?'1':'0'); } catch(e) {}
+  });
+})();
 </script></body></html>

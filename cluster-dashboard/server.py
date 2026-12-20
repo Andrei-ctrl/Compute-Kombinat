@@ -1584,6 +1584,228 @@ def _placement_observation_rows(context: dict) -> list[dict]:
     return rows
 
 
+def _device_persistent_keys(row: Mapping | dict) -> set[str]:
+    """Persistent backend identity fields for one device row."""
+    if not isinstance(row, Mapping):
+        return set()
+    keys: set[str] = set()
+    for field in ("device_key", "persistent_device_key", "backend_id"):
+        raw = str(row.get(field) or "").strip()
+        if raw:
+            keys.add(raw)
+    return keys
+
+
+def _device_fallback_identity_keys(row: Mapping | dict) -> set[str]:
+    """Fallback endpoint-scoped keys for rows without persistent identity."""
+    if not isinstance(row, Mapping):
+        return set()
+    endpoint = _normalized_endpoint(str(row.get("endpoint") or ""))
+    if not endpoint:
+        return set()
+    keys: set[str] = set()
+    for field in (
+        "probe_id",
+        "id",
+        "runtime_device_id",
+        "local_device_id",
+        "device_id",
+    ):
+        raw = str(row.get(field) or "").strip()
+        if raw:
+            keys.add(f"id:{endpoint}|{raw}")
+    kind = str(
+        row.get("kind") or row.get("device_kind") or row.get("backend_kind") or ""
+    ).strip().lower()
+    if kind:
+        corrected = _correct_pool_kind(endpoint, kind) or kind
+        total = row.get("total_mib")
+        if total is None:
+            total = row.get("total")
+            if isinstance(total, (int, float)) and not isinstance(total, bool):
+                total = float(total) / (1024.0 * 1024.0)
+        try:
+            total_value = int(float(total)) if total is not None else None
+        except (TypeError, ValueError):
+            total_value = None
+        keys.add(f"shape:{endpoint}|{corrected}")
+        if total_value is not None:
+            keys.add(f"shape:{endpoint}|{corrected}|{total_value}")
+    return keys
+
+
+def _device_identity_keys(row: Mapping | dict) -> set[str]:
+    """All identity aliases for a row (persistent preferred, fallback scoped)."""
+    keys = {f"persistent:{value}" for value in _device_persistent_keys(row)}
+    keys.update(_device_fallback_identity_keys(row))
+    return keys
+
+
+def _device_rows_match(left: Mapping | dict, right: Mapping | dict) -> bool:
+    """Match two device rows without conflating re-numbered runtime RPC ids.
+
+    When both rows carry persistent identity, only the persistent keys may
+    match.  Endpoint-scoped runtime ids/shape are used only as a fallback when
+    at least one row lacks persistent identity (legacy probe fixtures).
+    """
+    left_persistent = _device_persistent_keys(left)
+    right_persistent = _device_persistent_keys(right)
+    if left_persistent and right_persistent:
+        return bool(left_persistent & right_persistent)
+    return bool(
+        _device_fallback_identity_keys(left) & _device_fallback_identity_keys(right)
+    )
+
+
+def _device_matches_any(row: Mapping | dict, candidates: list[dict] | tuple[dict, ...]) -> bool:
+    for candidate in candidates or []:
+        if _device_rows_match(row, candidate):
+            return True
+    return False
+
+
+def _active_selected_device_rows(context: Mapping | None) -> list[dict]:
+    """Selected device rows from the verified active placement context."""
+    if not isinstance(context, Mapping):
+        return []
+    out: list[dict] = []
+    for entry in context.get("device_rows") or []:
+        if isinstance(entry, (list, tuple)) and len(entry) == 2:
+            raw = entry[1]
+        else:
+            raw = entry
+        if isinstance(raw, Mapping):
+            out.append(dict(raw))
+    return out
+
+
+def _device_selection_fields(selected: bool, active: bool) -> dict:
+    """Explicit selected/serving vs standby/not-selected status fields."""
+    selected = bool(selected)
+    if active:
+        return {
+            "selected": selected,
+            "active_placement": selected,
+            "serving": selected,
+            "standby": not selected,
+            "not_selected": not selected,
+            "selection_state": "selected" if selected else "not_selected",
+        }
+    return {
+        "selected": False,
+        "active_placement": False,
+        "serving": False,
+        "standby": False,
+        "not_selected": False,
+        "selection_state": "",
+    }
+
+
+def _annotate_device_selection_flags(
+    rows: list[dict],
+    *,
+    selected_rows: list[dict] | None = None,
+    active: bool = False,
+) -> list[dict]:
+    """Attach consistent selected/serving/standby status to device rows."""
+    candidates = list(selected_rows or [])
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        match = None
+        if active:
+            for candidate in candidates:
+                if _device_rows_match(row, candidate):
+                    match = candidate
+                    break
+        selected = bool(active and match is not None)
+        row.update(_device_selection_fields(selected, active))
+        if active and selected:
+            if match is not None:
+                planned = match.get("planned_layers", match.get("layers"))
+                if planned is not None:
+                    row["planned_layers"] = planned
+                if match.get("layers") is not None:
+                    row["layers"] = match.get("layers")
+                if match.get("layer_range") is not None:
+                    row["layer_range"] = match.get("layer_range")
+                row["actual_layers"] = match.get("actual_layers")
+            else:
+                row["actual_layers"] = None
+            if row.get("planned_layers") is None:
+                row["planned_layers"] = row.get("layers")
+            row["excluded"] = False
+            row["exclusion_code"] = ""
+            row["exclusion_reason"] = ""
+        elif active and not selected:
+            row["planned_layers"] = 0
+            row["layers"] = 0
+            row["actual_layers"] = None
+            row["layer_range"] = None
+            row["excluded"] = True
+            row["exclusion_code"] = "not_selected"
+            row["exclusion_reason"] = "Not selected in active placement"
+    return rows
+
+
+def _merge_endpoint_inventory_rows(
+    active_rows: list[dict],
+    cached_rows: list[dict],
+    *,
+    selected_rows: list[dict] | None = None,
+) -> list[dict]:
+    """Merge current endpoint rows with cached sibling inventory.
+
+    Current selected/authoritative rows win by persistent identity.  Cached
+    rows for unselected siblings are carried forward with their original
+    provenance/observed_at values instead of inventing fresh measurements.
+    """
+    active = [dict(row) for row in active_rows or [] if isinstance(row, dict)]
+    cached = [dict(row) for row in cached_rows or [] if isinstance(row, dict)]
+    if not cached:
+        return active
+    selected = list(selected_rows or [])
+    matched_active: set[int] = set()
+    merged: list[dict] = []
+    for prior in cached:
+        match_index = None
+        for index, candidate in enumerate(active):
+            if index in matched_active:
+                continue
+            if _device_rows_match(prior, candidate):
+                match_index = index
+                break
+        if match_index is not None:
+            matched_active.add(match_index)
+            act = active[match_index]
+            if selected and _device_matches_any(act, selected):
+                row = dict(act)
+            else:
+                # Preserve the last known hardware observation/provenance for
+                # an unselected sibling; fill only missing metadata.
+                row = dict(prior)
+                for key, value in act.items():
+                    if row.get(key) is None and value is not None:
+                        row[key] = value
+        else:
+            row = dict(prior)
+            if not row.get("observation_source"):
+                row["observation_source"] = "rpc_cache"
+            if not row.get("provenance"):
+                row["provenance"] = row["observation_source"]
+        if any(_device_rows_match(row, existing) for existing in merged):
+            continue
+        merged.append(row)
+    for index, act in enumerate(active):
+        if index in matched_active:
+            continue
+        row = dict(act)
+        if any(_device_rows_match(row, existing) for existing in merged):
+            continue
+        merged.append(row)
+    return merged
+
+
 def parse_rpc_probe_failure(
     text: str,
     expected_protocol: str | None = None,
@@ -2541,8 +2763,16 @@ def _annotate_rpc_device_qualification(
         if mobile:
             item["mobile"] = True
             item.setdefault("phone", True)
-            if kind in {"phone", "unified"} or not kind:
-                item.setdefault("kind", "phone")
+            # Mobile RPC rows are unified-memory phone pools, never generic
+            # extra-GPU/extra-CPU pools.  Kind drives the safety reserve and
+            # unified:<host> shared group, so normalize before planning and
+            # accounting see the row.
+            if kind in {"phone", "unified"}:
+                item["kind"] = kind
+            else:
+                if kind:
+                    item.setdefault("original_kind", kind)
+                item["kind"] = "phone"
             mdns_row = mdns_lookup.get(host_name) or mdns_lookup.get(
                 str(item.get("ip") or "")
             )
@@ -2725,6 +2955,35 @@ def describe_worker_lifecycle(
     if item.get("active_placement"):
         obs["active_member"] = True
         obs["active_placement"] = True
+    active_evidence = bool(
+        item.get("active_placement")
+        or item.get("active_member")
+        or item.get("serving")
+    )
+    protocol_meta = item.get("protocol") if isinstance(item.get("protocol"), Mapping) else {}
+    qualification_meta = (
+        item.get("qualification") if isinstance(item.get("qualification"), Mapping) else {}
+    )
+    qualification_protocol = (
+        qualification_meta.get("protocol")
+        if isinstance(qualification_meta.get("protocol"), Mapping)
+        else {}
+    )
+    explicit_mismatch = bool(
+        item.get("protocol_mismatch")
+        or item.get("rpc_compatible") is False
+        or str(item.get("protocol_status") or "").strip().lower() == "mismatch"
+        or protocol_meta.get("mismatch") is True
+        or protocol_meta.get("compatible") is False
+        or qualification_protocol.get("mismatch") is True
+        or qualification_protocol.get("compatible") is False
+    )
+    if active_evidence and not explicit_mismatch:
+        # Verified active membership/placement outranks stale blank advisory
+        # qualification metadata; align qualified/participation/excluded with
+        # the serving evidence unless an explicit protocol mismatch exists.
+        obs["qualified"] = True
+        obs["rpc_compatible"] = True
     resources = item.get("resources") if isinstance(item.get("resources"), dict) else {}
     available = resources.get("memory_available_mib")
     if isinstance(available, (int, float)) and not isinstance(available, bool) and float(available) > 0:
@@ -2823,16 +3082,83 @@ def _active_coordinator_devices_by_endpoint(status: dict | None = None) -> dict[
             if isinstance(raw_placement, dict)
             else None
         )
-        source_rows: list[dict] = []
-        if isinstance(enumeration, list) and enumeration:
-            source_rows = [dict(row) for row in enumeration if isinstance(row, dict)]
+        source_label = "placement_enumeration"
+        complete_rows: list[dict] = []
+        if isinstance(enumeration, list) and any(isinstance(row, dict) for row in enumeration):
+            complete_rows = [dict(row) for row in enumeration if isinstance(row, dict)]
         else:
-            source_rows = _placement_observation_rows(verified)
-        for row in source_rows:
-            ep = _normalized_endpoint(str(row.get("endpoint") or ""))
+            membership = status.get("membership") if isinstance(status, dict) else None
+            membership_devices = (
+                membership.get("devices") if isinstance(membership, Mapping) else None
+            )
+            if isinstance(membership_devices, list) and any(
+                isinstance(row, dict) for row in membership_devices
+            ):
+                complete_rows = [dict(row) for row in membership_devices if isinstance(row, dict)]
+                source_label = "membership_enumeration"
+        selected_obs = _placement_observation_rows(verified)
+        if not complete_rows:
+            complete_rows = [dict(row) for row in selected_obs]
+            source_label = "verified_placement"
+        matched_selected: set[int] = set()
+        for raw in complete_rows:
+            ep = _normalized_endpoint(str(raw.get("endpoint") or ""))
             if not ep:
                 continue
-            item = dict(row)
+            item = dict(raw)
+            matched_index = None
+            for index, selected_row in enumerate(selected_obs):
+                if index in matched_selected:
+                    continue
+                if _device_rows_match(item, selected_row):
+                    matched_index = index
+                    break
+            if matched_index is not None:
+                matched_selected.add(matched_index)
+                selected_row = selected_obs[matched_index]
+                # Keep measured enumeration fields, overlay selected plan
+                # metadata/provenance by device_key identity.
+                for key, value in selected_row.items():
+                    if key in {
+                        "endpoint",
+                        "id",
+                        "probe_id",
+                        "runtime_device_id",
+                        "local_device_id",
+                        "device_key",
+                        "backend_id",
+                        "persistent_device_key",
+                        "total_mib",
+                        "free_mib",
+                        "kind",
+                        "mobile",
+                        "phone",
+                    }:
+                        if item.get(key) is None and value is not None:
+                            item[key] = value
+                        continue
+                    item[key] = value
+                item.update(_device_selection_fields(True, True))
+                item.setdefault("exclusion_reason", "")
+            else:
+                item.update(_device_selection_fields(False, True))
+                if not item.get("observation_source"):
+                    item["observation_source"] = source_label
+                    item.setdefault("provenance", source_label)
+            if not item.get("device_key"):
+                original_id = str(
+                    item.get("probe_id") or item.get("id") or ""
+                ).strip()
+                if original_id:
+                    item["device_key"] = f"{ep}|{original_id}"
+            grouped.setdefault(ep, []).append(item)
+        for index, selected_row in enumerate(selected_obs):
+            if index in matched_selected:
+                continue
+            item = dict(selected_row)
+            ep = _normalized_endpoint(str(item.get("endpoint") or ""))
+            if not ep:
+                continue
             if not item.get("device_key"):
                 original_id = str(
                     item.get("probe_id") or item.get("id") or ""
@@ -3117,12 +3443,32 @@ def refresh_rpc(
     timeout = 8 if scope in {"core", SERVER_ONLY_PROFILE_NAME, COLLECTIVE_PROFILE_NAME} else 25
     probed: list[dict] = []
     did_probe = False
-    if remaining and verified_ctx.get("active"):
-        # Never run blocking llama-cli compatibility discovery while verified
-        # inference is active. Preserve cached rows for non-active endpoints
-        # only; active endpoints always come from verified placement.
+    cached: list[dict] = []
+    if verified_ctx.get("active"):
         with _lock:
             cached = [dict(row) for row in (_cache.get("rpc") or []) if isinstance(row, dict)]
+    selected_rows = _active_selected_device_rows(verified_ctx)
+    if verified_ctx.get("active") and covered:
+        # Active placement can select only a subset of devices on an endpoint
+        # (for example PC CPU without the PC GPU). Merge prior cached sibling
+        # rows back into the inventory, preserving their original provenance
+        # and timestamps rather than dropping known hardware mid-serving.
+        cached_by_endpoint: dict[str, list[dict]] = {}
+        for row in cached:
+            endpoint_key = _normalized_endpoint(str(row.get("endpoint") or ""))
+            if endpoint_key:
+                cached_by_endpoint.setdefault(endpoint_key, []).append(row)
+        covered = {
+            endpoint: _merge_endpoint_inventory_rows(
+                rows,
+                cached_by_endpoint.get(_normalized_endpoint(str(endpoint)), []),
+                selected_rows=selected_rows,
+            )
+            for endpoint, rows in covered.items()
+        }
+    if remaining and verified_ctx.get("active"):
+        # Never run blocking llama-cli compatibility discovery while verified
+        # inference is active. Preserve cached rows for non-active endpoints.
         remaining_keys = {_normalized_endpoint(ep) for ep in remaining}
         probed = [
             row
@@ -3161,6 +3507,11 @@ def refresh_rpc(
         rows_with_provenance.append(item)
     if rows_with_provenance:
         devices = rows_with_provenance
+    devices = _annotate_device_selection_flags(
+        devices,
+        selected_rows=selected_rows,
+        active=bool(verified_ctx.get("active")),
+    )
     if devices:
         _clear_rpc_probe_failures(
             sorted(
@@ -3190,6 +3541,31 @@ def refresh_rpc(
             phone_hosts=phone_hosts,
             endpoint_os=endpoint_os,
         )
+        for row in devices:
+            endpoint = str(row.get("endpoint") or "")
+            parsed_ep = endpoint_host_port(endpoint)
+            ep_host = (parsed_ep[0] if parsed_ep else "").strip("[]").lower()
+            row_os = str(
+                endpoint_os.get(endpoint)
+                or endpoint_os.get(ep_host)
+                or row.get("os")
+                or row.get("platform")
+                or ""
+            ).lower()
+            kind = str(row.get("kind") or "").strip().lower()
+            mobile_row = bool(
+                row.get("mobile")
+                or row.get("phone")
+                or kind in {"phone", "unified"}
+                or (ep_host and ep_host in phone_hosts)
+                or is_mobile_os(row_os)
+            )
+            if mobile_row:
+                if kind not in {"phone", "unified"} and kind:
+                    row.setdefault("original_kind", kind)
+                row["kind"] = kind if kind in {"phone", "unified"} else "phone"
+                row["mobile"] = True
+                row.setdefault("phone", True)
 
     with _lock:
         if devices:
@@ -4761,21 +5137,76 @@ def _model_size_mib(model_id: str) -> float | None:
 
 
 def _actual_shares_by_endpoint(llama: dict) -> dict[str, dict]:
-    """Map endpoint → actual loaded share from llama-server logs when available."""
+    """Map persistent device identity (and single-device endpoint) -> actual share.
+
+    Actual allocation rows are matched to predicted slots by placement_index,
+    persistent device_key, or endpoint-scoped runtime id.  Multiple devices on
+    one endpoint never overwrite each other; a legacy endpoint alias is only
+    emitted when the endpoint has exactly one actual device.
+    """
     if not isinstance(llama, dict):
         return {}
     actual = llama.get("actual") or llama.get("actual_allocation")
     placement = llama.get("placement") if isinstance(llama.get("placement"), dict) else {}
-    predicted = list(placement.get("predicted_devices") or placement.get("devices") or [])
+    predicted = [
+        dict(row)
+        for row in (placement.get("predicted_devices") or placement.get("devices") or [])
+        if isinstance(row, Mapping)
+    ]
     out: dict[str, dict] = {}
+    entries: list[tuple[dict, str | None, int | None]] = []
     if isinstance(actual, dict) and actual.get("devices"):
-        total_layers = sum(int(d.get("layers") or 0) for d in actual["devices"]) or 0
-        pred_by_id = {str(d.get("id") or ""): d for d in predicted if d.get("id")}
-        for i, device in enumerate(actual["devices"]):
-            pred = pred_by_id.get(str(device.get("id") or ""))
-            if pred is None and i < len(predicted):
-                pred = predicted[i]
-            endpoint = (pred or {}).get("endpoint") or device.get("endpoint")
+        devices = [dict(d) for d in actual["devices"] if isinstance(d, Mapping)]
+        total_layers = sum(int(d.get("layers") or 0) for d in devices) or 0
+        pred_by_persistent: dict[str, int] = {}
+        pred_by_placement: dict[int, int] = {}
+        pred_by_endpoint_id: dict[tuple[str, str], int] = {}
+        pred_by_id: dict[str, list[int]] = {}
+        for index, pred in enumerate(predicted):
+            for key in _device_persistent_keys(pred):
+                pred_by_persistent.setdefault(key, index)
+            pidx_raw = pred.get("placement_index")
+            if isinstance(pidx_raw, int) and not isinstance(pidx_raw, bool):
+                pred_by_placement.setdefault(pidx_raw, index)
+            endpoint = _normalized_endpoint(str(pred.get("endpoint") or ""))
+            rid = str(pred.get("id") or pred.get("probe_id") or "").strip()
+            if endpoint and rid:
+                pred_by_endpoint_id.setdefault((endpoint, rid), index)
+            if rid:
+                pred_by_id.setdefault(rid, []).append(index)
+        used_pred: set[int] = set()
+        for index, device in enumerate(devices):
+            pred_index: int | None = None
+            device_placement = device.get("placement_index")
+            if isinstance(device_placement, int) and not isinstance(device_placement, bool):
+                if 0 <= device_placement < len(predicted) and device_placement not in used_pred:
+                    pred_index = device_placement
+                elif device_placement in pred_by_placement and pred_by_placement[device_placement] not in used_pred:
+                    pred_index = pred_by_placement[device_placement]
+            if pred_index is None:
+                for key in _device_persistent_keys(device):
+                    candidate = pred_by_persistent.get(key)
+                    if candidate is not None and candidate not in used_pred:
+                        pred_index = candidate
+                        break
+            endpoint = _normalized_endpoint(str(device.get("endpoint") or ""))
+            runtime_id = str(device.get("id") or device.get("probe_id") or "").strip()
+            if pred_index is None and endpoint and runtime_id:
+                candidate = pred_by_endpoint_id.get((endpoint, runtime_id))
+                if candidate is not None and candidate not in used_pred:
+                    pred_index = candidate
+            if pred_index is None and runtime_id:
+                candidates = pred_by_id.get(runtime_id) or []
+                if len(candidates) == 1 and candidates[0] not in used_pred:
+                    pred_index = candidates[0]
+            if pred_index is None and index < len(predicted) and index not in used_pred:
+                pred_index = index
+            if pred_index is not None:
+                used_pred.add(pred_index)
+                pred = predicted[pred_index] if 0 <= pred_index < len(predicted) else {}
+            else:
+                pred = {}
+            endpoint = str(pred.get("endpoint") or device.get("endpoint") or "")
             if not endpoint:
                 continue
             layers = device.get("layers")
@@ -4784,17 +5215,70 @@ def _actual_shares_by_endpoint(llama: dict) -> dict[str, dict]:
                 share = float(layers) / float(total_layers)
             elif device.get("share") is not None:
                 share = float(device["share"])
-            kind = (pred or {}).get("kind") or device.get("kind") or ""
-            out[endpoint] = {
+            kind = pred.get("kind") or device.get("kind") or ""
+            persistent_key = None
+            for key in list(_device_persistent_keys(pred)) + list(_device_persistent_keys(device)):
+                if key:
+                    persistent_key = key
+                    break
+            placement_index = pred.get("placement_index")
+            if not isinstance(placement_index, int) or isinstance(placement_index, bool):
+                placement_index = device_placement if isinstance(device_placement, int) and not isinstance(device_placement, bool) else (
+                    pred_index if pred_index is not None else index
+                )
+            entry = {
                 "share": share,
                 "split": device.get("split"),
                 "layers": layers,
                 "kind": kind,
                 "name": LAYER_NAMES.get(kind, kind or "device"),
+                "endpoint": endpoint,
+                "device_key": persistent_key,
+                "placement_index": placement_index,
             }
+            if persistent_key:
+                out[persistent_key] = entry
+            if placement_index is not None:
+                out[f"placement:{placement_index}"] = entry
+            entries.append((entry, persistent_key, placement_index))
+        endpoint_entries: dict[str, list[dict]] = {}
+        for entry, _key, _pidx in entries:
+            endpoint = _normalized_endpoint(str(entry.get("endpoint") or ""))
+            if endpoint:
+                endpoint_entries.setdefault(endpoint, []).append(entry)
+        for endpoint, rows in endpoint_entries.items():
+            if len(rows) == 1:
+                out[endpoint] = rows[0]
         return out
     # No parsed actual yet — do not treat predicted placement as actual.
     return out
+
+
+def _lookup_actual_for_part(
+    actual_map: Mapping | None,
+    part: Mapping,
+    part_index: int,
+) -> dict | None:
+    if not isinstance(actual_map, Mapping):
+        return None
+    candidates: list[str] = []
+    for key in _device_persistent_keys(part):
+        if key not in candidates:
+            candidates.append(key)
+    placement_index = part.get("placement_index")
+    if isinstance(placement_index, int) and not isinstance(placement_index, bool):
+        candidates.append(f"placement:{placement_index}")
+    endpoint = str(part.get("endpoint") or "")
+    if endpoint:
+        candidates.append(endpoint)
+    for key in candidates:
+        value = actual_map.get(key)
+        if isinstance(value, Mapping):
+            return dict(value)
+    placement_key = f"placement:{part_index}"
+    if placement_key in actual_map and isinstance(actual_map[placement_key], Mapping):
+        return dict(actual_map[placement_key])
+    return None
 
 
 def attach_layer_allocation(
@@ -4817,8 +5301,18 @@ def attach_layer_allocation(
         item["layer_predicted"] = predicted
         item["layer_parts"] = [
             {
-                "name": LAYER_NAMES.get(part["kind"], part["kind"]),
-                "share": part["share"],
+                "name": LAYER_NAMES.get(part.get("kind") or "", part.get("kind") or "device"),
+                "kind": part.get("kind"),
+                "endpoint": part.get("endpoint"),
+                "id": part.get("id"),
+                "device_key": (
+                    part.get("device_key")
+                    or part.get("persistent_device_key")
+                    or part.get("backend_id")
+                ),
+                "placement_index": part.get("placement_index"),
+                "total_mib": part.get("total_mib"),
+                "share": part.get("share"),
                 "layers": part.get("layers"),
                 "planned_layers": part.get("planned_layers", part.get("layers")),
                 "actual_layers": part.get("actual_layers"),
@@ -4836,8 +5330,8 @@ def attach_layer_allocation(
         ]
     actual_parts = []
     actual_total = 0.0
-    for part in parts or []:
-        actual = (actual_by_endpoint or {}).get(part.get("endpoint") or "")
+    for part_index, part in enumerate(parts or []):
+        actual = _lookup_actual_for_part(actual_by_endpoint, part, part_index)
         if not actual or actual.get("share") is None:
             continue
         share = float(actual["share"])
@@ -4845,6 +5339,11 @@ def attach_layer_allocation(
         actual_parts.append(
             {
                 "name": actual.get("name") or LAYER_NAMES.get(part.get("kind") or "", part.get("kind") or ""),
+                "kind": actual.get("kind") or part.get("kind"),
+                "endpoint": actual.get("endpoint") or part.get("endpoint"),
+                "id": part.get("id") or actual.get("id"),
+                "device_key": part.get("device_key") or actual.get("device_key"),
+                "placement_index": part.get("placement_index", actual.get("placement_index")),
                 "share": share,
                 "layers": actual.get("layers"),
                 "actual_layers": actual.get("layers"),
@@ -4860,7 +5359,23 @@ def attach_layer_allocation(
         )
     # Also match by peer endpoints when predicted parts are empty but actual exists
     if not actual_parts and actual_by_endpoint:
-        for endpoint, actual in actual_by_endpoint.items():
+        seen_actual: set[tuple] = set()
+        for key, actual in actual_by_endpoint.items():
+            if not isinstance(actual, Mapping):
+                continue
+            if key.startswith("placement:"):
+                continue
+            endpoint = str(actual.get("endpoint") or key)
+            actual_identity = (
+                endpoint,
+                actual.get("device_key"),
+                actual.get("placement_index"),
+                actual.get("layers"),
+                actual.get("share"),
+            )
+            if actual_identity in seen_actual:
+                continue
+            seen_actual.add(actual_identity)
             host = endpoint.rsplit(":", 1)[0]
             peer_ip = item.get("ip")
             named = LAYER_ENDPOINTS.get(item.get("name") or "", "")
@@ -4868,7 +5383,13 @@ def attach_layer_allocation(
                 (PC_NAME and item.get("name") == PC_NAME and host in {"127.0.0.1", "localhost"})
                 or (SERVER_NAME and item.get("name") == SERVER_NAME and host in {"127.0.0.1", "localhost", SERVER_PROBE_HOST or ""})
             )
-            if endpoint == named or host == peer_ip or local_ok:
+            if (
+                endpoint == named
+                or key == named
+                or host == peer_ip
+                or local_ok
+                or _normalized_endpoint(key) == _normalized_endpoint(named)
+            ):
                 if actual.get("share") is None:
                     continue
                 share = float(actual["share"])
@@ -4876,6 +5397,10 @@ def attach_layer_allocation(
                 actual_parts.append(
                     {
                         "name": actual.get("name") or "device",
+                        "kind": actual.get("kind"),
+                        "endpoint": endpoint,
+                        "device_key": actual.get("device_key"),
+                        "placement_index": actual.get("placement_index"),
                         "share": share,
                         "layers": actual.get("layers"),
                         "predicted": False,
@@ -4907,6 +5432,188 @@ def parts_for_peer(peer: dict, split_by_endpoint: dict[str, list[dict]]) -> list
             seen.add(ident)
             parts.append(dev)
     return parts
+
+
+def _active_planned_parts_for_machine(
+    item: Mapping,
+    selected_rows: list[dict],
+    total_layers: int,
+) -> list[dict]:
+    """Selected active-placement device rows mapped onto one machine."""
+    devices = [d for d in (item.get("devices") or []) if isinstance(d, Mapping)]
+    parts: list[dict] = []
+    seen_selected: set[int] = set()
+    for dev in devices:
+        match_index = None
+        for index, row in enumerate(selected_rows):
+            if index in seen_selected:
+                continue
+            if _device_rows_match(dev, row):
+                match_index = index
+                break
+        if match_index is None:
+            continue
+        seen_selected.add(match_index)
+        row = selected_rows[match_index]
+        part = dict(row)
+        for key in ("endpoint", "id", "device_key", "kind"):
+            if not part.get(key) and dev.get(key) is not None:
+                part[key] = dev.get(key)
+        if item.get("mobile"):
+            device_kind = str(dev.get("kind") or "").strip().lower()
+            part["kind"] = device_kind if device_kind in {"phone", "unified"} else "phone"
+        layers = part.get("layers")
+        if layers is None:
+            layers = part.get("planned_layers")
+        planned = part.get("planned_layers", layers)
+        part["layers"] = layers
+        part["planned_layers"] = planned
+        share = part.get("share")
+        if share is None:
+            try:
+                share = (float(layers or 0) / float(total_layers)) if total_layers else 0.0
+            except (TypeError, ValueError):
+                share = 0.0
+        part["share"] = float(share or 0)
+        # Active placement layers are planned configuration, not observed
+        # runtime layers; only actual allocation evidence may populate
+        # layer_actual_parts/actual_layers.
+        part["actual_layers"] = None
+        part.setdefault("memory_used_mib", part.get("estimated_weight_mib"))
+        part.setdefault("memory_available_mib", part.get("usable_mib"))
+        parts.append(part)
+    return parts
+
+
+def _finalize_machine_device_layers(
+    item: dict,
+    *,
+    active: bool,
+    selected_rows: list[dict],
+) -> None:
+    """Align layer_parts selected-only metadata with full device inventory.
+
+    ``layer_parts`` stays limited to selected planned parts.  Every hardware
+    device row carries its own selected/standby status and planned/actual layer
+    fields (unselected inventory gets planned 0 / actual null).
+    """
+    layer_parts = [p for p in (item.get("layer_parts") or []) if isinstance(p, dict)]
+    devices = [d for d in (item.get("devices") or []) if isinstance(d, dict)]
+    matched_devices: set[int] = set()
+    for part in layer_parts:
+        device_index = None
+        for index, device in enumerate(devices):
+            if index in matched_devices:
+                continue
+            if _device_rows_match(part, device):
+                device_index = index
+                break
+        selected_active = bool(active)
+        flags = _device_selection_fields(selected_active, active)
+        part.update(flags)
+        planned = part.get("planned_layers", part.get("layers"))
+        if active and not selected_active:
+            planned = 0
+        part["planned_layers"] = planned
+        part["actual_layers"] = part.get("actual_layers")
+        if active:
+            part["participation"] = "Serving" if selected_active else "Standby"
+            part["exclusion_reason"] = "" if selected_active else "Not selected in active placement"
+            part["excluded"] = not selected_active
+        if device_index is not None:
+            matched_devices.add(device_index)
+            device = devices[device_index]
+            for key in ("endpoint", "kind", "device_key", "id"):
+                if not part.get(key) and device.get(key) is not None:
+                    part[key] = device.get(key)
+            device.update(flags)
+            device["planned_layers"] = part.get("planned_layers")
+            device["layers"] = part.get("layers")
+            device["actual_layers"] = part.get("actual_layers")
+            device["layer_range"] = part.get("layer_range")
+            device["excluded"] = not selected_active if active else device.get("excluded")
+            if active:
+                device["exclusion_code"] = "" if selected_active else "not_selected"
+                device["exclusion_reason"] = "" if selected_active else "Not selected in active placement"
+    for index, device in enumerate(devices):
+        if index in matched_devices:
+            continue
+        selected = bool(active and _device_matches_any(device, selected_rows))
+        flags = _device_selection_fields(selected, active)
+        device.update(flags)
+        matched_selected = None
+        if selected:
+            for row in selected_rows:
+                if _device_rows_match(device, row):
+                    matched_selected = row
+                    break
+        if selected and matched_selected is not None:
+            layers = matched_selected.get("layers", matched_selected.get("planned_layers"))
+            planned = matched_selected.get("planned_layers", layers)
+        else:
+            layers = 0
+            planned = 0
+        device["layers"] = layers
+        device["planned_layers"] = planned
+        device["actual_layers"] = None
+        device["layer_range"] = None
+        if active:
+            device["excluded"] = not selected
+            device["exclusion_code"] = "" if selected else "not_selected"
+            device["exclusion_reason"] = "" if selected else "Not selected in active placement"
+    item["devices"] = devices
+    item["layer_parts"] = layer_parts
+
+
+def _device_state_inventory(item: Mapping) -> list[dict]:
+    """Per-device selected/serving/planned summary for device_state."""
+    devices = [d for d in (item.get("devices") or []) if isinstance(d, Mapping)]
+    parts = [p for p in (item.get("layer_parts") or []) if isinstance(p, Mapping)]
+    out: list[dict] = []
+    for device in devices:
+        part = next((p for p in parts if _device_rows_match(p, device)), None)
+        kind = device.get("kind") or (part or {}).get("kind")
+        total = device.get("total")
+        free = device.get("free")
+        try:
+            total_mib = float(total) / (1024.0 * 1024.0) if total is not None else device.get("total_mib")
+        except (TypeError, ValueError):
+            total_mib = device.get("total_mib")
+        try:
+            free_mib = float(free) / (1024.0 * 1024.0) if free is not None else device.get("free_mib")
+        except (TypeError, ValueError):
+            free_mib = device.get("free_mib")
+        summary = {
+            "endpoint": device.get("endpoint"),
+            "id": device.get("id"),
+            "device_key": device.get("device_key"),
+            "kind": kind,
+            "name": (part or {}).get("name") or LAYER_NAMES.get(str(kind or ""), kind),
+            "total_mib": total_mib,
+            "free_mib": free_mib,
+            "selected": bool(device.get("selected")),
+            "active_placement": bool(device.get("active_placement")),
+            "serving": bool(device.get("serving")),
+            "standby": bool(device.get("standby")),
+            "not_selected": bool(device.get("not_selected")),
+            "selection_state": device.get("selection_state"),
+            "planned_layers": (
+                part.get("planned_layers", part.get("layers"))
+                if part is not None
+                else device.get("planned_layers")
+            ),
+            "layers": part.get("layers") if part is not None else device.get("layers"),
+            "actual_layers": part.get("actual_layers") if part is not None else device.get("actual_layers"),
+            "layer_range": part.get("layer_range") if part is not None else device.get("layer_range"),
+            "exclusion_code": device.get("exclusion_code"),
+            "exclusion_reason": device.get("exclusion_reason") or (part or {}).get("exclusion_reason"),
+            "observation_source": device.get("observation_source"),
+            "provenance": device.get("provenance"),
+            "observed_at": device.get("observed_at"),
+            "memory_source": device.get("memory_source") or item.get("memory_source"),
+        }
+        out.append(summary)
+    return out
 
 
 def apply_extra_memory(item: dict, devs: list[dict]) -> None:
@@ -5199,12 +5906,12 @@ def _correct_pool_kind(endpoint: object, kind: str | None) -> str | None:
     if not kind:
         return kind
     if _server_owned_endpoint(endpoint):
-        if kind == "pc-cpu":
+        if kind in {"pc-cpu", "cpu"}:
             return "server-cpu"
         if kind == "gpu":
             return "server-gpu"
     elif _pc_owned_endpoint(endpoint):
-        if kind == "extra-cpu":
+        if kind in {"extra-cpu", "cpu"}:
             return "pc-cpu"
         if kind == "extra-gpu":
             return "gpu"
@@ -5455,6 +6162,103 @@ def _host_memory_samples(
     return samples
 
 
+_DEVICE_ROW_STATUS_FIELDS = (
+    "id",
+    "probe_id",
+    "device_key",
+    "backend_id",
+    "persistent_device_key",
+    "runtime_device_id",
+    "placement_index",
+    "active_placement",
+    "selected",
+    "serving",
+    "standby",
+    "not_selected",
+    "selection_state",
+    "planned_layers",
+    "layers",
+    "actual_layers",
+    "layer_range",
+    "exclusion_reason",
+    "exclusion_code",
+    "observation_source",
+    "provenance",
+    "observed_at",
+    "memory_source",
+    "qualified",
+    "protocol_status",
+)
+
+
+def _device_public_row(row: Mapping) -> dict:
+    """Coherent public device entry from one RPC/placement inventory row."""
+    total_mib = row.get("total_mib")
+    free_mib = row.get("free_mib")
+    try:
+        total = int(total_mib) * 1024 * 1024
+    except (TypeError, ValueError):
+        total = None
+    try:
+        free = int(free_mib) * 1024 * 1024
+    except (TypeError, ValueError):
+        free = None
+    entry = {
+        "endpoint": row.get("endpoint"),
+        "total": total,
+        "free": free,
+        "kind": row.get("kind"),
+    }
+    if total_mib is not None:
+        entry["total_mib"] = total_mib
+    if free_mib is not None:
+        entry["free_mib"] = free_mib
+    for key in _DEVICE_ROW_STATUS_FIELDS:
+        value = row.get(key)
+        if value is not None:
+            entry[key] = value
+    return entry
+
+
+def _gpu_descriptors_from_device_rows(rows: list[dict]) -> list[dict]:
+    """Build GPU descriptors from measured device rows (no invented values)."""
+    gpus: list[dict] = []
+    for row in rows or []:
+        if not isinstance(row, Mapping):
+            continue
+        kind = str(row.get("kind") or "").strip().lower()
+        try:
+            total = int(
+                row.get("total")
+                if row.get("total") is not None
+                else int(row.get("total_mib") or 0) * 1024 * 1024
+            )
+        except (TypeError, ValueError):
+            total = None
+        try:
+            free = int(
+                row.get("free")
+                if row.get("free") is not None
+                else int(row.get("free_mib") or 0) * 1024 * 1024
+            )
+        except (TypeError, ValueError):
+            free = None
+        is_gpu = kind in {"gpu", "server-gpu", "extra-gpu"} or (
+            total is not None and 0 < total < 8000 * 1024 * 1024
+            and kind not in {"phone", "unified"}
+        )
+        if not is_gpu:
+            continue
+        gpus.append(
+            {
+                "name": row.get("name") or "GPU",
+                "total": total,
+                "free": free,
+            }
+        )
+    return gpus
+
+
 def _apply_resource_telemetry(
     item: dict,
     devs: list[dict],
@@ -5506,21 +6310,7 @@ def _apply_resource_telemetry(
             item["resource_provenance"] = ",".join(sorted(source for source in sources if source))
         if observed_values:
             item["resource_observed_at"] = max(observed_values)
-    item["devices"] = [
-        {
-            "endpoint": row.get("endpoint"),
-            "total": row["total_mib"] * 1024 * 1024,
-            "free": row["free_mib"] * 1024 * 1024,
-            "kind": row.get("kind"),
-            **(
-                {"observation_source": row.get("observation_source")}
-                if row.get("observation_source")
-                else {}
-            ),
-            **({"observed_at": row.get("observed_at")} if row.get("observed_at") else {}),
-        }
-        for row in usable
-    ]
+    item["devices"] = [_device_public_row(row) for row in usable]
 
 
 def _placement_worker_resources(active_ctx: dict, endpoint_norm: str) -> dict:
@@ -5624,6 +6414,133 @@ def _ensure_active_worker_membership(
                 continue
 
 
+def _placement_excluded_rows(llama: Mapping | None, rpc_rows: list[dict]) -> list[dict]:
+    """Normalize active placement excluded rows into API exclusion views."""
+    if not isinstance(llama, Mapping):
+        return []
+    placement = llama.get("placement")
+    if not isinstance(placement, Mapping):
+        return []
+    raw_rows = placement.get("excluded")
+    if not isinstance(raw_rows, list):
+        return []
+    out: list[dict] = []
+    for raw in raw_rows:
+        if not isinstance(raw, Mapping):
+            continue
+        row = dict(raw)
+        match = None
+        for inventory in rpc_rows or []:
+            if isinstance(inventory, Mapping) and _device_rows_match(row, inventory):
+                match = inventory
+                break
+        if match is not None:
+            for key in (
+                "device_key",
+                "backend_id",
+                "persistent_device_key",
+                "id",
+                "probe_id",
+                "endpoint",
+                "kind",
+                "total_mib",
+                "free_mib",
+                "mobile",
+                "phone",
+                "qualified",
+                "protocol",
+                "protocol_status",
+                "rpc_protocol",
+                "observation_source",
+                "provenance",
+                "observed_at",
+                "memory_source",
+            ):
+                if row.get(key) is None and match.get(key) is not None:
+                    row[key] = match.get(key)
+        if row.get("total_mib") is not None and row.get("total") is None:
+            try:
+                row["total"] = int(float(row["total_mib"]) * 1024 * 1024)
+            except (TypeError, ValueError):
+                pass
+        if row.get("free_mib") is not None and row.get("free") is None:
+            try:
+                row["free"] = int(float(row["free_mib"]) * 1024 * 1024)
+            except (TypeError, ValueError):
+                pass
+        code = str(row.get("code") or "").strip().lower()
+        reason = str(
+            row.get("reason") or row.get("excluded_reason") or row.get("exclusion_reason") or ""
+        )
+        not_selected = code == "not_selected" or "not selected" in reason.lower()
+        row.update(
+            {
+                "selected": False,
+                "active_placement": False,
+                "serving": False,
+                "standby": not_selected,
+                "not_selected": not_selected,
+                "selection_state": "not_selected" if not_selected else "",
+                "planned_layers": 0,
+                "actual_layers": None,
+                "layer_range": None,
+            }
+        )
+        if not_selected:
+            row.setdefault("excluded", True)
+            row.setdefault("exclusion_code", "not_selected")
+            row.setdefault("exclusion_reason", "Not selected in active placement")
+        out.append(row)
+    return out
+
+
+def _merge_excluded_rows(base: list[dict], extra: list[dict]) -> list[dict]:
+    """Merge exclusion rows by persistent device identity without duplicates."""
+    merged = [dict(row) for row in (base or []) if isinstance(row, Mapping)]
+    for row in extra or []:
+        if not isinstance(row, Mapping):
+            continue
+        match_index = None
+        for index, existing in enumerate(merged):
+            if _device_rows_match(existing, row):
+                match_index = index
+                break
+        if match_index is None:
+            merged.append(dict(row))
+            continue
+        current = dict(merged[match_index])
+        for key, value in row.items():
+            if value is None:
+                continue
+            if key in {
+                "selected",
+                "active_placement",
+                "serving",
+                "standby",
+                "not_selected",
+                "selection_state",
+                "planned_layers",
+                "actual_layers",
+                "layer_range",
+                "total_mib",
+                "free_mib",
+                "total",
+                "free",
+                "device_key",
+                "id",
+                "probe_id",
+                "code",
+                "reason",
+                "excluded_reason",
+                "exclusion_code",
+                "exclusion_reason",
+                "excluded",
+            } or current.get(key) is None:
+                current[key] = value
+        merged[match_index] = current
+    return merged
+
+
 def build_state(*, refresh_scope: str = "all") -> dict:
     telemetry_observed_epoch = time.time()
     peers = cluster_peers(probe_lan=refresh_scope != "core")
@@ -5704,34 +6621,99 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         for row in (refresh_rpc(scope=refresh_scope, llama=llama) or [])
         if isinstance(row, dict)
     ]
+    active_selected_rows = _active_selected_device_rows(active_ctx)
     for row in rpc:
         endpoint = row.get("endpoint")
-        raw_kind = row.get("kind")
-        if raw_kind:
-            row["kind"] = _correct_pool_kind(endpoint, str(raw_kind))
+        parsed_endpoint = endpoint_host_port(str(endpoint or ""))
+        endpoint_host = (parsed_endpoint[0] if parsed_endpoint else "").strip("[]").lower()
+        raw_kind = str(row.get("kind") or "").strip().lower()
+        if (
+            row.get("mobile")
+            or row.get("phone")
+            or raw_kind in {"phone", "unified"}
+            or (endpoint_host and endpoint_host in phone_hosts)
+        ):
+            if raw_kind not in {"phone", "unified"} and raw_kind:
+                row.setdefault("original_kind", raw_kind)
+            row["kind"] = raw_kind if raw_kind in {"phone", "unified"} else "phone"
+            row["mobile"] = True
+            row.setdefault("phone", True)
+        elif raw_kind:
+            row["kind"] = _correct_pool_kind(endpoint, raw_kind)
         else:
             row["kind"] = _infer_pool_kind(endpoint, row.get("total_mib"))
         row.setdefault("observation_source", "rpc_probe")
         row.setdefault("provenance", row["observation_source"])
 
-    # Verified active placement is authoritative: add its last verified device
-    # observations when secondary discovery returned no fresh rows. Never invent
-    # total/free memory; only propagate the measured placement rows.
+    # Preserve complete known per-endpoint inventory while an active placement
+    # covers only a subset of devices on an endpoint.
     if active_ctx.get("active"):
-        present = {
-            _normalized_endpoint(str(row.get("endpoint") or ""))
-            for row in rpc
-            if row.get("endpoint")
-        }
-        for row in _placement_observation_rows(active_ctx):
+        with _lock:
+            cached_inventory = [
+                dict(row)
+                for row in (_cache.get("rpc") or [])
+                if isinstance(row, dict)
+            ]
+        if rpc:
+            endpoint_order: list[str] = []
+            grouped_rpc: dict[str, list[dict]] = {}
+            for row in rpc:
+                ep_key = _normalized_endpoint(str(row.get("endpoint") or ""))
+                if not ep_key:
+                    endpoint_order.append("")
+                if ep_key not in grouped_rpc:
+                    grouped_rpc[ep_key] = []
+                    if ep_key not in endpoint_order:
+                        endpoint_order.append(ep_key)
+                grouped_rpc[ep_key].append(row)
+            cached_by_ep: dict[str, list[dict]] = {}
+            for row in cached_inventory:
+                ep_key = _normalized_endpoint(str(row.get("endpoint") or ""))
+                if ep_key:
+                    cached_by_ep.setdefault(ep_key, []).append(row)
+            merged_rpc: list[dict] = []
+            for ep_key in endpoint_order:
+                rows = grouped_rpc.get(ep_key, [])
+                if ep_key and ep_key in cached_by_ep:
+                    rows = _merge_endpoint_inventory_rows(
+                        rows,
+                        cached_by_ep.get(ep_key, []),
+                        selected_rows=active_selected_rows,
+                    )
+                merged_rpc.extend(rows)
+            rpc = merged_rpc
+
+    # Verified active placement is authoritative: add any selected placement
+    # observations (and complete enumeration hardware rows from the active
+    # llama placement/membership) missing from secondary discovery.
+    if active_ctx.get("active"):
+        placement_inventory: list[dict] = []
+        placement_inventory.extend(
+            dict(row) for row in _placement_observation_rows(active_ctx)
+        )
+        try:
+            active_map_rows = _active_coordinator_devices_by_endpoint(llama)
+        except Exception:  # noqa: BLE001 - inventory fallback must not break state
+            active_map_rows = {}
+        for rows in (active_map_rows or {}).values():
+            if isinstance(rows, list):
+                placement_inventory.extend(
+                    dict(row) for row in rows if isinstance(row, dict)
+                )
+        for row in placement_inventory:
             endpoint = str(row.get("endpoint") or "")
             key = _normalized_endpoint(endpoint)
-            if not key or key in present:
+            if not key:
+                continue
+            if any(_device_rows_match(row, existing) for existing in rpc):
                 continue
             row["kind"] = _correct_pool_kind(
                 endpoint,
                 str(row.get("kind") or _infer_pool_kind(endpoint, row.get("total_mib"))),
             )
+            if not row.get("observation_source"):
+                row["observation_source"] = "placement_enumeration"
+                row.setdefault("provenance", "placement_enumeration")
             rpc.append(row)
 
     host_memory_samples = _host_memory_samples(
@@ -5755,6 +6737,12 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         registry_rows=registry_rows,
         failures=rpc_probe_failures,
     )
+    rpc = _annotate_device_selection_flags(
+        rpc,
+        selected_rows=active_selected_rows,
+        active=bool(active_ctx.get("active")),
+    )
+    placement_excluded_devices = _placement_excluded_rows(llama, rpc)
 
     fresh_probe_rows = [
         row for row in rpc if row.get("observation_source") == "rpc_probe"
@@ -5824,6 +6812,8 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         item["inference_member"] = False
         item["serving"] = False
         item["active_member"] = False
+        item["gpus"] = []
+        item["devices"] = []
         hits = live_by_name.get(peer["name"]) or live_by_ip.get(peer["ip"]) or []
         peer_active_eps = _active_endpoints_for_peer(peer, active_ctx)
         is_active_placement = bool(peer_active_eps)
@@ -5880,20 +6870,11 @@ def build_state(*, refresh_scope: str = "all") -> dict:
                 item["memory_source"] = "local_memory"
                 item["resource_observed_at"] = local_memory_observed_at
                 if pc_devs:
-                    item["devices"] = [
-                        {
-                            "endpoint": d["endpoint"],
-                            "total": int(d["total_mib"]) * 1024 * 1024,
-                            "free": int(d["free_mib"]) * 1024 * 1024,
-                            "kind": _correct_pool_kind(
-                                d.get("endpoint"),
-                                str(d.get("kind") or _infer_pool_kind(d.get("endpoint"), d.get("total_mib"))),
-                            ),
-                        }
-                        for d in pc_devs
-                    ]
+                    item["devices"] = [_device_public_row(d) for d in pc_devs]
             else:
                 _apply_resource_telemetry(item, pc_devs, active_ctx=active_ctx)
+            if not item.get("gpus") and item.get("devices"):
+                item["gpus"] = _gpu_descriptors_from_device_rows(item["devices"])
             registry_row = _fresh_registry_row_for_peer(peer, registry_rows)
             os_memory = _registry_row_memory(registry_row)
             if os_memory is not None:
@@ -5934,18 +6915,7 @@ def build_state(*, refresh_scope: str = "all") -> dict:
                 item["memory_source"] = "server_stats"
                 item["resource_observed_at"] = server_stats_observed_at
                 if server_devs:
-                    item["devices"] = [
-                        {
-                            "endpoint": d["endpoint"],
-                            "total": int(d["total_mib"]) * 1024 * 1024,
-                            "free": int(d["free_mib"]) * 1024 * 1024,
-                            "kind": _correct_pool_kind(
-                                d.get("endpoint"),
-                                str(d.get("kind") or _infer_pool_kind(d.get("endpoint"), d.get("total_mib"))),
-                            ),
-                        }
-                        for d in server_devs
-                    ]
+                    item["devices"] = [_device_public_row(d) for d in server_devs]
                 srv_gpus = srv.get("gpus") or []
                 if srv_gpus and not all(g.get("note") for g in srv_gpus):
                     item["gpus"] = srv_gpus
@@ -5964,14 +6934,14 @@ def build_state(*, refresh_scope: str = "all") -> dict:
                             for d in small
                         ]
                     else:
-                        item["gpus"] = srv_gpus or [{
+                        item["gpus"] = srv_gpus or _gpu_descriptors_from_device_rows(item["devices"]) or [{
                             "name": "GTX 960M",
                             "total": None,
                             "free": None,
                             "note": "Driver is installed, but nvidia-smi did not answer.",
                         }]
                 else:
-                    item["gpus"] = srv_gpus or [{
+                    item["gpus"] = srv_gpus or _gpu_descriptors_from_device_rows(item["devices"]) or [{
                         "name": "GTX 960M",
                         "total": None,
                         "free": None,
@@ -5980,7 +6950,7 @@ def build_state(*, refresh_scope: str = "all") -> dict:
             else:
                 _apply_resource_telemetry(item, server_devs, active_ctx=active_ctx)
                 if not item.get("gpus"):
-                    item["gpus"] = [{
+                    item["gpus"] = _gpu_descriptors_from_device_rows(item["devices"]) or [{
                         "name": "GTX 960M",
                         "total": None,
                         "free": None,
@@ -6010,21 +6980,22 @@ def build_state(*, refresh_scope: str = "all") -> dict:
                 devs = by_endpoint.get(PHONE_ENDPOINT, [])
             if not devs:
                 devs = normalized_devices_for(known_eps)
-            if devs:
+            source_device = devs[0] if devs else None
+            if source_device:
                 # Prefer corrected RPC free (PrivateLM-style available); fall
                 # back to estimating from this peer's OS if raw heap leaked through.
-                total_mib = int(devs[0]["total_mib"])
-                free_mib = int(devs[0]["free_mib"])
+                total_mib = int(source_device.get("total_mib") or 0)
+                free_mib = int(source_device.get("free_mib") or 0)
                 free_mib = estimate_mobile_available_mib(
                     total_mib, free_mib, peer.get("os")
                 )
                 item["ram_total"] = total_mib * 1024 * 1024
                 item["ram_free"] = free_mib * 1024 * 1024
-                if devs[0].get("free_mib_raw") is not None:
-                    item["ram_free_raw"] = int(devs[0]["free_mib_raw"]) * 1024 * 1024
-                item["memory_source"] = devs[0].get("memory_source") or "rpc_free"
-                if devs[0].get("observed_at"):
-                    item["resource_observed_at"] = devs[0].get("observed_at")
+                if source_device.get("free_mib_raw") is not None:
+                    item["ram_free_raw"] = int(source_device["free_mib_raw"]) * 1024 * 1024
+                item["memory_source"] = source_device.get("memory_source") or "rpc_free"
+                if source_device.get("observed_at"):
+                    item["resource_observed_at"] = source_device.get("observed_at")
             _apply_mobile_telemetry(item, peer, mdns_row, registry_rows)
             registry_row = _fresh_registry_row_for_peer(peer, registry_rows, mdns_row)
             telemetry_candidates = [
@@ -6037,14 +7008,47 @@ def build_state(*, refresh_scope: str = "all") -> dict:
             telemetry_candidates = [value for value in telemetry_candidates if value]
             if telemetry_candidates:
                 item["_telemetry_observed_at"] = max(telemetry_candidates)
-            if item["worker"] == "up":
-                item["gpus"] = [{
-                    "name": phone_gpu_label(peer.get("os")),
-                    "total": item["ram_total"],
-                    "free": item["ram_free"],
-                }]
+            # Always emit one unified device row for mobile workers.  The
+            # unified memory pool is counted once; RPC heap and mDNS/registry
+            # telemetry describe the same physical RAM, never separate sums.
+            source_endpoint = (
+                (source_device or {}).get("endpoint")
+                or (PHONE_ENDPOINT if PHONE_ENDPOINT and _normalized_endpoint(PHONE_ENDPOINT) in known_eps else None)
+                or (next(iter(sorted(known_eps)), None) if known_eps else None)
+                or (
+                    f"{peer.get('ip')}:{(mdns_row or {}).get('port')}"
+                    if peer.get("ip") and (mdns_row or {}).get("port")
+                    else None
+                )
+                or peer.get("endpoint")
+                or peer.get("ip")
+                or ""
+            )
+            if source_device:
+                unified = _device_public_row(source_device)
             else:
-                item["gpus"] = []
+                unified = {"endpoint": source_endpoint, "total": None, "free": None, "kind": "phone"}
+            unified["endpoint"] = source_endpoint or unified.get("endpoint")
+            unified["kind"] = "phone"
+            unified["mobile"] = True
+            unified["unified"] = True
+            if not unified.get("device_key"):
+                unified["device_key"] = (
+                    f"phone|{item.get('worker_id') or peer.get('name') or source_endpoint}"
+                )
+            if item.get("ram_total") is not None:
+                unified["total"] = int(item["ram_total"])
+            if item.get("ram_free") is not None:
+                unified["free"] = int(item["ram_free"])
+            if unified.get("total") is not None and unified.get("total_mib") is None:
+                unified["total_mib"] = int(float(unified["total"]) / (1024 * 1024))
+            if unified.get("free") is not None and unified.get("free_mib") is None:
+                unified["free_mib"] = int(float(unified["free"]) / (1024 * 1024))
+            if item.get("memory_source"):
+                unified["memory_source"] = item.get("memory_source")
+            if not unified.get("observed_at") and item.get("resource_observed_at"):
+                unified["observed_at"] = item.get("resource_observed_at")
+            item["devices"] = [unified]
         else:
             if hits:
                 item["worker"] = "up"
@@ -6126,6 +7130,8 @@ def build_state(*, refresh_scope: str = "all") -> dict:
                 "inference_member": False,
                 "serving": False,
                 "active_member": False,
+                "gpus": [],
+                "devices": [],
                 "_telemetry_observed_at": None,
                 "_reconcile_active_endpoints": [endpoint_norm],
                 "_reconcile_endpoints": [endpoint_norm],
@@ -6206,6 +7212,17 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         _correct_pool_kinds_in_rows(schedule_plan.get("devices"))
         _correct_pool_kinds_in_rows(schedule_plan.get("excluded"))
         excluded_devices = list(schedule_plan.get("excluded") or excluded_devices)
+    if placement_excluded_devices:
+        excluded_devices = _merge_excluded_rows(
+            excluded_devices, placement_excluded_devices
+        )
+        if isinstance(schedule_plan, dict):
+            schedule_plan = dict(schedule_plan)
+            schedule_plan["excluded"] = _merge_excluded_rows(
+                list(schedule_plan.get("excluded") or []),
+                placement_excluded_devices,
+            )
+            excluded_devices = list(schedule_plan["excluded"])
 
     active_endpoint_norms = (
         set(active_ctx.get("endpoints") or []) if active_ctx.get("active") else set()
@@ -6412,7 +7429,14 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         effective_ladder = ladder_state if mobile_machine else (
             worker_states.QUARANTINED if ladder_state == worker_states.QUARANTINED else None
         )
-        if (
+        if active_verified and not (primary_failure and primary_failure.get("mismatch")):
+            # Verified active placement is operational qualification evidence
+            # (including mobile workers whose advisory qualification metadata
+            # may still be blank). Keep explicit protocol mismatches excluded.
+            lifecycle_machine["qualified"] = True
+            lifecycle_machine["rpc_compatible"] = True
+            lifecycle_machine["memory_verified"] = True
+        elif (
             not mobile_machine
             and item.get("online")
             and item.get("worker") == "up"
@@ -6462,10 +7486,84 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         }
         item.pop("_telemetry_observed_at", None)
 
+    # Final mobile pass: gpus/devices depend on the post-overlay active worker
+    # status and the unified measured memory pool (counted once).
+    for item in machines:
+        if item.get("mobile"):
+            existing = [d for d in (item.get("devices") or []) if isinstance(d, dict)]
+            source = existing[0] if existing else None
+            if source is not None:
+                unified = dict(source)
+            else:
+                endpoint = ""
+                if PHONE_ENDPOINT and (
+                    PHONE_NAME and item.get("name") == PHONE_NAME
+                    or str(item.get("ip") or "") in str(PHONE_ENDPOINT)
+                ):
+                    endpoint = PHONE_ENDPOINT
+                else:
+                    endpoint = str(item.get("endpoint") or item.get("ip") or "")
+                unified = {
+                    "endpoint": endpoint,
+                    "total": None,
+                    "free": None,
+                    "kind": "phone",
+                }
+            unified["kind"] = "phone"
+            unified["mobile"] = True
+            unified["unified"] = True
+            if not unified.get("device_key"):
+                unified["device_key"] = (
+                    f"phone|{item.get('worker_id') or item.get('name') or unified.get('endpoint')}"
+                )
+            if item.get("ram_total") is not None:
+                unified["total"] = int(item["ram_total"])
+            if item.get("ram_free") is not None:
+                unified["free"] = int(item["ram_free"])
+            if unified.get("total") is not None and unified.get("total_mib") is None:
+                unified["total_mib"] = int(float(unified["total"]) / (1024 * 1024))
+            if unified.get("free") is not None and unified.get("free_mib") is None:
+                unified["free_mib"] = int(float(unified["free"]) / (1024 * 1024))
+            if item.get("memory_source"):
+                unified["memory_source"] = item.get("memory_source")
+            if item.get("resource_observed_at") and not unified.get("observed_at"):
+                unified["observed_at"] = item.get("resource_observed_at")
+            item["devices"] = [unified]
+            if item.get("worker") == "up":
+                item["gpus"] = [{
+                    "name": phone_gpu_label(item.get("os")),
+                    "total": item.get("ram_total"),
+                    "free": item.get("ram_free"),
+                }]
+            else:
+                item["gpus"] = []
+        item.setdefault("gpus", [])
+        item.setdefault("devices", [])
+
+    active_total_layers = sum(
+        int(
+            row.get("layers")
+            or row.get("planned_layers")
+            or 0
+        )
+        for row in active_selected_rows
+    )
     actual_by_endpoint = _actual_shares_by_endpoint(llama)
     for item in machines:
-        parts = parts_for_peer(item, split_by_endpoint)
+        if active_ctx.get("active"):
+            parts = _active_planned_parts_for_machine(
+                item,
+                active_selected_rows,
+                active_total_layers,
+            )
+        else:
+            parts = parts_for_peer(item, split_by_endpoint)
         attach_layer_allocation(item, parts, actual_by_endpoint=actual_by_endpoint)
+        _finalize_machine_device_layers(
+            item,
+            active=bool(active_ctx.get("active")),
+            selected_rows=active_selected_rows,
+        )
         planned_layers = sum(
             int((part or {}).get("layers") or 0)
             for part in (item.get("layer_parts") or [])
@@ -6499,6 +7597,7 @@ def build_state(*, refresh_scope: str = "all") -> dict:
                     "actual_layers": item["actual_layers"],
                     "memory_used_mib": item["memory_used_mib"],
                     "memory_available_mib": item["memory_available_mib"],
+                    "devices": _device_state_inventory(item),
                 }
             )
 
@@ -6587,6 +7686,21 @@ def build_state(*, refresh_scope: str = "all") -> dict:
     memory_accounting["host_memory"] = host_memory_caps
     if isinstance(placement_preview, Mapping):
         placement_preview = _enrich_preview_capacity(placement_preview, memory_accounting)
+        if placement_excluded_devices:
+            placement_preview = dict(placement_preview)
+            preview_excluded = _merge_excluded_rows(
+                list(placement_preview.get("excluded") or []),
+                placement_excluded_devices,
+            )
+            placement_preview["excluded"] = preview_excluded
+            preview_plan = placement_preview.get("plan")
+            if isinstance(preview_plan, Mapping):
+                plan_copy = dict(preview_plan)
+                plan_copy["excluded"] = _merge_excluded_rows(
+                    list(plan_copy.get("excluded") or []),
+                    placement_excluded_devices,
+                )
+                placement_preview["plan"] = plan_copy
     _correct_pool_kinds_in_rows(memory_accounting.get("endpoints"))
     _correct_pool_kinds_in_rows(memory_accounting.get("excluded"))
     rpc_by_norm: dict[str, dict] = {}
@@ -6652,6 +7766,7 @@ def build_state(*, refresh_scope: str = "all") -> dict:
                 else None
             ),
             "device_count": len(rpc),
+            "selected_device_count": sum(1 for row in rpc if row.get("selected")),
         },
         "telemetry": {
             "observed_at": telemetry_observed_iso,
@@ -6664,6 +7779,33 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         "machines": [
             {"name": item.get("name"), **(item.get("device_state") or {})}
             for item in machines
+        ],
+        "devices": [
+            {
+                "endpoint": row.get("endpoint"),
+                "id": row.get("id"),
+                "device_key": row.get("device_key") or row.get("backend_id"),
+                "kind": row.get("kind"),
+                "total_mib": row.get("total_mib"),
+                "free_mib": row.get("free_mib"),
+                "selected": bool(row.get("selected")),
+                "active_placement": bool(row.get("active_placement")),
+                "serving": bool(row.get("serving")),
+                "standby": bool(row.get("standby")),
+                "not_selected": bool(row.get("not_selected")),
+                "selection_state": row.get("selection_state"),
+                "planned_layers": row.get("planned_layers"),
+                "layers": row.get("layers"),
+                "actual_layers": row.get("actual_layers"),
+                "layer_range": row.get("layer_range"),
+                "exclusion_code": row.get("exclusion_code"),
+                "exclusion_reason": row.get("exclusion_reason"),
+                "observation_source": row.get("observation_source"),
+                "provenance": row.get("provenance"),
+                "observed_at": row.get("observed_at"),
+                "memory_source": row.get("memory_source"),
+            }
+            for row in rpc
         ],
     }
     return {
@@ -6938,6 +8080,7 @@ def _reconcile_cached_snapshot_with_live_llama(
         )
     )
     live_eps = set(live_ctx.get("endpoints") or []) if live_ctx.get("active") else set()
+    identity_changed = False
     if not live_ctx.get("active"):
         if not had_active:
             return state
@@ -6971,6 +8114,9 @@ def _reconcile_cached_snapshot_with_live_llama(
             llama.get("model"),
             llama.get("deployment_id"),
             llama.get("pid"),
+        )
+        identity_changed = bool(
+            had_active and (cached_eps != live_eps or cached_identity != live_identity)
         )
         if had_active and cached_eps == live_eps and cached_identity == live_identity:
             return state
@@ -7036,6 +8182,104 @@ def _reconcile_cached_snapshot_with_live_llama(
                     freshness["serving"] = True
                     freshness["placement_observed_at"] = observed_at
 
+    live_active = bool(live_ctx.get("active"))
+    live_selected_rows = _active_selected_device_rows(live_ctx)
+    live_total_layers = sum(
+        int(row.get("layers") or row.get("planned_layers") or 0)
+        for row in live_selected_rows
+    )
+
+    def reconcile_inventory_rows(rows: list) -> bool:
+        cleared_any = False
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            had_marker = bool(
+                row.get("active_placement")
+                or row.get("selected")
+                or row.get("serving")
+                or row.get("selection_state") in {"selected", "not_selected"}
+            )
+            match = None
+            if live_active:
+                for candidate in live_selected_rows:
+                    if _device_rows_match(row, candidate):
+                        match = candidate
+                        break
+            _annotate_device_selection_flags(
+                [row],
+                selected_rows=live_selected_rows,
+                active=live_active,
+            )
+            if live_active:
+                if match is not None:
+                    planned = match.get("planned_layers", match.get("layers"))
+                    if planned is not None:
+                        row["planned_layers"] = planned
+                    if match.get("layers") is not None:
+                        row["layers"] = match.get("layers")
+                    if match.get("layer_range") is not None:
+                        row["layer_range"] = match.get("layer_range")
+                    if match.get("share") is not None:
+                        row["share"] = match.get("share")
+                    elif row.get("layers") is not None and live_total_layers:
+                        try:
+                            row["share"] = float(row["layers"]) / float(live_total_layers)
+                        except (TypeError, ValueError):
+                            pass
+                row["actual_layers"] = None
+            elif had_marker:
+                row["planned_layers"] = 0
+                row["layers"] = 0
+                row["actual_layers"] = None
+                row["layer_range"] = None
+                row["exclusion_code"] = ""
+                row["exclusion_reason"] = ""
+                row["excluded"] = False
+                if "share" in row:
+                    row["share"] = 0.0
+                cleared_any = True
+        return cleared_any
+
+    state_rpc = state.get("rpc") if isinstance(state.get("rpc"), list) else []
+    reconcile_inventory_rows(state_rpc)
+    for item in machines:
+        if not isinstance(item, dict):
+            continue
+        devices = item.get("devices") if isinstance(item.get("devices"), list) else []
+        reconcile_inventory_rows(devices)
+        parts = item.get("layer_parts") if isinstance(item.get("layer_parts"), list) else []
+        cleared_parts = reconcile_inventory_rows(parts)
+        if live_active:
+            item["planned_layers"] = sum(
+                int((part or {}).get("planned_layers") or (part or {}).get("layers") or 0)
+                for part in parts
+                if isinstance(part, Mapping)
+            )
+            predicted_share = sum(
+                float((part or {}).get("share") or 0.0)
+                for part in parts
+                if isinstance(part, Mapping)
+            )
+            if parts:
+                item["layer_share"] = predicted_share
+                item["layer_predicted"] = predicted_share
+            item["actual_layers"] = None
+            item["layer_actual"] = None
+            item["layer_actual_parts"] = []
+        elif cleared_parts:
+            item["layer_share"] = None
+            item["layer_predicted"] = None
+            item["planned_layers"] = 0
+            item["actual_layers"] = None
+            item["memory_used_mib"] = None
+            item["memory_available_mib"] = None
+        ds = item.get("device_state") if isinstance(item.get("device_state"), dict) else None
+        if ds is not None and isinstance(item.get("devices"), list):
+            ds["devices"] = _device_state_inventory(item)
+            ds["planned_layers"] = item.get("planned_layers")
+            ds["actual_layers"] = item.get("actual_layers")
+
     for row in workers:
         if not isinstance(row, dict):
             continue
@@ -7070,6 +8314,35 @@ def _reconcile_cached_snapshot_with_live_llama(
             for item in machines
             if isinstance(item, dict)
         ]
+        if isinstance(state.get("rpc"), list):
+            devices_state["devices"] = [
+                {
+                    "endpoint": row.get("endpoint"),
+                    "id": row.get("id"),
+                    "device_key": row.get("device_key") or row.get("backend_id"),
+                    "kind": row.get("kind"),
+                    "total_mib": row.get("total_mib"),
+                    "free_mib": row.get("free_mib"),
+                    "selected": bool(row.get("selected")),
+                    "active_placement": bool(row.get("active_placement")),
+                    "serving": bool(row.get("serving")),
+                    "standby": bool(row.get("standby")),
+                    "not_selected": bool(row.get("not_selected")),
+                    "selection_state": row.get("selection_state"),
+                    "planned_layers": row.get("planned_layers"),
+                    "layers": row.get("layers"),
+                    "actual_layers": row.get("actual_layers"),
+                    "layer_range": row.get("layer_range"),
+                    "exclusion_code": row.get("exclusion_code"),
+                    "exclusion_reason": row.get("exclusion_reason"),
+                    "observation_source": row.get("observation_source"),
+                    "provenance": row.get("provenance"),
+                    "observed_at": row.get("observed_at"),
+                    "memory_source": row.get("memory_source"),
+                }
+                for row in state.get("rpc")
+                if isinstance(row, Mapping)
+            ]
     if isinstance(snapshot, Mapping) and isinstance(snapshot.get("device_state"), Mapping):
         state["device_state"] = devices_state
     return state

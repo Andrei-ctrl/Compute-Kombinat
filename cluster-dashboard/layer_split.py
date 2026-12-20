@@ -387,6 +387,18 @@ def build_budgets(
             kind = explicit_kind
         else:
             kind, seen_pc = classify(endpoint, total, seen_pc, phone_hosts)
+        # Mobile unified-memory rows must use the phone safety reserve and
+        # unified:<host> shared group even if an older caller labeled them
+        # extra-gpu/extra-cpu before qualification.
+        phones = {str(h) for h in (phone_hosts or set()) if str(h or "").strip()}
+        if PHONE_HOST:
+            phones.add(str(PHONE_HOST))
+        if (
+            dev.get("mobile")
+            or dev.get("phone")
+            or _host_of(endpoint) in phones
+        ) and kind not in UNIFIED_KINDS:
+            kind = "phone"
         online = True
         if online_endpoints is not None:
             online = endpoint in online_endpoints or _host_of(endpoint) in {

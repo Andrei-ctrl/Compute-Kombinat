@@ -426,10 +426,12 @@ def _infer_device_kind(
     phone_hosts: set[str] | None = None,
 ) -> str:
     kind = str(dev.get("kind") or "").strip().lower()
-    if kind:
+    if kind in MOBILE_UNIFIED_KINDS:
         return kind
     if mobile:
         return "phone"
+    if kind:
+        return kind
     total = _as_number(dev.get("total_mib")) or 0
     endpoint = str(dev.get("endpoint") or "")
     try:
@@ -1101,6 +1103,8 @@ def _account_endpoints_impl(
         )
         if mobile and not _qualified_mobile_device(dev, phone_hosts=phone_hosts):
             kind = str(dev.get("kind") or "").strip().lower() or "phone"
+            if kind not in MOBILE_UNIFIED_KINDS:
+                kind = "phone"
             host = resolve_device_host(dev, endpoint_hosts) or _host_of(endpoint)
             shared_group = f"unified:{host}" if host else "unified:"
             reserves = reserve_breakdown(kind, kv_mib=0.0)
