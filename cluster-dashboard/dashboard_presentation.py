@@ -1038,7 +1038,7 @@ def _telemetry_info(context: _Context) -> dict[str, Any]:
     # Explicit stale flags only; never infer from wall-clock age here.
     stale_candidates: list[bool] = []
     for source in (machine, *context.work_rows, *context.mdns_rows):
-        for key in ("stale", "memory_stale", "telemetry_stale", "metrics_stale", "protocol_stale"):
+        for key in ("stale", "memory_stale", "telemetry_stale", "metrics_stale"):
             value = source.get(key)
             if isinstance(value, bool):
                 stale_candidates.append(value)

@@ -615,6 +615,15 @@ class OperationsPresentationTests(unittest.TestCase):
             any("stale" in alert["message"] and alert["severity"] == "warning" for alert in stale_alerts)
         )
 
+        # Protocol freshness is tracked in details/diagnostics; it must not
+        # raise a misleading telemetry-stale alert while a worker is serving.
+        protocol_stale = _sample_state()
+        protocol_stale["machines"][0]["protocol_stale"] = True
+        protocol_alerts = dp.build_operations(protocol_stale)["summary"]["alerts"]
+        self.assertFalse(any("telemetry is stale" in alert["message"] for alert in protocol_alerts))
+        details_stale = dp.build_operations(protocol_stale)["details"]["workers"]["cluster-server"]
+        self.assertIsNone(details_stale.get("stale"))
+
         excluded = _sample_state()
         excluded["machines"][0].update(
             {
