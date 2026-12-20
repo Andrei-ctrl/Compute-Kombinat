@@ -4000,6 +4000,8 @@ def _qualify_loaded_workers(
             continue
         if normalize_endpoint(ep) in launched:
             continue
+        if worker_states.is_explicitly_qualified(existing):
+            continue
         if existing.get("inference_member") or existing.get("serving"):
             try:
                 worker_states.standby(ep, name=existing.get("name"), detail="standby: not in active launch membership")

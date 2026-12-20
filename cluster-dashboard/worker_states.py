@@ -133,6 +133,32 @@ def is_serving(state: str) -> bool:
     return state in SERVING_STATES
 
 
+def is_explicitly_qualified(row: str | dict[str, Any] | None) -> bool:
+    """True when operator/persisted qualification metadata marks this worker.
+
+    This is distinct from a worker that reached membership through placement
+    evidence: explicit qualification survives standby/reload until a probe
+    failure quarantines it or an operator withdraws the record.
+    """
+    if isinstance(row, str):
+        target = _row(row)
+    elif isinstance(row, dict):
+        target = row
+    else:
+        target = None
+    if not isinstance(target, dict):
+        return False
+    qualification = target.get("qualification")
+    if not isinstance(qualification, dict):
+        return False
+    if qualification.get("qualified") is True:
+        return True
+    if qualification.get("explicit") is True:
+        return True
+    source = str(qualification.get("source") or "").strip().lower()
+    return source in {"operator", "operator_probe", "persisted", "explicit"}
+
+
 def is_quarantined(endpoint: str) -> bool:
     row = _row(endpoint)
     return bool(row and row.get("state") == QUARANTINED)
@@ -617,6 +643,7 @@ def export_for_recovery() -> dict[str, Any]:
             "claim_recovery_attempt": "worker_states.claim_recovery_attempt",
             "record_recovery_attempt": "worker_states.record_recovery_attempt",
             "apply_peer_failure": "worker_states.apply_peer_failure",
+            "is_explicitly_qualified": "worker_states.is_explicitly_qualified",
             "note_jointly_verified": "worker_states.note_jointly_verified",
             "mark_inference_qualified": "worker_states.mark_inference_qualified",
             "mark_active_worker": "worker_states.mark_active_worker",

@@ -373,6 +373,8 @@ def _overlay_llama_states(
                 continue
             if normalize_endpoint(ep) in placed:
                 continue
+            if worker_states.is_explicitly_qualified(existing):
+                continue
             if existing.get("inference_member") or existing.get("serving"):
                 try:
                     worker_states.standby(
