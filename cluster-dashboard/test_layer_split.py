@@ -81,7 +81,7 @@ class LayerSplitTests(unittest.TestCase):
         self.assertEqual(kind, "phone")
         with mock.patch.dict(os.environ, {"COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED": "1"}):
             devices = with_shares(
-                [_device("100.120.223.74:50052", 16000, 12000, "P")],
+                [_device("100.120.223.74:50052", 16000, 12000, "P", sustained_qualification=True)],
                 1000,
                 phone_hosts={"100.120.223.74"},
                 min_devices=1,
@@ -334,8 +334,8 @@ class LayerSplitTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED": "1"}):
             plan = schedule_layers(
                 [
-                    _device("100.1.1.1:50052", 16000, 12000, "P0"),
-                    _device("100.1.1.1:50053", 16000, 12000, "P1"),
+                    _device("100.1.1.1:50052", 16000, 12000, "P0", sustained_qualification=True),
+                    _device("100.1.1.1:50053", 16000, 12000, "P1", sustained_qualification=True),
                 ],
                 model_mib=1500,
                 n_layers=12,

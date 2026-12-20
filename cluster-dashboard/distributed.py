@@ -19,6 +19,10 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping
 
 from envfile import env
 import mobile_rpc_policy
+import mobile_canary
+import mobile_policy
+import mobile_runtime
+import mobile_worker_profiles
 import launch_plan as _launch_plan
 from layer_split import schedule_layers
 import load_lifecycle as _load_lifecycle
@@ -1259,6 +1263,11 @@ def _fingerprint_device_rows(
             "free_mib_bucket": _bucket(free),
             "usable_mib_bucket": _bucket(usable),
         }
+        allocatable_value = _metadata_number(row.get("allocatable_mib"))
+        if allocatable_value is not None:
+            entry["allocatable_mib_bucket"] = _bucket(allocatable_value)
+        if row.get("telemetry_quality"):
+            entry["telemetry_quality"] = str(row.get("telemetry_quality"))
         for extra_key in ("layers", "split", "layer_range"):
             if row.get(extra_key) is not None:
                 entry[extra_key] = row.get(extra_key)
@@ -1364,6 +1373,9 @@ def placement_preview_fingerprint(
         "mode": resolve_schedule_mode(mode),
         "auto_distribute": bool(True if auto_distribute is None else auto_distribute),
         "devices": snapshot,
+        "mobile_policy_fingerprint": mobile_policy.policy_fingerprint(),
+        "mobile_profiles_fingerprint": mobile_worker_profiles.profiles_fingerprint(),
+        "mobile_rpc_enabled": bool(mobile_rpc_policy.mobile_rpc_enabled()),
     }
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -4167,9 +4179,10 @@ def prepare_launch_plan(
         if len(kept_targets) != len([part for part in rpc.split(",") if part.strip()]):
             rpc = ",".join(kept_targets)
             if not rpc:
+                disabled_code, disabled_reason = mobile_rpc_policy.mobile_placement_disabled_reason()
                 raise RuntimeError(
-                    f"{mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
-                    f"({mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE}): no non-mobile "
+                    f"{disabled_reason or mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
+                    f"({disabled_code or mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE}): no non-mobile "
                     "RPC launch targets remain."
                 )
 
@@ -4452,6 +4465,63 @@ def _attempt_load_time_recovery(
     return LoadRecoveryError(load_error, result)
 
 
+def _mark_mobile_placement_failed(
+    placement: Any,
+    *,
+    reason: str,
+    code: str = "mobile_worker_failed",
+    phase: str = "load",
+    quarantine: bool = True,
+) -> list[dict[str, Any]]:
+    """Record mobile failures, quarantine, and clear active placement state."""
+    global _actual_allocation
+    failed: list[dict[str, Any]] = []
+    for item in mobile_runtime.placement_mobile_endpoints(placement):
+        endpoint = item["endpoint"]
+        entry = mobile_runtime.mark_failed(
+            endpoint,
+            reason=str(reason),
+            code=str(code),
+            phase=str(phase),
+            device_id=item.get("device_id"),
+            temporarily=True,
+            quarantine=bool(quarantine),
+        )
+        failed.append(entry)
+        try:
+            import worker_states
+
+            name = item.get("device_id") or endpoint
+            worker_states.quarantine(endpoint, reason=str(reason), name=name)
+        except Exception:  # noqa: BLE001 - monitor state is still authoritative
+            pass
+    if failed:
+        with _lock:
+            _actual_allocation = None
+    return failed
+
+
+def _admit_mobile_preflight(
+    placement: Any,
+    *,
+    membership: Mapping[str, Any] | None,
+    canary_runner: Callable[..., Mapping[str, Any]] | None = None,
+    path: Path | str | None = None,
+    ctx: int | None = None,
+) -> dict[str, Any]:
+    del path, ctx
+    live_devices = None
+    if isinstance(membership, Mapping):
+        devices = membership.get("devices")
+        if isinstance(devices, (list, tuple)):
+            live_devices = [dict(row) for row in devices if isinstance(row, Mapping)]
+    return mobile_canary.preflight_mobile_placement(
+        placement,
+        live_devices=live_devices,
+        canary_runner=canary_runner,
+    )
+
+
 def load_model(
     spec: str,
     ctx: int,
@@ -4470,6 +4540,7 @@ def load_model(
     stage_observer: Callable[[str, str | None], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     canary_runner: Callable[..., Mapping[str, Any]] | None = None,
+    mobile_canary_runner: Callable[..., Mapping[str, Any]] | None = None,
     deployment_id: str | None = None,
     coordinator_memory: Mapping[str, Any] | None = None,
     load_mtp: bool = False,
@@ -4750,6 +4821,7 @@ def load_model(
                 stage_observer=None,
                 cancel_check=None,
                 canary_runner=canary_runner,
+                mobile_canary_runner=mobile_canary_runner,
                 deployment_id=restore_id,
                 coordinator_memory=coordinator_memory,
                 load_mtp=load_mtp,
@@ -4902,7 +4974,12 @@ def load_model(
         unload()
 
     last_error = "load failed"
-    for attempt in range(retries + 1):
+    automatic_fallback_enabled = bool(
+        mobile_policy.policy_settings().get("automatic_fallback", True)
+    )
+    fallback_attempts_remaining = 0
+    attempt = 0
+    while attempt <= retries + fallback_attempts_remaining:
         if attempt > 0:
             record = _new_attempt(_load_lifecycle.STAGE_PLANNING_ALLOCATION)
             try:
@@ -4965,6 +5042,56 @@ def load_model(
                 cancelled=True,
             )
             raise
+        # Pre-deployment mobile gate: evidence preflight + live RPC shape check
+        # and optional bounded small-model canary.  Fail closed and, when
+        # automatic fallback is enabled, quarantine the failed phone and replan
+        # without it.
+        preflight = _admit_mobile_preflight(
+            placement,
+            membership=membership,
+            canary_runner=mobile_canary_runner,
+            path=path,
+            ctx=ctx,
+        )
+        record["mobile_preflight"] = deepcopy(dict(preflight))
+        if not preflight.get("ok"):
+            failed_reason = str(
+                preflight.get("failure_reason")
+                or "mobile preflight failed (fail closed)"
+            )
+            failed_code = str(
+                preflight.get("failure_code") or "mobile_worker_not_qualified"
+            )
+            _mark_mobile_placement_failed(
+                placement,
+                reason=failed_reason,
+                code=failed_code,
+                phase="canary_preflight",
+                quarantine=True,
+            )
+            last_error = f"Mobile worker preflight failed: {failed_reason}"
+            if preflight.get("failed_endpoints") and not automatic_fallback_enabled:
+                last_error = (
+                    f"{last_error}; automatic_fallback is disabled — refusing to "
+                    "silently drop failed mobile worker(s)"
+                )
+            cleanup = _safe_cleanup()
+            _finish_attempt(
+                record,
+                reason="mobile_preflight_failed",
+                error=last_error,
+                cleanup=cleanup,
+            )
+            if automatic_fallback_enabled and preflight.get("failed_endpoints"):
+                record["mobile_fallback"] = "replan_without_failed_mobile"
+                fallback_attempts_remaining = max(
+                    fallback_attempts_remaining, len(preflight.get("failed_endpoints") or [])
+                )
+                attempt += 1
+                continue
+            break
+        if preflight.get("required"):
+            mobile_runtime.note_planned(placement, phase="preflight_passed")
         try:
             _start_server_process(
                 path,
@@ -5007,13 +5134,37 @@ def load_model(
         except (OSError, ValueError) as exc:
             last_error = str(exc)
             cleanup = _safe_cleanup()
+            failed_mobile = _mark_mobile_placement_failed(
+                placement,
+                reason=last_error,
+                code="process_start_failed",
+                phase="load",
+                quarantine=True,
+            )
+            if failed_mobile and not automatic_fallback_enabled:
+                last_error = (
+                    f"{last_error}; mobile worker(s) "
+                    f"{[item.get('endpoint') for item in failed_mobile]} failed and "
+                    "automatic_fallback is disabled — refusing to silently drop them"
+                )
             _finish_attempt(
                 record,
                 reason="process_start_failed",
                 error=last_error,
                 cleanup=cleanup,
             )
+            if failed_mobile and automatic_fallback_enabled:
+                record["mobile_fallback"] = "replan_without_failed_mobile"
+                fallback_attempts_remaining = max(
+                    fallback_attempts_remaining, len(failed_mobile)
+                )
+                attempt += 1
+                time.sleep(0.5)
+                continue
+            if failed_mobile and not automatic_fallback_enabled:
+                break
             if attempt < retries:
+                attempt += 1
                 time.sleep(0.5)
                 continue
             break
@@ -5183,6 +5334,18 @@ def load_model(
                     with _lock:
                         _error = last_error
                     cleanup = _safe_cleanup()
+                    failed_mobile = _mark_mobile_placement_failed(
+                        placement,
+                        reason=last_error,
+                        code="canary_failed",
+                        phase="canary",
+                        quarantine=True,
+                    )
+                    if failed_mobile and not automatic_fallback_enabled:
+                        last_error = (
+                            f"{last_error}; mobile worker(s) failed and automatic_fallback "
+                            "is disabled — refusing to silently drop them"
+                        )
                     _finish_attempt(
                         record,
                         reason="canary_failed",
@@ -5190,7 +5353,18 @@ def load_model(
                         cleanup=cleanup,
                         canary=canary_map,
                     )
+                    if failed_mobile and automatic_fallback_enabled:
+                        record["mobile_fallback"] = "replan_without_failed_mobile"
+                        fallback_attempts_remaining = max(
+                            fallback_attempts_remaining, len(failed_mobile)
+                        )
+                        attempt += 1
+                        time.sleep(0.5)
+                        continue
+                    if failed_mobile and not automatic_fallback_enabled:
+                        break
                     if attempt < retries:
+                        attempt += 1
                         time.sleep(0.5)
                         continue
                     break
@@ -5216,6 +5390,8 @@ def load_model(
                     )
                 except Exception:  # noqa: BLE001 — never fail load on telemetry
                     pass
+            if mobile_runtime.placement_mobile_endpoints(placement):
+                mobile_runtime.note_serving(placement)
             _emit_stage(_load_lifecycle.STAGE_READY, "Model is ready.")
             with _lock:
                 if isinstance(_active_deployment, dict):
@@ -5269,6 +5445,19 @@ def load_model(
             )
         detail = "\n".join(tail)
         last_error = last_error + (f"\n{detail}" if detail else "")
+        failed_mobile = _mark_mobile_placement_failed(
+            placement,
+            reason=last_error,
+            code=failure_reason,
+            phase="load",
+            quarantine=True,
+        )
+        if failed_mobile and not automatic_fallback_enabled:
+            last_error = (
+                f"{last_error}; mobile worker(s) "
+                f"{[item.get('endpoint') for item in failed_mobile]} failed and "
+                "automatic_fallback is disabled — refusing to silently drop them"
+            )
         _finish_attempt(
             record,
             reason=failure_reason,
@@ -5287,7 +5476,18 @@ def load_model(
             },
         )
         # Bounded retry with a fresh plan; no Ollama fallback / quant change.
+        if failed_mobile and automatic_fallback_enabled:
+            record["mobile_fallback"] = "replan_without_failed_mobile"
+            fallback_attempts_remaining = max(
+                fallback_attempts_remaining, len(failed_mobile)
+            )
+            attempt += 1
+            time.sleep(0.5)
+            continue
+        if failed_mobile and not automatic_fallback_enabled:
+            break
         if attempt < retries:
+            attempt += 1
             time.sleep(0.5)
             continue
         break

@@ -42,44 +42,91 @@ The model coordinator remains an explicit dashboard action until runtime
 placement evidence and recovery checks pass. `compute-kombinat-rpc.service`
 only starts the local worker.
 
-## Mobile RPC placement policy (paused by default)
+## Dynamic per-device mobile placement
 
-Mobile/phone RPC placement, launch membership and capacity are disabled by
-default (`COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED=0`; alias `MOBILE_RPC_ENABLED`).
-The Galaxy S23 PrivateLM cluster worker was measured with a fixed ~4.3 GiB
-memory overhead on top of model weights (493 MB model → ~4.8 GB lmkd kill;
-1.27 GB model → ~5.6 GB kill), about 12× the previously assumed ~0.35 GiB, and
-was killed mid-transfer during a Qwen3.5-35B load. While paused, qualified or
-persisted phone qualifications can still be discovered and shown as candidates,
-but every planner, preview, lifecycle and admission surface excludes phones
-with code `mobile_rpc_disabled_worker_overhead` and reason
-"Mobile RPC placement paused until phone worker memory-overhead fix is verified
-(measured ~4.3 GiB overhead)"; collective launches proceed desktop/Linux-only
-without a mandatory phone quota.
+Mobile placement is dynamic per device by default — there is no blanket global
+exclusion. Every qualified, protocol-compatible phone is admitted independently
+from its own memory telemetry contract and measured overhead profile. An explicit
+operator kill-switch remains available (`COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED=0`
+or dashboard policy `allow_mobile_placement=false`); unset means per-device
+admission.
 
-After the phone-side worker memory-overhead fix is verified, opt in explicitly:
+### Memory contract and zero-capacity telemetry
+
+Each mobile worker exposes `physical_memory`, `system_available_memory`,
+`worker_rss`, `worker_native_allocations`, `worker_backend_cache`,
+`allocatable_memory`, `observed_at` and `telemetry_quality`
+(`measured|estimated|stale|unavailable`) through `/api/v1/workers`, `/api/state`,
+planner rows, capacity accounting and admission evidence. Values come only from
+what the phone advertises — missing fields stay `null`. mDNS TXT keys `alloc`,
+`reserve`, `rss`, `native` and `cache` are parsed when present; registry
+registration/metrics carry the same fields. Explicit `alloc` is preferred
+(`measured` when fresh); raw available RAM is only an `estimated` fallback.
+Stale or unavailable telemetry yields zero scheduling capacity for that device
+with explicit exclusion codes (`stale_telemetry`, `unavailable_telemetry`).
+
+### Per-device budget formula
 
 ```text
-COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED=1
-COMPUTE_KOMBINAT_MOBILE_WORKER_OVERHEAD_MIB=4403
+usable = allocatable_memory
+       - peak_worker_overhead - overhead_margin
+       - kv_share - compute_buffer - rpc_overhead
+       - safety_margin - min_reserve
 ```
 
-The overhead is configurable (`COMPUTE_KOMBINAT_MOBILE_WORKER_OVERHEAD_MIB` or
-`MOBILE_WORKER_OVERHEAD_MIB`, default 4403 MiB) so it can be updated with new
-measurements. When enabled, a phone is budgeted as
-`weights <= allocatable_mib - mobile_worker_overhead - safety - KV - compute -
-RPC`, preferring an explicit `allocatable_mib` field from the phone row or its
-mDNS/registry metadata and falling back to `free_mib` only when absent. The
-active overhead value/source and evidence are recorded in planner, preview,
-accounting and admission metadata. Unqualified or protocol-mismatched phones
-remain excluded even when enabled, and mandatory qualified-phone layer quotas
-still apply.
+`usable <= 0` excludes only that device with `insufficient_allocatable_memory`
+and its usable/deficit numbers; remaining desktop/Linux workers still place.
+Overhead profiles are persisted at
+`/var/lib/compute-kombinat/mobile_worker_profiles.json`
+(`COMPUTE_KOMBINAT_MOBILE_WORKER_PROFILES_PATH`): a measured profile requires
+`sample_count >= 1` and non-empty `evidence` and uses
+`peak_overhead_mib + overhead_margin`. Without a valid profile the conservative
+4403 MiB Galaxy S23 measurement is the default. An explicit
+`COMPUTE_KOMBINAT_MOBILE_WORKER_OVERHEAD_MIB` override still wins.
 
-After updating the admin allowlist in `deploy/linux/compute-kombinat-admin`,
-reinstall/refresh the deployed root-owned admin wrapper (via the reviewed
-updater/release staging path) before using `config set` for the new keys; add
-the two settings to `/etc/compute-kombinat/compute-kombinat.env` (or the
-template) and restart the dashboard service.
+### Policy controls and admin APIs
+
+Runtime controls persist atomically in
+`/var/lib/compute-kombinat/mobile_policy.json`
+(`COMPUTE_KOMBINAT_MOBILE_POLICY_PATH`) and are exposed to the dashboard:
+
+* `GET/POST /api/mobile/policy` — `allow_mobile_placement` (default true),
+  `mobile_min_reserve_mib` (default 0), `mobile_max_layer_share` (default 0.15
+  per phone) and `mobile_max_layer_share_qualified` (default 1.0 after
+  sustained qualification), `mobile_canary_size`/`mobile_canary_model`/
+  `mobile_canary_context`, `automatic_fallback` (default true),
+  `mobile_overhead_margin_mib`, `mobile_sustained_min_hours`,
+  `mobile_telemetry_ttl_s`, `mobile_runtime_pressure_mib`.
+  Env keys/aliases are listed in `compute-kombinat.env.example`; policy changes
+  invalidate cached previews/fingerprints.
+* `GET/POST /api/workers/mobile-profiles` — list/record measured per-device
+  overhead profiles validated against `sample_count`/`evidence`.
+* `GET /api/mobile/status` — effective policy, runtime monitor state/events and
+  profile summaries.
+* `POST /api/workers/qualification-evidence` — persist raw operator canary/
+  latency evidence (does not qualify by itself; `/api/workers/qualify` still
+  runs the live probe and validates/persists all gates fail-closed).
+
+Mobile layer allocation uses complete GGUF layers only (no splitting), retains
+KV/output/40-trunk prediction accounting, enforces the per-phone maximum layer
+share until sustained qualification expands it, and reports exact reasons when
+max share, min reserve or min share constraints are infeasible.
+
+### Pre-deployment canary, runtime monitor and stale protection
+
+Before launching a full model that includes mobile devices, the coordinator
+runs a bounded mobile preflight: fresh telemetry contract + live RPC shape/
+handshake presence + persisted `small_model_canary` and `latency_bandwidth`
+qualification gates that are passed and fresh (fail closed when missing). An
+optional bounded llama-cli small-model canary runs when
+`COMPUTE_KOMBINAT_MOBILE_CANARY_MODEL` is configured. On failure the phone is
+marked failed/quarantined with reason and history, stale placement evidence is
+cleared, and when `automatic_fallback` is enabled the load replans without it;
+otherwise the load fails explicitly rather than silently dropping a mandatory
+phone. During loading/serving the runtime monitor drains disconnected, stale,
+handshake-failed or memory-pressured mobile workers, clears stale active
+placement state on failure, and requires fresh evidence after failure for
+automatic recovery. Duplicate discovery advertisements are deduplicated.
 
 The default inference profile is `core`, which requires the configured PC and
 Linux server endpoints. Set `COMPUTE_KOMBINAT_LAUNCH_PROFILE=server-only`
@@ -87,55 +134,6 @@ for a controlled diagnostic load that probes and launches only the Linux
 server RPC endpoint; phones and the Windows worker remain discovery-only.
 This profile is a fallback for qualification, not evidence that the PC worker
 is healthy.
-
-For RPC warmup diagnosis, `LLAMA_FLASH_ATTN=off|on|auto` and
-`LLAMA_NO_WARMUP=1` are opt-in launch flags. `LLAMA_LOAD_MODE=auto|none|mmap|dio`
-adds the llama.cpp b13501 `--load-mode <mode>` argument for controlled load
-experiments; invalid values (including the memory-pinning `mlock` and
-`mmap+mlock` modes) are ignored and leave the build default unchanged. These
-flags are recorded in the diagnostics artifacts and must not be used to promote
-a run unless the exact flags are included in its benchmark identity.
-If a systemd unit already exports `LLAMA_*` values, set
-`COMPUTE_KOMBINAT_SAFE_RUNTIME=1` in the dashboard dotenv file to force the
-bounded diagnostic pair (`-fa off --no-warmup`) without changing the unit.
-The override also passes `--fit off` so llama.cpp does not rewrite an explicit
-heterogeneous tensor split. It is recorded as `safe_runtime`/`fit=off` in
-placement evidence and is for recovery/canary work only.
-For the measured Qwen 14B LAN canary, `COMPUTE_KOMBINAT_SAFE_TENSOR_SPLIT=4,10,4,31`
-can be paired with that switch. It is ignored unless the frozen launch has
-exactly four devices and remains diagnostic evidence, not an adaptive ranking.
-
-The dashboard stays on loopback unless `COMPUTE_KOMBINAT_BIND_HOST` names a
-LAN address. A non-loopback bind requires a real
-`COMPUTE_KOMBINAT_AUTH_TOKEN` plus `COMPUTE_KOMBINAT_TLS_CERT` and
-`COMPUTE_KOMBINAT_TLS_KEY`. The server refuses an unauthenticated or
-unencrypted LAN bind. Add a trusted LAN firewall rule before exposing the
-dashboard to other devices.
-
-The updater allows up to 30 seconds for its first authenticated state request,
-because the first refresh may perform bounded LAN discovery. Override this
-with `COMPUTE_KOMBINAT_HEALTH_TIMEOUT` only when the deployment environment
-has a justified, measured need.
-`COMPUTE_KOMBINAT_LOAD_TIMEOUT` bounds one dashboard-owned llama.cpp load
-(default 600 seconds; large RPC models on this cluster have taken 205–283
-seconds to load); a timed-out coordinator is cleaned up and reported as a
-failed load instead of remaining an untracked long-running job.
-The privileged `--secure-access` maintenance path also refreshes the installed
-updater from this reviewed source copy, so later updates keep the bounded
-health timeout and rollback behavior without a separate manual install.
-
-On Windows, run `tools/configure_windows_rpc_firewall.ps1` from an elevated
-PowerShell prompt (use `-WhatIf` first). It replaces the legacy broad RPC
-program rules with TCP/50052 rules limited to the configured LAN and Tailscale
-CIDRs. The script never changes rules unless explicitly run as Administrator.
-
-Set `COMPUTE_KOMBINAT_TRUSTED_NETWORKS=` when local Wi-Fi
-clients should use the Dashboard without entering a bearer token. Tailscale
-clients remain authenticated unless their CIDR is explicitly added to this
-setting.
-
-Use `LAN_MIGRATION_RUNBOOK.md` for the controlled transport change and rollback
-sequence. It requires a maintenance window while an active RPC session exists.
 
 ## Release metadata and `/api/backend_info`
 
@@ -185,7 +183,11 @@ Expected phone registration body (`POST /api/v1/workers/register`) includes
 `observed_at`. Heartbeats/metrics use the issued `registration_token`.
 `GET /api/v1/workers` also hydrates fresh mDNS advertisements (source `mdns`,
 `hydrated: true`, explicit age/observed_at) without inventing a registration
-token when a phone has not yet called the HTTP registry.
+token when a phone has not yet called the HTTP registry. Registered and
+hydrated mobile rows include the normalized `memory_contract` and top-level
+contract fields (`physical_memory`, `system_available_memory`, `worker_rss`,
+`worker_native_allocations`, `worker_backend_cache`, `allocatable_memory`,
+`observed_at`, `telemetry_quality`); duplicate discovery rows are deduplicated.
 
 ## Mobile qualification gates
 

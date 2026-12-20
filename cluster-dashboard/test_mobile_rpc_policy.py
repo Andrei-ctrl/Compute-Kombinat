@@ -35,6 +35,10 @@ DISABLED_REASON = mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON
 @contextmanager
 def _env(**values):
     base = {key: "" for key in ENV_KEYS}
+    # Explicit opt-in/kill-switch tests: default helper tests below target the
+    # explicit global kill-switch; opt-in values still override it.
+    if not any(key in values for key in ("COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED", "MOBILE_RPC_ENABLED")):
+        base["COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED"] = "0"
     base.update({key: str(value) for key, value in values.items()})
     with mock.patch.dict(os.environ, base):
         yield
@@ -74,6 +78,7 @@ def _phone(
         "device_key": f"phone|{ident}",
         "qualified": qualified,
         "rpc_compatible": rpc_compatible,
+        "sustained_qualification": True,
     }
     if allocatable_mib is not None:
         row["allocatable_mib"] = allocatable_mib
@@ -94,9 +99,10 @@ def _argv(rpc: str, devices: str, split: str) -> list[str]:
 
 
 class PolicyHelperTests(unittest.TestCase):
-    def test_defaults_are_disabled_with_measured_overhead_and_evidence(self):
-        with _env():
-            self.assertFalse(mobile_rpc_policy.mobile_rpc_enabled())
+    def test_defaults_are_dynamic_enabled_with_measured_overhead_and_evidence(self):
+        clean = {key: "" for key in ENV_KEYS}
+        with mock.patch.dict(os.environ, clean):
+            self.assertTrue(mobile_rpc_policy.mobile_rpc_enabled())
             self.assertEqual(
                 mobile_rpc_policy.mobile_worker_overhead_mib(),
                 mobile_rpc_policy.DEFAULT_MOBILE_WORKER_OVERHEAD_MIB,
@@ -105,12 +111,17 @@ class PolicyHelperTests(unittest.TestCase):
                 mobile_rpc_policy.mobile_worker_overhead_mib(), 4403.0, places=2
             )
             meta = mobile_rpc_policy.policy_metadata()
-            self.assertFalse(meta["enabled"])
-            self.assertEqual(meta["disabled_code"], DISABLED_CODE)
-            self.assertEqual(meta["disabled_reason"], DISABLED_REASON)
+            self.assertTrue(meta["enabled"])
+            self.assertTrue(meta["dynamic_per_device_admission"])
             self.assertIn("493 MB", meta["overhead_evidence"])
             self.assertIn("~4.3 GiB", meta["overhead_evidence"])
             self.assertEqual(meta["overhead_source"], mobile_rpc_policy.DEFAULT_OVERHEAD_SOURCE)
+        with _env():
+            self.assertFalse(mobile_rpc_policy.mobile_rpc_enabled())
+            meta = mobile_rpc_policy.policy_metadata()
+            self.assertFalse(meta["enabled"])
+            self.assertEqual(meta["disabled_code"], DISABLED_CODE)
+            self.assertEqual(meta["disabled_reason"], DISABLED_REASON)
 
     def test_env_aliases_opt_in_and_override_overhead(self):
         with _env(MOBILE_RPC_ENABLED="true"):
@@ -192,7 +203,7 @@ class DefaultDisabledPolicyTests(unittest.TestCase):
                 kind="phone",
                 free_mib=12000.0,
                 total_mib=16000.0,
-                metadata={"qualified": True, "rpc_compatible": True},
+                metadata={"qualified": True, "rpc_compatible": True, "sustained_qualification": True},
             ),
         ]
         request = lp.PlacementRequest(model_path="/models/qwen.gguf", schedule_mode="collective")
@@ -243,6 +254,7 @@ class DefaultDisabledPolicyTests(unittest.TestCase):
                 phone_hosts={"10.0.1.1"},
                 online_endpoints={"10.0.1.1:50052"},
             )
+            state = summary.as_dict()
         self.assertEqual(summary.deployable_endpoints, [])
         self.assertEqual(len(summary.mobile_candidates), 1)
         account = summary.endpoints[0]
@@ -250,7 +262,6 @@ class DefaultDisabledPolicyTests(unittest.TestCase):
         self.assertEqual(account.excluded_reason, DISABLED_REASON)
         self.assertEqual(account.exclusion, DISABLED_CODE)
         self.assertEqual(account.mobile_worker_overhead_source, mobile_rpc_policy.DEFAULT_OVERHEAD_SOURCE)
-        state = summary.as_dict()
         self.assertFalse(state["mobile_rpc_policy"]["enabled"])
         self.assertEqual(state["allocatable_mib"], 0.0)
 
@@ -549,7 +560,7 @@ class OptInMobileBudgetTests(unittest.TestCase):
                     free_mib=7000.0,
                     allocatable_mib=7000.0,
                     total_mib=7000.0,
-                    metadata={"qualified": True, "rpc_compatible": True},
+                    metadata={"qualified": True, "rpc_compatible": True, "sustained_qualification": True},
                 )
             ]
             with self.assertRaises(lp.PlacementPlanningError) as raised:
@@ -689,7 +700,7 @@ class OptInMobileBudgetTests(unittest.TestCase):
                         free_mib=4000.0,
                         allocatable_mib=12000.0,
                         total_mib=16000.0,
-                        metadata={"qualified": True, "rpc_compatible": True},
+                        metadata={"qualified": True, "rpc_compatible": True, "sustained_qualification": True},
                     )
                 ],
                 model_weight_mib=2665.0,
@@ -727,7 +738,7 @@ class OptInMobileBudgetTests(unittest.TestCase):
             )
         self.assertEqual(budgets, [])
         self.assertEqual(len(excluded), 1)
-        self.assertEqual(excluded[0].excluded_code, "no_usable_memory")
+        self.assertEqual(excluded[0].excluded_code, mobile_rpc_policy.MOBILE_INSUFFICIENT_MEMORY_CODE)
         self.assertEqual(excluded[0].memory_basis_mib, 3500.0)
         self.assertEqual(excluded[0].memory_basis_source, "allocatable_mib")
         self.assertEqual(excluded[0].mobile_worker_overhead_mib, 4403.0)
@@ -1030,7 +1041,7 @@ class MobileMinLayerSharePolicyTests(unittest.TestCase):
                         free_mib=12000.0,
                         allocatable_mib=12000.0,
                         total_mib=16000.0,
-                        metadata={"qualified": True, "rpc_compatible": True},
+                        metadata={"qualified": True, "rpc_compatible": True, "sustained_qualification": True},
                     ),
                 ],
                 model_weight_mib=1000.0,
@@ -1127,7 +1138,7 @@ class MobileMinLayerSharePolicyTests(unittest.TestCase):
                     free_mib=12000.0,
                     allocatable_mib=12000.0,
                     total_mib=16000.0,
-                    metadata={"qualified": True, "rpc_compatible": True},
+                    metadata={"qualified": True, "rpc_compatible": True, "sustained_qualification": True},
                 ),
             ]
             launch_plan = lp.plan_placement(
@@ -1235,7 +1246,7 @@ class MobileMinLayerSharePolicyTests(unittest.TestCase):
                             free_mib=7000.0,
                             allocatable_mib=7000.0,
                             total_mib=8000.0,
-                            metadata={"qualified": True, "rpc_compatible": True},
+                            metadata={"qualified": True, "rpc_compatible": True, "sustained_qualification": True},
                         ),
                     ],
                     model_weight_mib=5000.0,
@@ -1253,7 +1264,7 @@ class MobileMinLayerSharePolicyTests(unittest.TestCase):
             self.assertIn("4403", message)
             self.assertIn("overhead", message.lower())
 
-    def test_overhead_excluded_qualified_phone_fails_closed_even_with_desktop(self):
+    def test_overhead_excluded_qualified_phone_is_excluded_independently_with_desktop(self):
         desktop = _desktop()
         phone = _phone(
             free_mib=9000,
@@ -1269,21 +1280,19 @@ class MobileMinLayerSharePolicyTests(unittest.TestCase):
                 kv_mib=0,
                 min_devices=1,
             )
-            self.assertFalse(plan.ok)
-            self.assertEqual(plan.devices, [])
-            self.assertEqual(plan.qualified_phones, 1)
-            self.assertEqual(plan.phone_min_layers, 2)
-            self.assertIn("Phone layer quota memory deficit", plan.error)
-            self.assertIn("0.0 MiB", plan.error)
-            self.assertIn("4403 MiB", plan.error)
-            self.assertIn("overhead", plan.error.lower())
-            self.assertIn("requires at least 2 layer(s)", plan.error)
-            self.assertIn("min share source", plan.error)
+            self.assertTrue(plan.ok, plan.error)
+            self.assertEqual([row["endpoint"] for row in plan.devices], [desktop["endpoint"]])
+            self.assertEqual(plan.qualified_phones, 0)
             excluded = next(row for row in plan.excluded if row["mobile"])
-            self.assertEqual(excluded["code"], "no_usable_memory")
+            self.assertEqual(
+                excluded["code"],
+                mobile_rpc_policy.MOBILE_INSUFFICIENT_MEMORY_CODE,
+            )
+            self.assertIn("insufficient allocatable memory", excluded["reason"])
             self.assertEqual(excluded["memory_basis_source"], "allocatable_mib")
             self.assertEqual(excluded["memory_basis_mib"], 5000.0)
             self.assertEqual(excluded["mobile_worker_overhead_mib"], 4403.0)
+            self.assertGreater(excluded["deficit_mib"], 0.0)
 
     def test_allocatable_mib_preferred_over_raw_free_across_planner_capacity_admission(self):
         model_mib = 1000.0
@@ -1326,7 +1335,7 @@ class MobileMinLayerSharePolicyTests(unittest.TestCase):
             self.assertFalse(failed_account.deployable)
             self.assertEqual(failed_account.memory_basis_mib, 5000.0)
             self.assertEqual(failed_account.memory_basis_source, "allocatable_mib")
-            self.assertEqual(failed_account.exclusion, "no_usable_memory")
+            self.assertEqual(failed_account.exclusion, mobile_rpc_policy.MOBILE_INSUFFICIENT_MEMORY_CODE)
             self.assertIn("4403", failed_account.excluded_reason)
             fail_row = dict(fail_phone)
             fail_row.update(
@@ -1402,7 +1411,7 @@ class MobileMinLayerSharePolicyTests(unittest.TestCase):
                 free_mib=7000.0,
                 allocatable_mib=5000.0,
                 total_mib=16000.0,
-                metadata={"qualified": True, "rpc_compatible": True},
+                metadata={"qualified": True, "rpc_compatible": True, "sustained_qualification": True},
             )
             with self.assertRaises(lp.PlacementPlanningError) as raised:
                 lp.plan_placement(
@@ -1411,7 +1420,7 @@ class MobileMinLayerSharePolicyTests(unittest.TestCase):
                     model_weight_mib=model_mib,
                     n_layers=n_layers,
                 )
-            self.assertIn("5000 MiB allocatable_mib", str(raised.exception))
+            self.assertIn("allocatable_mib 5000 MiB", str(raised.exception))
             self.assertIn("4403", str(raised.exception))
             self.assertIn("overhead", str(raised.exception).lower())
 
@@ -1422,7 +1431,7 @@ class MobileMinLayerSharePolicyTests(unittest.TestCase):
                 free_mib=4000.0,
                 allocatable_mib=8000.0,
                 total_mib=16000.0,
-                metadata={"qualified": True, "rpc_compatible": True},
+                metadata={"qualified": True, "rpc_compatible": True, "sustained_qualification": True},
             )
             planned = lp.plan_placement(
                 lp.PlacementRequest(model_path="/models/qwen.gguf"),
@@ -1502,7 +1511,7 @@ class MobileMinLayerSharePolicyTests(unittest.TestCase):
                         free_mib=4000.0,
                         allocatable_mib=9000.0,
                         total_mib=16000.0,
-                        metadata={"qualified": True, "rpc_compatible": True},
+                        metadata={"qualified": True, "rpc_compatible": True, "sustained_qualification": True},
                     )
                 ],
                 model_weight_mib=1000.0,
@@ -1514,14 +1523,15 @@ class MobileMinLayerSharePolicyTests(unittest.TestCase):
                 slot.sample_provenance["mobile_worker_overhead_mib"], custom_overhead
             )
 
-            # A precomputed usable_mib placement row is trusted as-is instead
-            # of subtracting the measured mobile overhead a second time.
+            # Admission recomputes the per-device contract budget from explicit
+            # allocatable telemetry (never trusts a stale precomputed number
+            # without evidence) and subtracts overhead exactly once.
             precomputed = {
                 "id": "RPC0",
                 "endpoint": "10.0.1.1:50052",
                 "total_mib": 16000,
                 "free_mib": 4000,
-                "allocatable_mib": None,
+                "allocatable_mib": 9000,
                 "kind": "phone",
                 "platform": "android",
                 "qualified": True,
@@ -1532,11 +1542,6 @@ class MobileMinLayerSharePolicyTests(unittest.TestCase):
                 "split": 1,
                 "layer_range": [0, 1],
             }
-            precomputed.pop("allocatable_mib")
-            # Remove free evidence so admission uses placement_usable rather
-            # than recomputing from a reported basis.
-            precomputed["free_mib"] = None
-            precomputed.pop("free_mib")
             pre_admitted = memory_admission.validate_launch_admission(
                 argv=_argv("10.0.1.1:50052", "RPC0", "1"),
                 devices=[precomputed],
@@ -1549,9 +1554,10 @@ class MobileMinLayerSharePolicyTests(unittest.TestCase):
             )
             pre_evidence = pre_admitted["devices"][0]
             self.assertAlmostEqual(pre_evidence["usable_mib"], expected, places=2)
-            self.assertEqual(pre_evidence["budget_source"], "placement_usable")
+            self.assertEqual(pre_evidence["budget_source"], "recomputed_from_allocatable")
             self.assertEqual(
-                pre_evidence["reserves_mib"]["mobile_worker_overhead_mib"], 0.0
+                pre_evidence["reserves_mib"]["mobile_worker_overhead_mib"],
+                custom_overhead,
             )
 
     def test_unified_phone_pool_counted_once_consistently_in_planner_capacity_admission(self):

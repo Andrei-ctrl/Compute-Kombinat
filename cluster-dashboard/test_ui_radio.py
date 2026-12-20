@@ -144,9 +144,12 @@ class UiRadioRoomContractTests(unittest.TestCase):
         self.assertIn("navigator.clipboard.writeText", copy)
         self.assertIn("document.execCommand('copy')", copy)
         self.assertIn("data-copy-msg", self.html)
+        self.assertIn("data-copy-markdown", self.html)
         self.assertIn("data-copy-code", self.html)
         self.assertIn("data-regenerate", self.html)
-        self.assertIn("flashButtonLabel(target,'COPIED')", self.html)
+        self.assertIn("flashButtonLabel(target,'Copied')", self.html)
+        self.assertIn("flashButtonLabel(target,'Copied markdown')", self.html)
+        self.assertIn("Copied all", self.html)
 
     def test_fenced_code_blocks_have_pure_js_syntax_highlighting_and_copy_hook(self):
         render = self._function_body("renderMessageContent")

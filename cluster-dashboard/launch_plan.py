@@ -30,6 +30,8 @@ from typing import Any
 
 from gguf_inspect import runtime_tensor_split_for_layer_counts
 import mobile_rpc_policy
+import mobile_policy
+import mobile_telemetry
 
 SCHEMA_VERSION = 1
 
@@ -1970,6 +1972,127 @@ def _default_observation_reserve_mib(
     return 0.0
 
 
+def _observation_memory_row(obs: "PlacementObservation") -> dict[str, Any]:
+    metadata = dict(obs.metadata or {})
+    row: dict[str, Any] = dict(metadata)
+    if obs.endpoint:
+        row.setdefault("endpoint", obs.endpoint)
+    if not row.get("device_id") and not row.get("worker_id"):
+        row.setdefault(
+            "device_id",
+            str(metadata.get("device_id") or metadata.get("id") or obs.backend_id or obs.endpoint),
+        )
+    if obs.free_mib is not None:
+        row.setdefault("free_mib", obs.free_mib)
+    if obs.total_mib is not None:
+        row.setdefault("total_mib", obs.total_mib)
+    if obs.allocatable_mib is not None:
+        row["allocatable_mib"] = obs.allocatable_mib
+    if obs.observed_at is not None:
+        row.setdefault("observed_at", obs.observed_at)
+    if obs.usable_mib is not None:
+        row.setdefault("usable_mib", obs.usable_mib)
+    return row
+
+
+def _observation_mobile_budget(
+    obs: "PlacementObservation",
+    *,
+    reserve_mib: float,
+) -> tuple[float, dict[str, Any], str, str]:
+    """Return (budget_mib, meta, mode, error) for one phone observation."""
+    row = _observation_memory_row(obs)
+    contract = mobile_telemetry.memory_contract(row)
+    quality = str(contract.get("telemetry_quality") or mobile_telemetry.QUALITY_UNAVAILABLE)
+    overhead = mobile_rpc_policy.mobile_worker_overhead_row(row)
+    settings = mobile_policy.policy_settings()
+    min_reserve = max(0.0, float(settings.get("mobile_min_reserve_mib") or 0.0))
+    meta: dict[str, Any] = {
+        "mobile": True,
+        "phone": True,
+        "mobile_rpc_enabled": bool(mobile_rpc_policy.mobile_rpc_enabled()),
+        "memory_basis_mib": contract.get("allocatable_memory"),
+        "memory_basis_source": (
+            "allocatable_mib"
+            if contract.get("allocatable_basis") == "explicit_alloc"
+            else (
+                str(contract.get("allocatable_basis_source") or "free_mib")
+                if contract.get("allocatable_memory") is not None
+                else ""
+            )
+        ),
+        "allocatable_memory_mib": contract.get("allocatable_memory"),
+        "allocatable_basis": contract.get("allocatable_basis"),
+        "allocatable_basis_source": contract.get("allocatable_basis_source"),
+        "telemetry_quality": quality,
+        "observed_at": contract.get("observed_at"),
+        "telemetry_quality_reason": contract.get("telemetry_quality_reason"),
+        "physical_memory_mib": contract.get("physical_memory"),
+        "system_available_memory_mib": contract.get("system_available_memory"),
+        "worker_rss_mib": contract.get("worker_rss"),
+        "worker_native_allocations_mib": contract.get("worker_native_allocations"),
+        "worker_backend_cache_mib": contract.get("worker_backend_cache"),
+        "physical_memory": contract.get("physical_memory"),
+        "system_available_memory": contract.get("system_available_memory"),
+        "worker_rss": contract.get("worker_rss"),
+        "worker_native_allocations": contract.get("worker_native_allocations"),
+        "worker_backend_cache": contract.get("worker_backend_cache"),
+        "allocatable_memory": contract.get("allocatable_memory"),
+        "telemetry_quality_reason": contract.get("telemetry_quality_reason"),
+        "peak_worker_overhead_mib": float(overhead.get("peak_overhead_mib") or 0.0),
+        "mobile_worker_overhead_mib": float(overhead.get("worker_overhead_mib") or 0.0),
+        "mobile_worker_overhead_source": str(overhead.get("overhead_source") or ""),
+        "overhead_margin_mib": float(overhead.get("overhead_margin_mib") or 0.0),
+        "mobile_min_reserve_mib": min_reserve,
+        "overhead_profile_measured": bool(overhead.get("profile_measured")),
+        "overhead_profile_device_id": overhead.get("profile_device_id"),
+        "overhead_profile_confidence": overhead.get("profile_confidence"),
+        "overhead_profile_sample_count": overhead.get("profile_sample_count"),
+        "sustained_qualified": mobile_rpc_policy.mobile_worker_is_sustained(row),
+        "reserves_mib": {
+            "safety_compute_rpc_reserve_mib": float(reserve_mib),
+            "mobile_worker_overhead_mib": float(overhead.get("worker_overhead_mib") or 0.0),
+            "peak_worker_overhead_mib": float(overhead.get("peak_overhead_mib") or 0.0),
+            "overhead_margin_mib": float(overhead.get("overhead_margin_mib") or 0.0),
+            "mobile_min_reserve_mib": min_reserve,
+            "reserves_total_mib": float(reserve_mib)
+            + float(overhead.get("worker_overhead_mib") or 0.0)
+            + min_reserve,
+        },
+        "contract": contract,
+    }
+    if quality == mobile_telemetry.QUALITY_STALE:
+        return 0.0, meta, "stale_telemetry", (
+            f"stale telemetry for phone {obs.backend_id!r}: "
+            f"{contract.get('telemetry_quality_reason') or 'stale'} "
+            "(code: stale_telemetry)"
+        )
+    if (
+        quality not in {mobile_telemetry.QUALITY_MEASURED, mobile_telemetry.QUALITY_ESTIMATED}
+        or contract.get("allocatable_memory") is None
+    ):
+        return 0.0, meta, "unavailable_telemetry", (
+            f"unavailable telemetry for phone {obs.backend_id!r}: "
+            f"{contract.get('telemetry_quality_reason') or 'allocatable memory missing'} "
+            "(code: unavailable_telemetry)"
+        )
+    basis = float(contract["allocatable_memory"])
+    effective_overhead = float(overhead.get("worker_overhead_mib") or 0.0)
+    usable = basis - float(reserve_mib) - effective_overhead - min_reserve
+    if usable <= 1e-6:
+        deficit = max(0.0, float(reserve_mib) + effective_overhead + min_reserve - basis)
+        meta["deficit_mib"] = deficit
+        return 0.0, meta, "insufficient_allocatable_memory", (
+            f"insufficient allocatable memory for phone {obs.backend_id!r}: "
+            f"allocatable_mib {basis:.0f} MiB, usable 0.0 MiB, deficit {deficit:.1f} MiB (shortfall {deficit:.1f} MiB) "
+            f"after reserves {float(reserve_mib):.0f} MiB, peak mobile worker overhead "
+            f"{effective_overhead:.0f} MiB (source {overhead.get('overhead_source')}) "
+            f"and min reserve {min_reserve:.0f} MiB (code: insufficient_allocatable_memory)"
+        )
+    meta["deficit_mib"] = 0.0
+    return usable, meta, "allocatable", ""
+
+
 def _observation_budget(
     request: PlacementRequest,
     obs: PlacementObservation,
@@ -1991,16 +2114,6 @@ def _observation_budget(
         if mobile_enabled is None
         else bool(mobile_enabled)
     )
-    configured_overhead = (
-        float(mobile_rpc_policy.mobile_worker_overhead_mib())
-        if is_phone and mobile_on
-        else 0.0
-    )
-    overhead_source = (
-        mobile_rpc_policy.mobile_worker_overhead_source()
-        if is_phone and mobile_on
-        else ""
-    )
     meta: dict[str, Any] = {
         "memory_basis_mib": None,
         "memory_basis_source": "",
@@ -2011,6 +2124,20 @@ def _observation_budget(
         meta["mobile"] = True
         meta["phone"] = True
         meta["mobile_rpc_enabled"] = bool(mobile_on)
+        if not mobile_on:
+            disabled_code, disabled_reason = mobile_rpc_policy.mobile_placement_disabled_reason()
+            raise PlacementPlanningError(
+                f"phone backend {obs.backend_id!r} is not eligible: "
+                f"{disabled_reason or mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
+                f"({disabled_code or mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE})"
+            )
+        budget, phone_meta, _mode, error = _observation_mobile_budget(
+            obs, reserve_mib=reserve
+        )
+        meta.update(phone_meta)
+        if error:
+            raise PlacementPlanningError(error)
+        return budget, measured or True, None, meta
 
     assumed: float | None = None
     if measured:
@@ -2020,25 +2147,10 @@ def _observation_budget(
             meta["memory_basis_mib"] = float(obs.usable_mib)
             meta["memory_basis_source"] = "usable_mib"
         else:
-            if (
-                is_phone
-                and obs.allocatable_mib is not None
-                and _is_number(obs.allocatable_mib)
-                and math.isfinite(float(obs.allocatable_mib))
-                and float(obs.allocatable_mib) >= 0
-            ):
-                basis = float(obs.allocatable_mib)
-                basis_source = "allocatable_mib"
-            else:
-                basis = float(obs.free_mib)  # type: ignore[arg-type]
-                basis_source = "free_mib"
-            overhead = configured_overhead if is_phone and mobile_on else 0.0
-            budget = basis - reserve - overhead
+            basis = float(obs.free_mib)  # type: ignore[arg-type]
+            budget = basis - reserve
             meta["memory_basis_mib"] = basis
-            meta["memory_basis_source"] = basis_source
-            meta["mobile_worker_overhead_mib"] = overhead
-            if overhead:
-                meta["mobile_worker_overhead_source"] = overhead_source
+            meta["memory_basis_source"] = "free_mib"
     else:
         if not _allows_missing_memory_policy(request.policy_flags):
             raise PlanValidationError(
@@ -2056,23 +2168,12 @@ def _observation_budget(
                     f"missing measured free-memory evidence for backend {obs.backend_id!r} "
                     "and no explicit assumed_free_mib policy value was supplied"
                 )
-            overhead = configured_overhead if is_phone and mobile_on else 0.0
-            budget = assumed - reserve - overhead
+            budget = assumed - reserve
             meta["memory_basis_mib"] = float(assumed)
             meta["memory_basis_source"] = "assumed_free_mib"
-            meta["mobile_worker_overhead_mib"] = overhead
-            if overhead:
-                meta["mobile_worker_overhead_source"] = overhead_source
     if not math.isfinite(budget) or budget <= 0:
-        overhead_note = ""
-        if is_phone and meta.get("mobile_worker_overhead_mib"):
-            overhead_note = (
-                f" (mobile worker overhead {float(meta['mobile_worker_overhead_mib']):.0f} MiB, "
-                f"source {meta.get('mobile_worker_overhead_source')})"
-            )
         raise PlacementPlanningError(
             f"backend {obs.backend_id!r} has no usable memory budget after reserves"
-            f"{overhead_note}"
         )
     return budget, measured, assumed, meta
 
@@ -2082,6 +2183,7 @@ def _allocate_layers(
     n_layers: int,
     *,
     min_layers: Sequence[int] | None = None,
+    max_layers: Sequence[int | None] | None = None,
 ) -> list[int]:
     count = len(budgets)
     if count <= 0:
@@ -2112,20 +2214,61 @@ def _allocate_layers(
             "layers are available"
         )
 
+    caps: list[int | None] = [None] * count
+    if max_layers is not None:
+        if len(max_layers) != count:
+            raise PlacementPlanningError(
+                "max_layers cardinality does not match selected backends"
+            )
+        for index, value in enumerate(max_layers):
+            if value is None:
+                continue
+            cap_value = int(value)
+            if cap_value < floors_min[index]:
+                raise PlacementPlanningError(
+                    "mobile max layer share infeasible: maximum layers below "
+                    f"mandatory minimum for slot {index}"
+                )
+            caps[index] = cap_value
+    if sum(floors_min) + sum(
+        (n_layers if cap is None else cap) - floor for cap, floor in zip(caps, floors_min)
+    ) < n_layers:
+        raise PlacementPlanningError(
+            "mobile max layer share infeasible: capped devices cannot hold all layers"
+        )
+
     counts = list(floors_min)
     remaining = n_layers - min_sum
     if remaining > 0:
         quotas = [remaining * (budget / total_budget) for budget in budgets]
-        floors = [int(math.floor(quota)) for quota in quotas]
-        for index, extra in enumerate(floors):
-            counts[index] += extra
+        shares = [int(math.floor(quota)) for quota in quotas]
+        for index, extra in enumerate(shares):
+            room = None if caps[index] is None else caps[index] - counts[index]
+            add = extra if room is None else min(extra, max(0, room))
+            counts[index] += add
         leftover = n_layers - sum(counts)
         order = sorted(
             range(count),
             key=lambda index: (-(quotas[index] - math.floor(quotas[index])), index),
         )
-        for index in order[:leftover]:
-            counts[index] += 1
+        guard = 0
+        while leftover > 0 and guard < count * (n_layers + 1):
+            guard += 1
+            progressed = False
+            for index in order:
+                if leftover <= 0:
+                    break
+                if caps[index] is not None and counts[index] >= caps[index]:
+                    continue
+                counts[index] += 1
+                leftover -= 1
+                progressed = True
+            if not progressed:
+                break
+        if leftover > 0:
+            raise PlacementPlanningError(
+                "mobile max layer share infeasible: capped devices cannot hold all layers"
+            )
 
     def bound_weights(candidate: Sequence[int]) -> list[float]:
         cursor = 0
@@ -2153,6 +2296,8 @@ def _allocate_layers(
             [idx for idx in (index - 1, index + 1) if 0 <= idx < count],
             key=lambda idx: (abs(idx - index), idx),
         ):
+            if caps[neighbour] is not None and counts[neighbour] >= caps[neighbour]:
+                continue
             trial = list(counts)
             trial[index] -= 1
             trial[neighbour] += 1
@@ -2263,6 +2408,20 @@ def _observation_device_row(obs: PlacementObservation) -> dict[str, Any]:
     if explicit_key:
         row["device_key"] = str(explicit_key)
         row["backend_id"] = str(explicit_key)
+    if obs.observed_at is not None:
+        row.setdefault("observed_at", obs.observed_at)
+    for key in (
+        "telemetry_quality",
+        "stale",
+        "metrics_stale",
+        "mdns",
+        "registry",
+        "qualification",
+        "sustained_qualification",
+        "qualified_sustained",
+    ):
+        if key in metadata and key not in row:
+            row[key] = metadata.get(key)
     return row
 
 
@@ -2380,6 +2539,7 @@ def plan_placement(
     mobile_enabled = mobile_rpc_policy.mobile_rpc_enabled()
     candidates = []
     policy_excluded_phones: list[str] = []
+    policy_excluded_notes: list[str] = []
     for obs in obs_list:
         if not (obs.online and obs.eligible and obs.backend_id in by_backend):
             continue
@@ -2394,13 +2554,31 @@ def plan_placement(
                     )
                 continue
             if not mobile_enabled:
+                disabled_code, disabled_reason = mobile_rpc_policy.mobile_placement_disabled_reason()
                 if obs.backend_id in explicit:
                     raise PlacementPlanningError(
                         f"required/pinned phone backend {obs.backend_id!r} is not eligible: "
-                        f"{mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
-                        f"({mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE})"
+                        f"{disabled_reason or mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
+                        f"({disabled_code or mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE})"
                     )
                 policy_excluded_phones.append(obs.backend_id)
+                continue
+            # Per-device telemetry/budget precheck: a stale, unavailable or
+            # under-budget phone is excluded independently rather than failing
+            # placement for remaining desktop/Linux workers.
+            phone_reserve = _default_observation_reserve_mib(
+                obs, reserve_mib_by_kind, default_reserve_mib
+            )
+            phone_budget, _phone_meta, _mode, phone_error = _observation_mobile_budget(
+                obs, reserve_mib=phone_reserve
+            )
+            if phone_error:
+                if obs.backend_id in explicit:
+                    raise PlacementPlanningError(
+                        f"required/pinned phone backend {obs.backend_id!r} is not eligible: {phone_error}"
+                    )
+                policy_excluded_phones.append(obs.backend_id)
+                policy_excluded_notes.append(f"{obs.backend_id}: {phone_error}")
                 continue
         candidates.append(obs)
     if candidate_backend_ids is not None:
@@ -2434,10 +2612,17 @@ def plan_placement(
     if len(selected) < min_devices:
         policy_note = ""
         if policy_excluded_phones:
+            details = "; ".join(policy_excluded_notes)
             policy_note = (
-                f"; excluded phone backend(s) {policy_excluded_phones} by mobile RPC policy: "
-                f"{mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
-                f"({mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE})"
+                f"; excluded phone backend(s) {policy_excluded_phones}: "
+                + (
+                    details
+                    if details
+                    else (
+                        f"{mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
+                        f"({mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE})"
+                    )
+                )
             )
         raise PlacementPlanningError(
             f"only {len(selected)} eligible backend(s) available; need at least {min_devices}"
@@ -2578,7 +2763,76 @@ def plan_placement(
         reserves.append(reserve)
 
     min_layers = [1] * len(selected)
+    max_layers: list[int | None] = [None] * len(selected)
     if phone_min_active:
+        policy_settings = mobile_policy.policy_settings()
+        policy_sources = policy_settings.get("sources") or {}
+        min_share_fraction = mobile_rpc_policy.mobile_min_layer_share(phone_count)
+        for index in phone_indices:
+            obs = selected[index]
+            sustained = mobile_rpc_policy.mobile_worker_is_sustained(
+                _observation_memory_row(obs)
+            )
+            cap_key = (
+                "mobile_max_layer_share_qualified"
+                if sustained
+                else "mobile_max_layer_share"
+            )
+            cap_share = float(policy_settings.get(cap_key) or 0.0)
+            cap_source = str(policy_sources.get(cap_key) or "default")
+            cap_layers = int(math.floor(n_layers * cap_share + 1e-9))
+            if cap_layers < per_phone_min:
+                if cap_source != "default" and cap_share + 1e-9 < min_share_fraction:
+                    raise PlacementPlanningError(
+                        "mobile max layer share infeasible: "
+                        f"{cap_key}={cap_share:g} ({cap_source}) allows at most "
+                        f"{cap_layers} layer(s) per phone for {n_layers} layers, "
+                        f"below mandatory minimum share {min_share_fraction:g} "
+                        f"({per_phone_min} layer(s) per phone)"
+                    )
+                cap_layers = per_phone_min
+            if cap_layers <= 0:
+                raise PlacementPlanningError(
+                    "mobile max layer share infeasible: "
+                    f"{cap_key}={cap_share:g} ({cap_source}) assigns zero whole layers"
+                )
+            fit_layers = 0
+            fit_weight = 0.0
+            for layer_size in sorted(layer_weights):
+                if fit_weight + layer_size <= budgets[index] + 1e-6:
+                    fit_weight += layer_size
+                    fit_layers += 1
+                else:
+                    break
+            if fit_layers < per_phone_min:
+                required_weight = sum(sorted(layer_weights)[:per_phone_min])
+                overhead_note = ""
+                if mobile_metas[index].get("mobile_worker_overhead_mib"):
+                    overhead_note = (
+                        "; peak mobile worker overhead "
+                        f"{float(mobile_metas[index].get('peak_worker_overhead_mib') or 0):.0f} MiB "
+                        f"(source {mobile_metas[index].get('mobile_worker_overhead_source') or 'configured'})"
+                    )
+                raise PlacementPlanningError(
+                    "phone quota memory deficit: insufficient allocatable memory for "
+                    f"{obs.backend_id!r}: requires at least {per_phone_min} layer(s) "
+                    f"(~{required_weight:.1f} MiB minimum weight) but only {fit_layers} "
+                    f"complete layer(s) fit in {budgets[index]:.1f} MiB usable (shortfall "
+                    f"{max(0.0, required_weight - budgets[index]):.1f} MiB, "
+                    f"telemetry {mobile_metas[index].get('telemetry_quality')}); "
+                    f"{quota_percent}% min share source {share_source}; "
+                    f"{n_layers} available layer(s){overhead_note}"
+                )
+            max_layers[index] = max(per_phone_min, min(cap_layers, fit_layers))
+            mobile_metas[index].update(
+                {
+                    "mobile_max_layer_share": cap_share,
+                    "mobile_max_layer_share_source": cap_source,
+                    "mobile_max_layers_share": cap_layers,
+                    "mobile_max_layers_fit": fit_layers,
+                    "mobile_max_layers_effective": max_layers[index],
+                }
+            )
         for index in phone_indices:
             min_layers[index] = max(1, per_phone_min)
         min_total = sum(min_layers)
@@ -2628,7 +2882,11 @@ def plan_placement(
                 )
     try:
         counts = _allocate_layers(
-            budgets, layer_weights, n_layers, min_layers=min_layers
+            budgets,
+            layer_weights,
+            n_layers,
+            min_layers=min_layers,
+            max_layers=max_layers,
         )
     except PlacementPlanningError as exc:
         if phone_indices and "exceeds selected budget" in str(exc):
@@ -2861,9 +3119,10 @@ def placement_plan_from_dict(
                 str(row.get("endpoint") or row.get("backend_id") or row.get("id") or "")
                 for row in mobile_rows
             ]
+            disabled_code, disabled_reason = mobile_rpc_policy.mobile_placement_disabled_reason()
             raise PlacementPlanningError(
-                f"{mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
-                f"({mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE}); rejected mobile "
+                f"{disabled_reason or mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
+                f"({disabled_code or mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE}); rejected mobile "
                 f"placement slot(s): {endpoints}"
             )
 

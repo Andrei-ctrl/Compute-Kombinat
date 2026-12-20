@@ -615,31 +615,32 @@ class CollectiveLaunchQualificationTests(unittest.TestCase):
         self.assertTrue(by_endpoint[unqualified]["mobile"])
         self.assertFalse(by_endpoint[unqualified]["qualified"])
 
-        # Default disabled policy excludes even qualified phones from launch.
-        disabled_kept = core_profile.filter_to_collective_devices(annotated)
-        self.assertEqual(
-            {row["endpoint"] for row in disabled_kept},
-            {desktop},
+        # Dynamic per-device admission includes qualified phones by default;
+        # unqualified candidates remain excluded without any global switch.
+        kept = core_profile.filter_to_collective_devices(annotated)
+        kept_endpoints = {row["endpoint"] for row in kept}
+        self.assertIn(desktop, kept_endpoints)
+        self.assertIn(qualified, kept_endpoints)
+        self.assertNotIn(unqualified, kept_endpoints)
+        membership = distributed.freeze_launch_membership(
+            annotated,
+            profile=core_profile.get_collective_profile(),
+            joint_ok=True,
+            require_all=False,
         )
+        self.assertIn(qualified, membership["endpoints"])
+        self.assertIn(desktop, membership["endpoints"])
+        self.assertNotIn(unqualified, membership["endpoints"])
 
+        # Explicit operator kill-switch still excludes even qualified phones.
         with mock.patch.dict(
-            os.environ, {"COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED": "1"}
+            os.environ, {"COMPUTE_KOMBINAT_MOBILE_RPC_ENABLED": "0"}
         ):
-            kept = core_profile.filter_to_collective_devices(annotated)
-            kept_endpoints = {row["endpoint"] for row in kept}
-            self.assertIn(desktop, kept_endpoints)
-            self.assertIn(qualified, kept_endpoints)
-            self.assertNotIn(unqualified, kept_endpoints)
-
-            membership = distributed.freeze_launch_membership(
-                annotated,
-                profile=core_profile.get_collective_profile(),
-                joint_ok=True,
-                require_all=False,
+            disabled_kept = core_profile.filter_to_collective_devices(annotated)
+            self.assertEqual(
+                {row["endpoint"] for row in disabled_kept},
+                {desktop},
             )
-            self.assertIn(qualified, membership["endpoints"])
-            self.assertIn(desktop, membership["endpoints"])
-            self.assertNotIn(unqualified, membership["endpoints"])
 
 
 class PreviewExcludedReasonTests(unittest.TestCase):

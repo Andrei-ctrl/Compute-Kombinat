@@ -51,6 +51,7 @@ def _qualified_phone(index, *, free=12000, total=16000, **extra):
         platform="android",
         qualified=True,
         rpc_compatible=True,
+        sustained_qualification=True,
     )
     row.update(extra)
     return row
@@ -190,7 +191,7 @@ class PhoneQuotaSchedulingTests(unittest.TestCase):
                 kind="server-cpu",
                 device_key="server|cpu",
             ),
-            _qualified_phone(1),
+            _qualified_phone(1, sustained_qualification=True),
         ]
         plan = schedule_layers(
             devices,

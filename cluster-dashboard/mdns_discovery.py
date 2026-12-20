@@ -217,10 +217,44 @@ def records_to_services(
         total_mb = _number(txt_values, "total", "ramtotal", "total_ram", "memory_total_mib")
         allocatable_mb = _number(
             txt_values,
+            "alloc",
             "allocatable",
             "allocatable_mib",
             "allocatable_ram",
             "allocatable_ram_mib",
+            "allocatable_memory_mib",
+        )
+        reserve_mb = _number(
+            txt_values,
+            "reserve",
+            "reserve_mib",
+            "reserve_ram",
+            "reserve_ram_mib",
+            "memory_reserve_mib",
+        )
+        rss_mb = _number(
+            txt_values,
+            "rss",
+            "worker_rss",
+            "worker_rss_mib",
+            "rss_mib",
+        )
+        native_mb = _number(
+            txt_values,
+            "native",
+            "native_alloc",
+            "native_allocations",
+            "native_mib",
+            "native_allocations_mib",
+            "worker_native_allocations_mib",
+        )
+        cache_mb = _number(
+            txt_values,
+            "cache",
+            "backend_cache",
+            "cache_mib",
+            "backend_cache_mib",
+            "worker_backend_cache_mib",
         )
         bandwidth = _number(txt_values, "bw", "bandwidth", "bandwidth_gbps")
         services.append(
@@ -239,12 +273,44 @@ def records_to_services(
                 "runtime_version": txt_values.get("engine") or txt_values.get("runtime") or None,
                 "bandwidth_gbps": bandwidth,
                 "allocatable_mib": allocatable_mb,
+                "alloc_mib": allocatable_mb,
+                "allocatable_memory_mib": allocatable_mb,
+                "allocatable_mib_source": "mdns_txt_alloc" if allocatable_mb is not None else None,
+                "reserve_mib": reserve_mb,
+                "rss_mib": rss_mb,
+                "worker_rss_mib": rss_mb,
+                "native_allocations_mib": native_mb,
+                "worker_native_allocations_mib": native_mb,
+                "backend_cache_mib": cache_mb,
+                "worker_backend_cache_mib": cache_mb,
+                "physical_memory_mib": total_mb,
+                "system_available_memory_mib": ram_mb,
+                "telemetry_quality": (
+                    "measured"
+                    if allocatable_mb is not None
+                    else ("estimated" if ram_mb is not None else "unavailable")
+                ),
                 "ram_mb": int(ram_mb) if ram_mb is not None else None,
                 "total_ram_mb": int(total_mb) if total_mb is not None else None,
                 "txt": txt_values,
             }
         )
-    return services
+    # Dedupe duplicate discovery records for the same advertised worker identity
+    # or same ip:port, preferring rows with explicit allocatable telemetry.
+    deduped: dict[str, dict[str, Any]] = {}
+    for service in services:
+        identity = (
+            str(service.get("worker_id") or "").strip().lower()
+            or f"{service.get('ip')}:{service.get('port')}"
+        )
+        key = f"{identity}|{service.get('ip')}:{service.get('port')}"
+        existing = deduped.get(key)
+        if existing is None:
+            deduped[key] = service
+            continue
+        if existing.get("allocatable_mib") is None and service.get("allocatable_mib") is not None:
+            deduped[key] = service
+    return list(deduped.values())
 
 
 def discover_privatelm_services(

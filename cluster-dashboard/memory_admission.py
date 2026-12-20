@@ -35,6 +35,9 @@ from typing import Any
 
 import launch_plan as _launch_plan
 import mobile_rpc_policy
+import mobile_runtime
+import mobile_telemetry
+import mobile_policy
 from gguf_inspect import (
     GGUFInfo,
     ModelSizeTable,
@@ -1332,6 +1335,13 @@ def _resolve_reserve_settings(
         "mobile_min_layer_share_source": mobile_policy.get(
             "mobile_min_layer_share_source"
         ),
+        "mobile_min_reserve_mib": float(
+            mobile_policy.get("mobile_min_reserve_mib") or 0.0
+        ),
+        "mobile_overhead_margin_mib": float(
+            mobile_policy.get("mobile_overhead_margin_mib") or 0.0
+        ),
+        "automatic_fallback": bool(mobile_policy.get("automatic_fallback", True)),
     }
 
 
@@ -1495,6 +1505,21 @@ def _format_deficit_line(deficit: Mapping[str, Any]) -> str:
         reserve_text += (
             f", mobile_worker_overhead="
             f"{_fmt_mib(reserves.get('mobile_worker_overhead_mib', 0))}"
+        )
+    if float(reserves.get("peak_worker_overhead_mib", 0) or 0) > 0:
+        reserve_text += (
+            f", peak_worker_overhead="
+            f"{_fmt_mib(reserves.get('peak_worker_overhead_mib', 0))}"
+        )
+    if float(reserves.get("overhead_margin_mib", 0) or 0) > 0:
+        reserve_text += (
+            f", overhead_margin="
+            f"{_fmt_mib(reserves.get('overhead_margin_mib', 0))}"
+        )
+    if float(reserves.get("mobile_min_reserve_mib", 0) or 0) > 0:
+        reserve_text += (
+            f", mobile_min_reserve="
+            f"{_fmt_mib(reserves.get('mobile_min_reserve_mib', 0))}"
         )
     line = (
         f"- {device_id} {endpoint} ({kind}): available {available_text} MiB, "
@@ -2019,11 +2044,12 @@ def validate_launch_admission(
             )
         )
         if is_mobile and not settings["mobile_rpc_enabled"]:
+            disabled_code, disabled_reason = mobile_rpc_policy.mobile_placement_disabled_reason()
             raise AdmissionError(
                 "Memory admission rejected launch: "
-                f"{mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
-                f"(code: {mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE})",
-                code=mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE,
+                f"{disabled_reason or mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
+                f"(code: {disabled_code or mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE})",
+                code=disabled_code or mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE,
                 evidence={
                     "model": model_evidence,
                     "command": command_info,
@@ -2036,13 +2062,32 @@ def validate_launch_admission(
                     "mobile_min_layer_share_source": settings.get(
                         "mobile_min_layer_share_source"
                     ),
-                    "reason": mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON,
-                    "exclusion_code": mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE,
+                    "reason": disabled_reason or mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON,
+                    "exclusion_code": disabled_code or mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE,
                 },
             )
+        if is_mobile:
+            runtime_excl = mobile_runtime.monitor_exclusion_info(row)
+            if runtime_excl is not None:
+                raise AdmissionError(
+                    "Memory admission rejected launch: mobile worker "
+                    f"{device_id} {endpoint} is {runtime_excl.get('state') or 'unavailable'}: "
+                    f"{runtime_excl.get('reason')}",
+                    code=str(runtime_excl.get("code") or "mobile_worker_drained"),
+                    evidence={
+                        "model": model_evidence,
+                        "command": command_info,
+                        "endpoint": endpoint,
+                        "device_id": device_id,
+                        "monitor": runtime_excl,
+                        "reason": runtime_excl.get("reason"),
+                        "exclusion_code": runtime_excl.get("code"),
+                    },
+                )
         free_mib = _num_mib(
             row.get("free_mib", row.get("reported_free_mib", row.get("available_mib"))),
             f"free_mib for {device_id}",
+            allow_none=bool(is_mobile),
         )
         total_mib = _num_mib(row.get("total_mib"), f"total_mib for {device_id}")
         placement_usable_raw = row.get("weight_budget_mib", row.get("usable_mib"))
@@ -2052,11 +2097,117 @@ def validate_launch_admission(
         allocatable_mib = (
             mobile_rpc_policy.explicit_allocatable_mib(row) if is_mobile else None
         )
-        mobile_overhead = (
-            float(settings["mobile_worker_overhead_mib"]) if is_mobile else 0.0
-        )
+        mobile_overhead = 0.0
         safety = _device_safety(kind, settings)
-        if allocatable_mib is not None or free_mib is not None:
+        mobile_contract: dict[str, Any] = {}
+        mobile_admission: dict[str, Any] = {}
+        if is_mobile:
+            mobile_admission = mobile_rpc_policy.mobile_admission_budget(
+                row,
+                kv_mib=kv_per_row,
+                compute_buffers_mib=compute_reserve,
+                rpc_overhead_mib=rpc_reserve,
+                safety_margin_mib=safety,
+            )
+            mobile_contract = dict(mobile_admission.get("contract") or {})
+            exclusion_code = str(mobile_admission.get("excluded_code") or "")
+            if exclusion_code in {
+                mobile_rpc_policy.MOBILE_STALE_TELEMETRY_CODE,
+                mobile_rpc_policy.MOBILE_TELEMETRY_UNAVAILABLE_CODE,
+                mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE,
+            }:
+                raise AdmissionError(
+                    "Memory admission rejected launch: "
+                    f"{mobile_admission.get('excluded_reason')} "
+                    f"(code: {exclusion_code})",
+                    code=exclusion_code,
+                    evidence={
+                        "model": model_evidence,
+                        "command": command_info,
+                        "endpoint": endpoint,
+                        "device_id": device_id,
+                        "mobile_rpc_policy": dict(settings["mobile_rpc_policy"]),
+                        "memory_contract": mobile_contract,
+                        "mobile_admission": mobile_admission,
+                        "exclusion_code": exclusion_code,
+                        "reason": mobile_admission.get("excluded_reason"),
+                    },
+                )
+            mobile_overhead = float(
+                mobile_admission.get("mobile_worker_overhead_mib") or 0.0
+            )
+            if (
+                not exclusion_code
+                and float(mobile_admission.get("usable_mib") or 0.0) > 0
+            ):
+                memory_basis = mobile_admission.get("memory_basis_mib")
+                memory_basis_source = str(
+                    mobile_admission.get("memory_basis_source") or ""
+                )
+                usable_mib = float(mobile_admission.get("usable_mib") or 0.0)
+                reserves = dict(mobile_admission.get("reserves") or {})
+                if not reserves.get("reserves_total_mib"):
+                    reserves["reserves_total_mib"] = (
+                        safety
+                        + kv_per_row
+                        + compute_reserve
+                        + rpc_reserve
+                        + mobile_overhead
+                        + float(reserves.get("mobile_min_reserve_mib") or 0.0)
+                    )
+                budget_source = (
+                    "recomputed_from_allocatable"
+                    if mobile_contract.get("allocatable_basis") == "explicit_alloc"
+                    else "recomputed_from_estimated"
+                )
+            elif exclusion_code == mobile_rpc_policy.MOBILE_INSUFFICIENT_MEMORY_CODE:
+                memory_basis = mobile_admission.get("memory_basis_mib")
+                memory_basis_source = str(
+                    mobile_admission.get("memory_basis_source") or "allocatable_mib"
+                )
+                usable_mib = 0.0
+                reserves = dict(mobile_admission.get("reserves") or {})
+                budget_source = "recomputed_from_allocatable"
+            elif placement_usable is not None:
+                memory_basis = mobile_admission.get("memory_basis_mib")
+                memory_basis_source = str(
+                    mobile_admission.get("memory_basis_source") or "placement_usable"
+                )
+                usable_mib = max(0.0, placement_usable)
+                budget_source = "placement_usable"
+                reserves = dict(mobile_admission.get("reserves") or {})
+            elif allocatable_mib is not None or free_mib is not None:
+                memory_basis = mobile_admission.get("memory_basis_mib")
+                memory_basis_source = str(
+                    mobile_admission.get("memory_basis_source") or "allocatable_mib"
+                )
+                usable_mib = float(mobile_admission.get("usable_mib") or 0.0)
+                reserves = dict(mobile_admission.get("reserves") or {})
+                if not reserves.get("reserves_total_mib"):
+                    reserves["reserves_total_mib"] = (
+                        safety
+                        + kv_per_row
+                        + compute_reserve
+                        + rpc_reserve
+                        + mobile_overhead
+                        + float(reserves.get("mobile_min_reserve_mib") or 0.0)
+                    )
+                budget_source = "recomputed_from_allocatable"
+            else:
+                raise AdmissionError(
+                    f"Memory admission rejected launch: unavailable telemetry for "
+                    f"{device_id} {endpoint}: no measured allocatable/free memory.",
+                    code=mobile_rpc_policy.MOBILE_TELEMETRY_UNAVAILABLE_CODE,
+                    evidence={
+                        "model": model_evidence,
+                        "command": command_info,
+                        "missing_device": device_id,
+                        "endpoint": endpoint,
+                        "memory_contract": mobile_contract,
+                        "exclusion_code": mobile_rpc_policy.MOBILE_TELEMETRY_UNAVAILABLE_CODE,
+                    },
+                )
+        elif allocatable_mib is not None or free_mib is not None:
             memory_basis = (
                 float(allocatable_mib)
                 if allocatable_mib is not None
@@ -2138,6 +2289,8 @@ def validate_launch_admission(
                 "placement_usable": placement_usable,
                 "budget_source": budget_source,
                 "reserves": reserves,
+                "mobile_contract": mobile_contract,
+                "mobile_admission": mobile_admission,
                 "layer_range": ranges[index] if index < len(ranges) else None,
                 "requested_bytes": requested_bytes_by_slot[index],
                 "layer_requested_bytes": layer_requested_by_slot[index],
@@ -2257,6 +2410,84 @@ def validate_launch_admission(
                 },
             )
 
+    # Per-phone maximum layer share until sustained qualification expands it.
+    if mobile_records and settings["mobile_rpc_enabled"] and n_layers > 0:
+        policy_settings = mobile_policy.policy_settings()
+        policy_sources = policy_settings.get("sources") or {}
+        mobile_count = len(mobile_records)
+        min_share_fraction = mobile_rpc_policy.mobile_min_layer_share(mobile_count)
+        per_phone_min_base = max(
+            1,
+            mobile_rpc_policy.mobile_min_layer_share_layers(mobile_count, n_layers),
+        )
+        for record in mobile_records:
+            row = record.get("row") if isinstance(record.get("row"), Mapping) else {}
+            sustained = mobile_rpc_policy.mobile_worker_is_sustained(row)
+            cap_key = (
+                "mobile_max_layer_share_qualified"
+                if sustained
+                else "mobile_max_layer_share"
+            )
+            cap_share = float(policy_settings.get(cap_key) or 0.0)
+            cap_source = str(policy_sources.get(cap_key) or "default")
+            max_share_layers = int(math.floor(n_layers * cap_share + 1e-9))
+            if max_share_layers < per_phone_min_base:
+                if cap_source != "default" and cap_share + 1e-9 < min_share_fraction:
+                    raise AdmissionError(
+                        "Memory admission rejected launch: mobile max layer share "
+                        f"infeasible: {cap_key}={cap_share:g} ({cap_source}) allows at "
+                        f"most {max_share_layers} layer(s) per phone for {n_layers} "
+                        f"layers, below mandatory minimum share {min_share_fraction:g} "
+                        f"({per_phone_min_base} layer(s) per phone).",
+                        code="mobile_max_layer_share",
+                        evidence={
+                            "model": model_evidence,
+                            "command": command_info,
+                            "mobile_rpc_policy": dict(settings["mobile_rpc_policy"]),
+                            "max_layer_share": cap_share,
+                            "max_layer_share_source": cap_source,
+                            "max_layers": max_share_layers,
+                            "min_layers": per_phone_min_base,
+                            "reason": "mobile_max_layer_share_infeasible",
+                        },
+                    )
+                max_share_layers = per_phone_min_base
+            layer_range = record.get("layer_range")
+            assigned_layers = (
+                int(layer_range[1]) - int(layer_range[0]) if layer_range else 0
+            )
+            if assigned_layers > max_share_layers:
+                deficit_row = {
+                    "device_id": record["device_id"],
+                    "runtime_device_id": record["runtime_device_id"],
+                    "endpoint": record["endpoint"],
+                    "kind": record["kind"],
+                    "layer_range": list(layer_range) if layer_range else None,
+                    "assigned_layers": assigned_layers,
+                    "max_layers": max_share_layers,
+                    "max_layer_share": cap_share,
+                    "max_layer_share_source": cap_source,
+                    "sustained_qualified": sustained,
+                    "available_layers": n_layers,
+                    "usable_mib": round(float(record.get("usable_mib") or 0.0), 2),
+                }
+                raise AdmissionError(
+                    "Memory admission rejected launch: mobile max layer share "
+                    f"exceeded for {record['device_id']} ({record['endpoint']}): "
+                    f"assigned {assigned_layers} layer(s), max {max_share_layers} "
+                    f"layer(s) from {cap_key}={cap_share:g} ({cap_source}) over "
+                    f"{n_layers} layers (sustained_qualified={sustained}).",
+                    code="mobile_max_layer_share",
+                    deficits=[deficit_row],
+                    evidence={
+                        "model": model_evidence,
+                        "command": command_info,
+                        "device": deficit_row,
+                        "mobile_rpc_policy": dict(settings["mobile_rpc_policy"]),
+                        "reason": "mobile_max_layer_share_exceeded",
+                    },
+                )
+
     # Shared/unified pools must be counted once and checked as one pool.
     grouped: dict[str, list[dict[str, Any]]] = {}
     for record in device_records:
@@ -2282,9 +2513,19 @@ def validate_launch_admission(
             pool_safety = _device_safety(pool_kind, settings)
             pool_mobile = any(bool(member["mobile"]) for member in members)
             pool_overhead = (
-                float(settings["mobile_worker_overhead_mib"])
+                max(
+                    float((member.get("reserves") or {}).get("mobile_worker_overhead_mib") or 0.0)
+                    for member in members
+                )
                 if pool_mobile and settings["mobile_rpc_enabled"]
                 else 0.0
+            )
+            pool_min_reserve = max(
+                (
+                    float((member.get("reserves") or {}).get("mobile_min_reserve_mib") or 0.0)
+                    for member in members
+                ),
+                default=0.0,
             )
             member_count = len(members)
             pool_compute = compute_reserve * member_count
@@ -2296,7 +2537,8 @@ def validate_launch_admission(
                 - kv_total
                 - pool_compute
                 - pool_rpc
-                - pool_overhead,
+                - pool_overhead
+                - pool_min_reserve,
             )
             pool_requested = sum(int(member["requested_bytes"]) for member in members)
             pool_requested_mib = pool_requested / MIB
@@ -2316,12 +2558,14 @@ def validate_launch_admission(
                     "compute_buffers_mib": round(pool_compute, 2),
                     "rpc_overhead_mib": round(pool_rpc, 2),
                     "mobile_worker_overhead_mib": round(pool_overhead, 2),
+                    "mobile_min_reserve_mib": round(pool_min_reserve, 2),
                     "reserves_total_mib": round(
                         pool_safety
                         + kv_total
                         + pool_compute
                         + pool_rpc
-                        + pool_overhead,
+                        + pool_overhead
+                        + pool_min_reserve,
                         2,
                     ),
                 },
@@ -2477,6 +2721,41 @@ def validate_launch_admission(
         if record.get("mobile"):
             device_evidence[-1]["mobile"] = True
             device_evidence[-1]["phone"] = True
+            mobile_ev = dict(record.get("mobile_admission") or {})
+            for key in (
+                "telemetry_quality",
+                "observed_at",
+                "telemetry_quality_reason",
+                "physical_memory",
+                "system_available_memory",
+                "worker_rss",
+                "worker_native_allocations",
+                "worker_backend_cache",
+                "allocatable_memory",
+                "allocatable_basis",
+                "allocatable_basis_source",
+                "peak_worker_overhead_mib",
+                "overhead_margin_mib",
+                "mobile_min_reserve_mib",
+                "mobile_worker_overhead_source",
+                "overhead_source_detail",
+                "profile_measured",
+                "profile_device_id",
+                "profile_confidence",
+                "profile_sample_count",
+                "sustained_qualified",
+            ):
+                if key in mobile_ev and mobile_ev.get(key) is not None:
+                    device_evidence[-1][key] = mobile_ev.get(key)
+            device_evidence[-1]["reserves_mib"]["peak_worker_overhead_mib"] = round(
+                float(reserves.get("peak_worker_overhead_mib", 0.0) or 0.0), 2
+            )
+            device_evidence[-1]["reserves_mib"]["overhead_margin_mib"] = round(
+                float(reserves.get("overhead_margin_mib", 0.0) or 0.0), 2
+            )
+            device_evidence[-1]["reserves_mib"]["mobile_min_reserve_mib"] = round(
+                float(reserves.get("mobile_min_reserve_mib", 0.0) or 0.0), 2
+            )
 
     if (
         coordinator_account is not None
@@ -2565,6 +2844,9 @@ def validate_launch_admission(
         "mobile_min_layer_share_source": settings.get(
             "mobile_min_layer_share_source"
         ),
+        "mobile_min_reserve_mib": settings.get("mobile_min_reserve_mib"),
+        "mobile_overhead_margin_mib": settings.get("mobile_overhead_margin_mib"),
+        "mobile_policy": mobile_policy.policy_metadata(),
         "kv_mib": round(kv_total, 3),
         "kv_source": kv_source,
         "kv_cache": (
@@ -2621,6 +2903,9 @@ def validate_launch_admission(
         "mobile_min_layer_share_source": settings.get(
             "mobile_min_layer_share_source"
         ),
+        "mobile_min_reserve_mib": settings.get("mobile_min_reserve_mib"),
+        "mobile_overhead_margin_mib": settings.get("mobile_overhead_margin_mib"),
+        "mobile_policy": mobile_policy.policy_metadata(),
         "kv_mib": round(kv_total, 3),
         "kv_source": kv_source,
         "kv_cache": (

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from device_inventory import TelemetrySample, validate_telemetry_sample
+import mobile_telemetry
 
 
 SCHEMA_VERSION = 1
@@ -380,9 +381,19 @@ class WorkerRegistry:
         # Validate numeric registration fields and preserve only honest values.
         memory_fields: dict[str, float] = {}
         for raw_key, aliases in (
-            ("allocatable_mib", ("allocatable_mib", "allocatable_memory_mib")),
+            ("allocatable_mib", ("allocatable_mib", "allocatable_memory_mib", "alloc")),
             ("memory_total_mib", ("memory_total_mib", "memory_total_mb", "total_ram_mb")),
             ("memory_available_mib", ("memory_available_mib", "memory_available_mb", "available_ram_mb")),
+            ("reserve_mib", ("reserve_mib", "memory_reserve_mib", "reserve_ram_mib", "reserve")),
+            ("worker_rss_mib", ("worker_rss_mib", "rss_mib", "worker_rss", "rss")),
+            (
+                "worker_native_allocations_mib",
+                ("worker_native_allocations_mib", "native_allocations_mib", "native_alloc_mib", "native_mib", "native"),
+            ),
+            (
+                "worker_backend_cache_mib",
+                ("worker_backend_cache_mib", "backend_cache_mib", "cache_mib", "backend_cache", "cache"),
+            ),
         ):
             for key in aliases:
                 if key in payload:
@@ -506,7 +517,15 @@ class WorkerRegistry:
                 "token_rotated_at": now if rotate else previous.get("token_rotated_at"),
                 "token_rotation_count": int(previous.get("token_rotation_count") or 0) + (1 if rotate else 0),
             }
-            for key in ("allocatable_mib", "memory_total_mib", "memory_available_mib"):
+            for key in (
+                "allocatable_mib",
+                "memory_total_mib",
+                "memory_available_mib",
+                "reserve_mib",
+                "worker_rss_mib",
+                "worker_native_allocations_mib",
+                "worker_backend_cache_mib",
+            ):
                 if key in memory_fields:
                     row[key] = memory_fields[key]
                 elif previous.get(key) is not None:
@@ -603,9 +622,19 @@ class WorkerRegistry:
             row["runtime_version"] = runtime_version
         memory_updates: dict[str, Any] = {}
         for canonical, aliases in (
-            ("allocatable_mib", ("allocatable_mib", "allocatable_memory_mib")),
+            ("allocatable_mib", ("allocatable_mib", "allocatable_memory_mib", "alloc")),
             ("memory_total_mib", ("memory_total_mib", "memory_total_mb", "total_ram_mb")),
             ("memory_available_mib", ("memory_available_mib", "memory_available_mb", "available_ram_mb")),
+            ("reserve_mib", ("reserve_mib", "memory_reserve_mib", "reserve_ram_mib", "reserve")),
+            ("worker_rss_mib", ("worker_rss_mib", "rss_mib", "worker_rss", "rss")),
+            (
+                "worker_native_allocations_mib",
+                ("worker_native_allocations_mib", "native_allocations_mib", "native_alloc_mib", "native_mib", "native"),
+            ),
+            (
+                "worker_backend_cache_mib",
+                ("worker_backend_cache_mib", "backend_cache_mib", "cache_mib", "backend_cache", "cache"),
+            ),
         ):
             for key in aliases:
                 if key in payload and payload.get(key) is not None:
@@ -738,9 +767,19 @@ class WorkerRegistry:
             row["observed_at"] = observed
             # Preserve canonical top-level memory fields for consumers.
             for canonical, aliases in (
-                ("allocatable_mib", ("allocatable_mib",)),
+                ("allocatable_mib", ("allocatable_mib", "allocatable_memory_mib", "alloc")),
                 ("memory_total_mib", ("memory_total_mib", "memory_total_mb")),
                 ("memory_available_mib", ("memory_available_mib", "memory_available_mb")),
+                ("reserve_mib", ("reserve_mib", "memory_reserve_mib", "reserve_ram_mib", "reserve")),
+                ("worker_rss_mib", ("worker_rss_mib", "rss_mib", "worker_rss", "rss")),
+                (
+                    "worker_native_allocations_mib",
+                    ("worker_native_allocations_mib", "native_allocations_mib", "native_alloc_mib", "native_mib", "native"),
+                ),
+                (
+                    "worker_backend_cache_mib",
+                    ("worker_backend_cache_mib", "backend_cache_mib", "cache_mib", "backend_cache", "cache"),
+                ),
             ):
                 for alias in aliases:
                     if alias in validated:
@@ -839,5 +878,29 @@ class WorkerRegistry:
                 )
                 public["source"] = "worker_registry"
                 public["registration_source"] = "http_register"
+                if (
+                    public.get("mobile")
+                    or str(public.get("kind") or "").strip().lower() in {"phone", "unified"}
+                    or str(public.get("platform") or "").strip().lower() in {"android", "ios"}
+                ):
+                    contract = mobile_telemetry.memory_contract(public, now=current)
+                    public["memory_contract"] = dict(contract)
+                    for key in (
+                        "physical_memory",
+                        "system_available_memory",
+                        "worker_rss",
+                        "worker_native_allocations",
+                        "worker_backend_cache",
+                        "allocatable_memory",
+                        "telemetry_quality",
+                        "telemetry_quality_reason",
+                        "allocatable_basis",
+                        "allocatable_basis_source",
+                        "age_s",
+                    ):
+                        public[key] = contract.get(key)
+                    public["observed_at"] = contract.get("observed_at") or public.get("observed_at")
+                    public["memory_observed_at"] = contract.get("observed_at")
+                    public["telemetry_quality"] = contract.get("telemetry_quality")
                 rows.append(public)
             return rows

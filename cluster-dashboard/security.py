@@ -52,6 +52,8 @@ READ_ONLY_API_PATHS = frozenset(
         # state, so LAN viewers may read/preview it.
         "/api/placement/preview",
         "/api/deployments/history",
+        "/api/deployment-history",
+        "/api/deployment-history/export",
     }
 )
 # Query keys that refresh the adaptive layer optimize preview on GET.
@@ -435,6 +437,10 @@ def is_admin_route(path: str, method: str = "GET") -> bool:
         return False
     if verb in {"GET", "HEAD", "OPTIONS"}:
         if route in READ_ONLY_API_PATHS:
+            return False
+        # Deployment-history detail reads are viewer-safe; mutation/clear
+        # remains admin-only (POST) and GET /clear is not allowlisted.
+        if route.startswith("/api/deployment-history/") and route != "/api/deployment-history/clear":
             return False
         if route == "/api/layers/optimize":
             if not query:

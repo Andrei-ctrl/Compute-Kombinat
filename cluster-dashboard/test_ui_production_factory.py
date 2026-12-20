@@ -361,13 +361,18 @@ class UiProductionFactoryContractTests(unittest.TestCase):
         ):
             self.assertIn(f'id="{element_id}"', factory)
         self.assertIn("DEPLOYMENT HISTORY", factory)
+        # New paginated API with a bounded legacy fallback.
+        self.assertIn("/api/deployment-history?limit=25&offset=", self.html)
         self.assertIn("/api/deployments/history?limit=50", self.html)
 
         fetch_history = self._function_body("fetchDeploymentHistory")
-        self.assertIn("fetch('/api/deployments/history?limit=50')", fetch_history)
-        self.assertIn("Array.isArray(data.deployments)", fetch_history)
-        self.assertIn("renderDeploymentHistory(lastState||{},data.deployments)", fetch_history)
+        self.assertIn("/api/deployment-history?limit=25&offset=", fetch_history)
+        self.assertIn("Array.isArray(data.items)", fetch_history)
+        self.assertIn("renderDeploymentHistory(lastState||{})", fetch_history)
         self.assertIn("scheduleDeploymentHistoryPoll()", fetch_history)
+        legacy_history = self._function_body("fetchLegacyDeploymentHistory")
+        self.assertIn("Array.isArray(data.deployments)", legacy_history)
+        self.assertIn("slice(0,25)", legacy_history)
 
         render_history = self._function_body("renderDeploymentHistory")
         for needle in (

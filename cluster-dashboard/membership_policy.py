@@ -867,11 +867,18 @@ def device_lifecycle(
         or obs.get("resource_provenance")
         or ""
     ).strip().lower()
+    telemetry_quality = str(obs.get("telemetry_quality") or "").strip().lower()
+    contract_nested = obs.get("memory_contract")
+    if not telemetry_quality and isinstance(contract_nested, Mapping):
+        telemetry_quality = str(contract_nested.get("telemetry_quality") or "").strip().lower()
     memory_stale = bool(
         _truthy_flag(obs.get("memory_stale"))
         or obs.get("stale") is True
         or "stale" in memory_source
+        or telemetry_quality == "stale"
     )
+    if telemetry_quality == "unavailable":
+        memory_stale = True
     explicit_memory_verified = obs.get("memory_verified")
     if explicit_memory_verified is not None:
         memory_verified = _truthy_flag(explicit_memory_verified) and not memory_stale
@@ -1007,7 +1014,13 @@ def device_lifecycle(
         else:
             add_stage(LIFECYCLE_MEMORY_VERIFIED, True, memory_detail)
     else:
-        if memory_stale:
+        if telemetry_quality == "stale":
+            reason = "stale telemetry: mobile memory telemetry is stale (zero scheduling capacity)"
+            code = mobile_rpc_policy.MOBILE_STALE_TELEMETRY_CODE
+        elif telemetry_quality == "unavailable" and mobile:
+            reason = "unavailable telemetry: mobile allocatable memory telemetry is missing (zero scheduling capacity)"
+            code = mobile_rpc_policy.MOBILE_TELEMETRY_UNAVAILABLE_CODE
+        elif memory_stale:
             reason = "Memory telemetry is stale"
             code = "memory_stale"
         elif available_mib is not None and available_mib <= 0:
@@ -1063,12 +1076,13 @@ def device_lifecycle(
         and not policy_enabled
         and not active_serving_evidence
     ):
+        disabled_code, disabled_reason = mobile_rpc_policy.mobile_placement_disabled_reason()
         add_stage(
             LIFECYCLE_AVAILABLE,
             False,
-            mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON,
-            code=mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE,
-            reason=mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON,
+            disabled_reason or mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON,
+            code=disabled_code or mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE,
+            reason=disabled_reason or mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON,
         )
     else:
         add_stage(

@@ -273,6 +273,11 @@ from watchdog import (  # noqa: E402
 import worker_states  # noqa: E402
 import mobile_qualification  # noqa: E402
 import mobile_rpc_policy  # noqa: E402
+import mobile_policy  # noqa: E402
+import mobile_runtime  # noqa: E402
+import mobile_telemetry  # noqa: E402
+import mobile_worker_profiles  # noqa: E402
+import mobile_canary  # noqa: E402
 from recovery import LOSS_MID_GENERATION  # noqa: E402
 from envfile import env  # noqa: E402
 from layer_split import (  # noqa: E402
@@ -306,6 +311,7 @@ from security import (  # noqa: E402
 )
 import benchmark_runner  # noqa: E402
 import deployment_history  # noqa: E402
+import dashboard_presentation  # noqa: E402
 from inference_canary import run_inference_canary  # noqa: E402
 import load_lifecycle  # noqa: E402
 OLLAMA = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
@@ -1364,9 +1370,10 @@ def launch_rpc_targets(*, scope: str = "all") -> str:
             continue
         kept.append(raw_target)
     if not kept:
+        disabled_code, disabled_reason = mobile_rpc_policy.mobile_placement_disabled_reason()
         raise RuntimeError(
-            f"{mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
-            f"({mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE}): no non-mobile "
+            f"{disabled_reason or mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON} "
+            f"({disabled_code or mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE}): no non-mobile "
             "RPC launch targets remain."
         )
     return ",".join(kept)
@@ -3590,56 +3597,93 @@ def _evaluate_memory_admission_gate(
                 "registry": fresh_registry,
             }
         )
-    basis_row = {
-        "allocatable_mib": allocatable_mib,
-        "free_mib": free_mib,
-        "memory_total_mib": total_mib,
-    }
-    basis_mib, basis_source = mobile_rpc_policy.mobile_memory_basis_mib(
-        basis_row, fallback_free_mib=free_mib
-    )
-    overhead_mib = mobile_rpc_policy.mobile_worker_overhead_mib()
-    overhead_source = mobile_rpc_policy.mobile_worker_overhead_source()
+    from layer_split import COMPUTE_BUFFER_MIB, RPC_OVERHEAD_MIB
+
     safety_reserve_mib = float(_safety_margin_mib("phone"))
-    usable_mib = mobile_rpc_policy.compute_usable_weight_budget_mib(
-        memory_basis_mib=basis_mib,
-        safety_reserve_mib=safety_reserve_mib,
-        kv_reserve_mib=0.0,
+    row: dict = {
+        "endpoint": context.get("endpoint") or device_memory.get("endpoint"),
+        "kind": "phone",
+        "platform": context.get("platform") or "android",
+        "memory_total_mib": total_mib,
+        "memory_available_mib": free_mib,
+        "free_mib": free_mib,
+        "allocatable_mib": allocatable_mib,
+    }
+    # Preserve raw telemetry staleness so stale evidence fails closed.
+    for nested_key in ("mdns", "registry"):
+        if isinstance(context.get(nested_key), Mapping):
+            row[nested_key] = dict(context.get(nested_key) or {})
+    admission = mobile_rpc_policy.mobile_admission_budget(
+        row,
+        kv_mib=0.0,
         compute_buffers_mib=0.0,
         rpc_overhead_mib=0.0,
-        mobile_worker_overhead_mib=overhead_mib,
+        safety_margin_mib=safety_reserve_mib,
     )
+    contract = dict(admission.get("contract") or {})
+    basis_mib = float(admission.get("memory_basis_mib") or 0.0)
+    basis_source = str(admission.get("memory_basis_source") or "")
+    usable_mib = float(admission.get("usable_mib") or 0.0)
+    overhead_mib = float(admission.get("mobile_worker_overhead_mib") or 0.0)
+    overhead_source = str(admission.get("mobile_worker_overhead_source") or "")
+    reserves = dict(admission.get("reserves") or {})
+    telemetry_quality = str(admission.get("telemetry_quality") or "")
     evidence = {
         "memory_basis_mib": round(float(basis_mib), 3),
         "memory_basis_source": basis_source,
         "allocatable_mib": allocatable_mib,
+        "allocatable_memory": admission.get("allocatable_memory"),
         "memory_total_mib": total_mib,
         "memory_available_mib": free_mib,
         "free_mib": free_mib,
+        "physical_memory": admission.get("physical_memory"),
+        "system_available_memory": admission.get("system_available_memory"),
+        "worker_rss": admission.get("worker_rss"),
+        "worker_native_allocations": admission.get("worker_native_allocations"),
+        "worker_backend_cache": admission.get("worker_backend_cache"),
+        "telemetry_quality": telemetry_quality,
+        "telemetry_quality_reason": admission.get("telemetry_quality_reason"),
+        "observed_at": admission.get("observed_at"),
+        "allocatable_basis": admission.get("allocatable_basis"),
         "mobile_worker_overhead_mib": overhead_mib,
+        "peak_worker_overhead_mib": admission.get("peak_worker_overhead_mib"),
+        "overhead_margin_mib": admission.get("overhead_margin_mib"),
+        "mobile_min_reserve_mib": float(reserves.get("mobile_min_reserve_mib") or 0.0),
         "mobile_worker_overhead_source": overhead_source,
+        "overhead_profile_measured": admission.get("profile_measured"),
+        "overhead_profile_device_id": admission.get("profile_device_id"),
+        "overhead_profile_confidence": admission.get("profile_confidence"),
+        "overhead_profile_sample_count": admission.get("profile_sample_count"),
         "safety_reserve_mib": safety_reserve_mib,
         "usable_weight_budget_mib": round(float(usable_mib), 3),
         "reserves": {
+            "peak_worker_overhead_mib": float(reserves.get("peak_worker_overhead_mib") or 0.0),
+            "overhead_margin_mib": float(reserves.get("overhead_margin_mib") or 0.0),
             "safety_reserve_mib": safety_reserve_mib,
             "kv_reserve_mib": 0.0,
             "compute_buffers_mib": 0.0,
             "rpc_overhead_mib": 0.0,
+            "mobile_min_reserve_mib": float(reserves.get("mobile_min_reserve_mib") or 0.0),
             "mobile_worker_overhead_mib": overhead_mib,
         },
+        "contract": contract,
         "policy": mobile_rpc_policy.policy_metadata(),
         "source": basis_source,
     }
-    if basis_mib > 0 and usable_mib > 0:
+    exclusion_code = str(admission.get("excluded_code") or "")
+    if not exclusion_code and basis_mib > 0 and usable_mib > 0:
         gate = _qualification_gate_record(
             mobile_qualification.GATE_MEMORY_ADMISSION,
             "Memory admission",
             status="passed",
             passed=True,
             detail=(
-                f"{basis_mib:.0f} MiB basis ({basis_source}) leaves "
-                f"{usable_mib:.0f} MiB after measured mobile overhead "
-                f"{overhead_mib:.0f} MiB and {safety_reserve_mib:.0f} MiB safety reserve"
+                f"{basis_mib:.0f} MiB basis ({basis_source}, telemetry {telemetry_quality or 'unknown'}) "
+                f"leaves {usable_mib:.0f} MiB after peak mobile overhead "
+                f"{float(admission.get('peak_worker_overhead_mib') or 0):.0f} MiB "
+                f"+ margin {float(admission.get('overhead_margin_mib') or 0):.0f} MiB, "
+                f"min reserve {float(reserves.get('mobile_min_reserve_mib') or 0):.0f} MiB "
+                f"and {safety_reserve_mib:.0f} MiB safety reserve"
             ),
             evidence=evidence,
             observed_at=evaluated_at,
@@ -3652,9 +3696,8 @@ def _evaluate_memory_admission_gate(
             status="failed",
             passed=False,
             detail=(
-                f"No usable mobile memory after overhead/reserve: basis "
-                f"{basis_mib:.0f} MiB, overhead {overhead_mib:.0f} MiB, "
-                f"safety reserve {safety_reserve_mib:.0f} MiB"
+                f"No usable mobile memory after overhead/reserve: "
+                f"{admission.get('excluded_reason') or (f'basis {basis_mib:.0f} MiB, overhead {overhead_mib:.0f} MiB, safety reserve {safety_reserve_mib:.0f} MiB')}"
             ),
             evidence=evidence,
             observed_at=evaluated_at,
@@ -3667,8 +3710,8 @@ def _evaluate_memory_admission_gate(
     }
     if allocatable_mib is not None:
         memory["allocatable_mib"] = allocatable_mib
+    memory["memory_contract"] = contract
     return gate, memory
-
 
 def _qualification_gate_breakdown(gates: list[dict]) -> dict:
     return {
@@ -3745,6 +3788,19 @@ def qualify_mobile_endpoint(
     )
     evidence_input = gate_evidence if isinstance(gate_evidence, Mapping) else evidence
     raw_endpoint, normalized, host, port = _parse_mobile_qualification_endpoint(endpoint)
+    if evidence_input is None or isinstance(evidence_input, Mapping):
+        pending = mobile_qualification.get_pending_gate_evidence(normalized)
+        if isinstance(pending, Mapping) and pending:
+            merged = dict(pending)
+            if isinstance(evidence_input, Mapping):
+                for key, value in evidence_input.items():
+                    if isinstance(value, Mapping) and isinstance(merged.get(key), Mapping):
+                        inner = dict(merged[key])
+                        inner.update(dict(value))
+                        merged[key] = inner
+                    else:
+                        merged[key] = value
+            evidence_input = merged
     context = _mobile_endpoint_context(raw_endpoint, normalized, host, port)
     if not context.get("known"):
         detail = (
@@ -4323,6 +4379,104 @@ def _attach_probe_failure_observation(
         obs["protocol_status"] = "failed"
 
 
+_MOBILE_CONTRACT_ROW_KEYS = (
+    "physical_memory",
+    "system_available_memory",
+    "worker_rss",
+    "worker_native_allocations",
+    "worker_backend_cache",
+    "allocatable_memory",
+    "observed_at",
+    "telemetry_quality",
+    "telemetry_quality_reason",
+    "allocatable_basis",
+    "allocatable_basis_source",
+    "age_s",
+    "reserve_mib",
+)
+
+
+def _apply_contract_to_row(
+    target: dict,
+    contract: Mapping[str, Any],
+    *,
+    allocatable_source_label: str | None = None,
+) -> None:
+    """Attach flattened contract + nested memory_contract without inventing data."""
+    if not isinstance(target, dict) or not isinstance(contract, Mapping):
+        return
+    clean = dict(contract)
+    target["memory_contract"] = clean
+    for key in _MOBILE_CONTRACT_ROW_KEYS:
+        target[key] = clean.get(key)
+    for key in (
+        "physical_memory_mib",
+        "system_available_memory_mib",
+        "worker_rss_mib",
+        "worker_native_allocations_mib",
+        "worker_backend_cache_mib",
+        "allocatable_memory_mib",
+    ):
+        target[key] = clean.get(key)
+    if clean.get("allocatable_memory") is not None:
+        target["allocatable_mib"] = clean.get("allocatable_memory")
+        target["allocatable_mib_source"] = (
+            allocatable_source_label
+            or clean.get("allocatable_basis_source")
+            or "telemetry"
+        )
+        target.setdefault("allocatable_memory_mib", clean.get("allocatable_memory"))
+    if clean.get("reserve_mib") is not None:
+        target["reserve_mib"] = clean.get("reserve_mib")
+    if clean.get("observed_at") and target.get("observed_at") is None:
+        target["observed_at"] = clean.get("observed_at")
+
+
+def _select_mobile_contract(
+    mdns_row: Mapping[str, Any] | None,
+    registry_row: Mapping[str, Any] | None,
+    *,
+    now: float | None = None,
+    extra_rows: list[Mapping[str, Any]] | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Select the freshest live mobile telemetry contract from known sources."""
+    candidates: list[tuple[dict[str, Any], str]] = []
+    if isinstance(registry_row, Mapping):
+        stale = bool(
+            registry_row.get("stale") is True
+            or registry_row.get("metrics_stale") is True
+            or str(registry_row.get("agent_state") or "").lower() in {"offline", "stale"}
+        )
+        if not stale:
+            contract = mobile_telemetry.memory_contract(registry_row, now=now)
+            candidates.append((contract, "worker_registry"))
+    for row in extra_rows or []:
+        if isinstance(row, Mapping):
+            stale = bool(
+                row.get("stale") is True
+                or row.get("metrics_stale") is True
+                or str(row.get("agent_state") or "").lower() in {"offline", "stale"}
+            )
+            if not stale:
+                candidates.append((mobile_telemetry.memory_contract(row, now=now), "worker_registry"))
+    if isinstance(mdns_row, Mapping):
+        contract = mobile_telemetry.memory_contract(mdns_row, now=now)
+        # mDNS rows cached by mdns_services already carry explicit stale/age_s.
+        candidates.append((contract, "mdns"))
+    for contract, source in candidates:
+        if contract.get("telemetry_quality") in {
+            mobile_telemetry.QUALITY_MEASURED,
+            mobile_telemetry.QUALITY_ESTIMATED,
+        } and contract.get("allocatable_memory") is not None:
+            return contract, source
+    for contract, source in candidates:
+        if contract.get("telemetry_quality") == mobile_telemetry.QUALITY_STALE:
+            return contract, source
+    if candidates:
+        return candidates[0][0], candidates[0][1]
+    return mobile_telemetry.memory_contract({}, now=now), "unavailable"
+
+
 def _annotate_rpc_device_qualification(
     rows: list[dict],
     *,
@@ -4454,6 +4608,31 @@ def _annotate_rpc_device_qualification(
                         item["allocatable_mib"] = registry_allocatable
                         item["allocatable_mib_source"] = "worker_registry"
                     break
+            # Propagate the normalized mobile telemetry contract (observed_at,
+            # quality, explicit alloc, RSS/native/cache fields) onto planner and
+            # API rows. Missing values remain null.
+            primary_registry = registry_matches[0] if registry_matches else None
+            contract, contract_source = _select_mobile_contract(
+                mdns_row if isinstance(mdns_row, Mapping) else None,
+                primary_registry,
+            )
+            _apply_contract_to_row(item, contract, allocatable_source_label=contract_source)
+            item["mobile_telemetry_source"] = contract_source
+            if isinstance(mdns_row, dict):
+                item.setdefault("mdns", {
+                    "version": mdns_row.get("version"),
+                    "txt": dict(mdns_row.get("txt") or {}),
+                    "worker_id": mdns_row.get("worker_id"),
+                    "proto": mdns_row.get("proto"),
+                    "engine": mdns_row.get("engine"),
+                    "stale": bool(mdns_row.get("stale")),
+                    "age_s": mdns_row.get("age_s"),
+                    "observed_at": _iso_timestamp(mdns_row.get("last_seen") or mdns_row.get("observed_at")),
+                    "telemetry_quality": contract.get("telemetry_quality"),
+                    "allocatable_mib": contract.get("allocatable_memory"),
+                    "ram_available_mib": mdns_row.get("ram_mb"),
+                    "ram_total_mib": mdns_row.get("total_ram_mb"),
+                })
             if ladder is not None:
                 state = str(ladder.get("state") or "")
                 item["state"] = state
@@ -6017,6 +6196,20 @@ def _preview_merge_obs(target: dict, source: Mapping | None, *, overwrite: bool)
         "ram_free",
         "ram_total",
         "lifecycle_stage",
+        "allocatable_mib",
+        "allocatable_mib_source",
+        "allocatable_memory",
+        "allocatable_memory_mib",
+        "allocatable_basis",
+        "allocatable_basis_source",
+        "physical_memory",
+        "system_available_memory",
+        "worker_rss",
+        "worker_native_allocations",
+        "worker_backend_cache",
+        "telemetry_quality",
+        "telemetry_quality_reason",
+        "observed_at",
     )
     for key in scalar_keys:
         if key not in source:
@@ -6624,6 +6817,23 @@ def _preview_for_state(
                     "memory_total_mib": candidate.get("physical_total_mib"),
                     "memory_available_mib": candidate.get("reported_free_mib"),
                     "memory_source": candidate.get("memory_source"),
+                    "allocatable_mib": candidate.get("allocatable_memory_mib"),
+                    "allocatable_memory": candidate.get("allocatable_memory_mib"),
+                    "allocatable_basis": candidate.get("allocatable_basis"),
+                    "allocatable_basis_source": candidate.get("allocatable_basis_source"),
+                    "physical_memory": candidate.get("physical_memory_mib"),
+                    "system_available_memory": candidate.get("system_available_memory_mib"),
+                    "worker_rss": candidate.get("worker_rss_mib"),
+                    "worker_native_allocations": candidate.get("worker_native_allocations_mib"),
+                    "worker_backend_cache": candidate.get("worker_backend_cache_mib"),
+                    "telemetry_quality": candidate.get("telemetry_quality"),
+                    "telemetry_quality_reason": candidate.get("telemetry_quality_reason"),
+                    "observed_at": candidate.get("memory_observed_at"),
+                    "deficit_mib": candidate.get("deficit_mib"),
+                    "peak_worker_overhead_mib": candidate.get("peak_worker_overhead_mib"),
+                    "overhead_margin_mib": candidate.get("overhead_margin_mib"),
+                    "mobile_min_reserve_mib": candidate.get("mobile_min_reserve_mib"),
+                    "overhead_profile_measured": candidate.get("overhead_profile_measured"),
                 }
                 sources = _preview_sources_for(candidate_row, evidence_index)
                 assessment = _preview_phone_assessment(
@@ -6683,8 +6893,9 @@ def _preview_for_state(
                     # surface an explicit exclusion instead of an "awaiting
                     # qualification" or protocol-mismatch claim.
                     if not mobile_rpc_policy.mobile_rpc_enabled():
-                        reason = mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON
-                        code = mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE
+                        code, reason = mobile_rpc_policy.mobile_placement_disabled_reason()
+                        code = code or mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE
+                        reason = reason or mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON
                         policy_meta = mobile_rpc_policy.policy_metadata()
                         out = {
                             "endpoint": endpoint,
@@ -6706,10 +6917,19 @@ def _preview_for_state(
                             "protocol_observed_at": protocol.get("protocol_observed_at") or protocol.get("observed_at"),
                             "memory_basis_mib": candidate.get("memory_basis_mib"),
                             "memory_basis_source": candidate.get("memory_basis_source"),
+                            "allocatable_memory": candidate.get("allocatable_memory_mib"),
+                            "physical_memory": candidate.get("physical_memory_mib"),
+                            "system_available_memory": candidate.get("system_available_memory_mib"),
+                            "telemetry_quality": candidate.get("telemetry_quality"),
+                            "observed_at": candidate.get("memory_observed_at"),
+                            "usable_mib": candidate.get("allocatable_mib"),
+                            "deficit_mib": candidate.get("deficit_mib"),
                             "mobile_worker_overhead_mib": 0.0,
                             "mobile_worker_overhead_source": policy_meta.get(
                                 "overhead_source"
                             ),
+                            "peak_worker_overhead_mib": candidate.get("peak_worker_overhead_mib"),
+                            "overhead_profile_measured": candidate.get("overhead_profile_measured"),
                         }
                         if detected is not None:
                             out["rpc_protocol"] = detected
@@ -6794,6 +7014,84 @@ def _history_recent(limit: int = 50) -> list[dict]:
         return DEPLOYMENT_HISTORY.recent(limit=limit)
     except Exception:  # noqa: BLE001 - history must never break state rendering
         return []
+
+
+_HISTORY_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,200}$")
+
+
+def _history_filter_params(params: Mapping[str, str]) -> dict:
+    """Extract validated-looking filter values for history list/export."""
+    date = str(params.get("date") or "").strip()
+    date_from = str(params.get("date_from") or "").strip() or date or None
+    date_to = str(params.get("date_to") or "").strip() or date or None
+    model = str(params.get("model") or "").strip() or None
+    status = str(params.get("status") or "").strip() or None
+    return {
+        "model": model,
+        "status": status,
+        "date_from": date_from,
+        "date_to": date_to,
+    }
+
+
+def _deployment_history_list_payload(params: Mapping[str, str]) -> dict:
+    raw_limit = str(params.get("limit", "25") or "25").strip()
+    raw_offset = str(params.get("offset", "0") or "0").strip()
+    try:
+        limit = int(raw_limit)
+        offset = int(raw_offset)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("limit and offset must be integers") from exc
+    if limit < 1:
+        raise ValueError("limit must be at least 1")
+    if offset < 0:
+        raise ValueError("offset must be non-negative")
+    limit = min(100, limit)
+    filters = _history_filter_params(params)
+    result = DEPLOYMENT_HISTORY.query(
+        limit=limit,
+        offset=offset,
+        model=filters["model"],
+        status=filters["status"],
+        date_from=filters["date_from"],
+        date_to=filters["date_to"],
+    )
+    return {
+        "ok": True,
+        "schema_version": 1,
+        "items": [
+            dashboard_presentation.history_summary(record)
+            for record in result.get("items") or []
+        ],
+        "total": int(result.get("total") or 0),
+        "limit": int(result.get("limit") or limit),
+        "offset": int(result.get("offset") or offset),
+        "has_more": bool(result.get("has_more")),
+        "filters": filters,
+    }
+
+
+def _deployment_history_export_payload(params: Mapping[str, str]) -> dict:
+    filters = _history_filter_params(params)
+    records = DEPLOYMENT_HISTORY.export_records(
+        model=filters["model"],
+        status=filters["status"],
+        date_from=filters["date_from"],
+        date_to=filters["date_to"],
+    )
+    return dashboard_presentation.history_export_payload(records, filters=filters)
+
+
+def _deployment_history_detail_id(path: str) -> str | None:
+    prefix = "/api/deployment-history/"
+    if not path.startswith(prefix):
+        return None
+    raw = urllib.parse.unquote(path[len(prefix):])
+    if not raw or "/" in raw or "\\" in raw or ".." in raw or "\x00" in raw:
+        return None
+    if not _HISTORY_ID_RE.fullmatch(raw):
+        return None
+    return raw
 
 
 def _history_start(
@@ -7539,6 +7837,15 @@ def _device_state_inventory(item: Mapping) -> list[dict]:
             "memory_source": device.get("memory_source") or item.get("memory_source"),
             "allocatable_mib": device.get("allocatable_mib"),
             "allocatable_mib_source": device.get("allocatable_mib_source"),
+            "allocatable_memory": device.get("allocatable_memory") or item.get("allocatable_memory"),
+            "physical_memory": device.get("physical_memory") or item.get("physical_memory"),
+            "system_available_memory": device.get("system_available_memory") or item.get("system_available_memory"),
+            "worker_rss": device.get("worker_rss") or item.get("worker_rss"),
+            "worker_native_allocations": device.get("worker_native_allocations") or item.get("worker_native_allocations"),
+            "worker_backend_cache": device.get("worker_backend_cache") or item.get("worker_backend_cache"),
+            "telemetry_quality": device.get("telemetry_quality") or item.get("telemetry_quality"),
+            "observed_at": device.get("observed_at") or item.get("observed_at"),
+            "memory_contract": device.get("memory_contract") or item.get("memory_contract"),
         }
         out.append(summary)
     return out
@@ -7640,6 +7947,30 @@ def mdns_services(force: bool = False) -> list[dict]:
                 key = _mdns_key(row)
                 if not key:
                     continue
+                # Deduplicate repeated discovery advertisements for the same
+                # worker identity or same ip:port, preserving freshest fields.
+                endpoint_key = ""
+                if row.get("ip"):
+                    endpoint_key = f"{row.get('ip')}:{row.get('port') or ''}"
+                duplicate_key = None
+                for existing_key, existing_row in existing.items():
+                    if existing_key == key:
+                        duplicate_key = existing_key
+                        break
+                    if endpoint_key and existing_row.get("ip") and (
+                        f"{existing_row.get('ip')}:{existing_row.get('port') or ''}"
+                        == endpoint_key
+                    ):
+                        duplicate_key = existing_key
+                        break
+                if duplicate_key is not None and duplicate_key != key:
+                    base = existing.pop(duplicate_key)
+                    if duplicate_key in last_seen:
+                        last_seen[key] = max(
+                            float(last_seen.get(key) or 0.0),
+                            float(last_seen.pop(duplicate_key) or 0.0),
+                        )
+                    existing[key] = {**dict(base), **dict(row)}
                 last_seen[key] = now
                 merged = dict(existing.get(key) or {})
                 merged.update(row)
@@ -7747,6 +8078,8 @@ def _hydrated_mdns_worker_rows(registered_rows: list[dict], *, now: float | None
             if parsed:
                 registered_hosts.add(parsed[0].strip("[]").lower())
     hydrated: list[dict] = []
+    seen_hydrated_ids: set[str] = set()
+    seen_hydrated_endpoints: set[str] = set()
     for row in mdns_rows:
         if not isinstance(row, Mapping) or row.get("stale") is True:
             continue
@@ -7853,6 +8186,23 @@ def _hydrated_mdns_worker_rows(registered_rows: list[dict], *, now: float | None
                 "stale": False,
             },
         }
+        contract, contract_source = _select_mobile_contract(row, None, now=current)
+        _apply_contract_to_row(public, contract, allocatable_source_label="mdns")
+        public["mobile_telemetry_source"] = contract_source
+        public["observed_at"] = public.get("observed_at") or contract.get("observed_at")
+        public["telemetry_quality"] = contract.get("telemetry_quality")
+        public["memory_contract"] = dict(contract)
+        # Never emit duplicate hydrated rows for the same identity or endpoint.
+        identity = str(public.get("device_id") or "").strip().lower()
+        endpoint_key = _normalized_endpoint(endpoint or "")
+        if (identity and identity in seen_hydrated_ids) or (
+            endpoint_key and endpoint_key in seen_hydrated_endpoints
+        ):
+            continue
+        if identity:
+            seen_hydrated_ids.add(identity)
+        if endpoint_key:
+            seen_hydrated_endpoints.add(endpoint_key)
         hydrated.append(public)
     return hydrated
 
@@ -7864,8 +8214,71 @@ def _worker_registry_view(*, now: float | None = None) -> list[dict]:
         if isinstance(row, dict):
             row.pop("registration_token", None)
             row.pop("token_hash", None)
+            if mobile_rpc_policy.is_mobile_row(row) and not isinstance(row.get("memory_contract"), Mapping):
+                contract, contract_source = _select_mobile_contract(None, row, now=current)
+                _apply_contract_to_row(
+                    row, contract, allocatable_source_label="worker_registry"
+                )
+                row["mobile_telemetry_source"] = contract_source
+                row["telemetry_quality"] = contract.get("telemetry_quality")
+                row["memory_contract"] = dict(contract)
     hydrated = _hydrated_mdns_worker_rows(rows, now=current)
-    return rows + hydrated
+    combined = rows + hydrated
+    try:
+        monitor_snapshot = mobile_runtime.runtime_snapshot(now=current)
+    except Exception:  # noqa: BLE001
+        monitor_snapshot = {}
+    monitor_endpoints = (
+        monitor_snapshot.get("endpoints")
+        if isinstance(monitor_snapshot, Mapping)
+        else {}
+    ) or {}
+    for row in combined:
+        if not isinstance(row, dict):
+            continue
+        if not (
+            mobile_rpc_policy.is_mobile_row(row)
+            or str(row.get("kind") or "").strip().lower() in {"phone", "unified"}
+        ):
+            continue
+        endpoints = _registry_row_endpoints(row)
+        endpoint_key = _normalized_endpoint(endpoints[0]) if endpoints else ""
+        entry = monitor_endpoints.get(endpoint_key) if endpoint_key else None
+        stage = ""
+        if isinstance(entry, Mapping):
+            entry_state = str(entry.get("state") or entry.get("stage") or "")
+            if entry_state in {
+                mobile_runtime.STAGE_PLANNED,
+                mobile_runtime.STAGE_SERVING,
+                mobile_runtime.STAGE_FAILED,
+                mobile_runtime.STAGE_DRAINED,
+                mobile_runtime.STAGE_QUARANTINED,
+            }:
+                stage = entry_state
+        if not stage:
+            quality = str(row.get("telemetry_quality") or "").strip().lower()
+            fresh_telemetry = quality in {"measured", "estimated"} and row.get("allocatable_memory") is not None
+            qualified = bool(row.get("qualified")) or bool(
+                row.get("inference_member")
+            ) or str(row.get("qualification_state") or "").strip().lower() in {
+                "inferencequalified",
+                "activeworker",
+            }
+            if qualified:
+                stage = mobile_runtime.STAGE_RPC_QUALIFIED
+            elif fresh_telemetry:
+                stage = mobile_runtime.STAGE_TELEMETRY_READY
+            else:
+                stage = mobile_runtime.STAGE_DISCOVERED
+        row["placement_stage"] = stage
+        row["mobile_placement_stage"] = stage
+        if isinstance(entry, Mapping):
+            row["runtime_monitor"] = dict(entry)
+            row["excluded_reason"] = entry.get("reason") if entry.get("unavailable") else row.get("excluded_reason")
+            row["exclusion_code"] = entry.get("code") if entry.get("unavailable") else row.get("exclusion_code")
+            row["drained"] = bool(entry.get("drained"))
+            row["quarantined"] = bool(entry.get("quarantined"))
+    return combined
 
 
 def _fresh_registry_row_for_peer(peer: dict, rows: list[dict], mdns: dict | None = None) -> dict | None:
@@ -7903,6 +8316,50 @@ def _fresh_registry_row_for_peer(peer: dict, rows: list[dict], mdns: dict | None
     return None
 
 
+def _auto_recover_quarantined_mobile_workers(rows: list[dict]) -> None:
+    """Re-qualify quarantined phones only after fresh telemetry + fresh gates.
+
+    Runtime monitor recovery already requires a fresh observation after the
+    failure.  Persisted qualification gates (canary + latency) must still be
+    valid and fresh; otherwise the worker remains quarantined for operator
+    requalification.
+    """
+    try:
+        snapshot = mobile_runtime.runtime_snapshot()
+    except Exception:  # noqa: BLE001
+        return
+    recovered: set[str] = set()
+    for entry in snapshot.get("devices") or []:
+        if not isinstance(entry, Mapping):
+            continue
+        endpoint = str(entry.get("endpoint") or "")
+        if not endpoint or not entry.get("recovered_at"):
+            continue
+        if str(entry.get("state") or "") != mobile_runtime.STAGE_TELEMETRY_READY:
+            continue
+        if not worker_states.is_quarantined(endpoint):
+            recovered.add(endpoint)
+            continue
+        record = mobile_qualification.get_qualification(endpoint)
+        check = mobile_canary.qualification_gates_fresh(record)
+        if not check.get("ok"):
+            continue
+        try:
+            mobile_qualification.apply_record_to_worker_states(
+                record or {},
+                worker_states_module=worker_states,
+                requalify=True,
+            )
+            recovered.add(endpoint)
+        except (ValueError, RuntimeError):
+            continue
+    if recovered:
+        try:
+            _clear_rpc_probe_failures(sorted(recovered))
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _apply_mobile_telemetry(
     item: dict,
     peer: dict,
@@ -7913,20 +8370,27 @@ def _apply_mobile_telemetry(
 
     Mobile RPC discovery is deliberately not used for phone memory; these
     values come from the worker's own OS-advertised telemetry. Missing values
-    stay null rather than being estimated.
+    stay null rather than being estimated.  The normalized memory contract
+    records explicit ``alloc`` measurements vs raw available RAM estimates,
+    observation timestamp and ``telemetry_quality`` (measured/estimated/stale/
+    unavailable).  Stale/unavailable telemetry has zero scheduling capacity in
+    the planner and memory admission.
     """
     item_mdns: dict = {}
+    mdns_row: dict | None = None
+    mdns_stale = False
     if isinstance(mdns, dict):
+        mdns_row = dict(mdns)
         ram_mb = mdns.get("ram_mb")
         total_mb = mdns.get("total_ram_mb")
-        stale = bool(mdns.get("stale"))
+        mdns_stale = bool(mdns.get("stale"))
         if isinstance(ram_mb, (int, float)) and ram_mb > 0:
             item["ram_free"] = int(ram_mb) * 1024 * 1024
-            item["ram_free_source"] = "mdns_stale" if stale else "mdns_txt"
-            item["memory_source"] = "mdns_stale" if stale else "mdns_available"
+            item["ram_free_source"] = "mdns_stale" if mdns_stale else "mdns_txt"
+            item["memory_source"] = "mdns_stale" if mdns_stale else "mdns_available"
         if isinstance(total_mb, (int, float)) and total_mb > 0:
             item["ram_total"] = int(total_mb) * 1024 * 1024
-            item["ram_total_source"] = "mdns_stale" if stale else "mdns_txt"
+            item["ram_total_source"] = "mdns_stale" if mdns_stale else "mdns_txt"
         mdns_allocatable = mobile_rpc_policy.explicit_allocatable_mib(mdns)
         if mdns_allocatable is not None:
             item["allocatable_mib"] = mdns_allocatable
@@ -7944,7 +8408,11 @@ def _apply_mobile_telemetry(
             "bandwidth_gbps": mdns.get("bandwidth_gbps"),
             "ram_available_mib": ram_mb,
             "ram_total_mib": total_mb,
-            "stale": stale,
+            "reserve_mib": mdns.get("reserve_mib"),
+            "rss_mib": mdns.get("rss_mib"),
+            "native_allocations_mib": mdns.get("native_allocations_mib"),
+            "backend_cache_mib": mdns.get("backend_cache_mib"),
+            "stale": mdns_stale,
             "age_s": mdns.get("age_s"),
             "observed_at": _iso_timestamp(mdns.get("last_seen") or mdns.get("observed_at")),
             "source": "mdns",
@@ -7992,14 +8460,43 @@ def _apply_mobile_telemetry(
             "endpoints": dict(row.get("endpoints") or {}) if isinstance(row.get("endpoints"), Mapping) else {},
             "transport": row.get("transport"),
             "endpoint_transports": dict(row.get("endpoint_transports") or {}) if isinstance(row.get("endpoint_transports"), Mapping) else {},
-            "observed_at": _iso_timestamp(row.get("observed_at") or row.get("last_heartbeat_at")),
+            "observed_at": _iso_timestamp(row.get("observed_at") or row.get("last_heartbeat_at") or row.get("metrics_observed_at")),
+            "metrics_observed_at": row.get("metrics_observed_at"),
+            "last_heartbeat_at": row.get("last_heartbeat_at"),
             "source": "worker_registry",
         }
         if registry_allocatable is not None:
             item_mdns["registry"]["allocatable_mib"] = registry_allocatable
+        for key in (
+            "reserve_mib",
+            "rss_mib",
+            "native_allocations_mib",
+            "backend_cache_mib",
+            "allocatable_mib",
+            "memory_total_mib",
+            "memory_available_mib",
+        ):
+            if row.get(key) is not None:
+                item_mdns["registry"][key] = row.get(key)
+    # Normalize the memory contract from the freshest live source (fresh
+    # worker registry > fresh mDNS; stale sources are reported as stale with
+    # zero scheduling capacity).
+    contract, contract_source = _select_mobile_contract(
+        mdns_row,
+        row,
+    )
+    _apply_contract_to_row(item, contract, allocatable_source_label=contract_source)
+    item["mobile_telemetry_source"] = contract_source
     if item_mdns:
+        item_mdns["telemetry_quality"] = contract.get("telemetry_quality")
+        item_mdns["observed_at"] = contract.get("observed_at") or item_mdns.get("observed_at")
+        if contract.get("allocatable_memory") is not None:
+            item_mdns["allocatable_mib"] = contract.get("allocatable_memory")
+        item_mdns["memory_contract"] = {
+            key: contract.get(key)
+            for key in _MOBILE_CONTRACT_ROW_KEYS
+        }
         item["mdns"] = item_mdns
-
 
 def _devices_for_ip(by_endpoint: dict[str, list[dict]], ip: str) -> list[dict]:
     return [
@@ -8763,6 +9260,11 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         for row in (refresh_rpc(scope=refresh_scope, llama=llama) or [])
         if isinstance(row, dict)
     ]
+    initial_probed_rpc_endpoints = {
+        _normalized_endpoint(str(row.get("endpoint") or ""))
+        for row in rpc
+        if isinstance(row, dict) and row.get("endpoint")
+    }
     active_selected_rows = _active_selected_device_rows(active_ctx)
     for row in rpc:
         endpoint = row.get("endpoint")
@@ -8896,6 +9398,65 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         active=bool(active_ctx.get("active")),
     )
     placement_excluded_devices = _placement_excluded_rows(llama, rpc)
+    try:
+        mobile_runtime.evaluate_rows(
+            rpc,
+            active_endpoints=set(active_ctx.get("endpoints") or []),
+            active_placement=bool(active_ctx.get("active")),
+            phase="serving" if active_ctx.get("active") else "monitoring",
+        )
+        _auto_recover_quarantined_mobile_workers(rpc)
+        if active_ctx.get("active"):
+            monitor_now = mobile_runtime.runtime_snapshot()
+            for entry in monitor_now.get("devices") or []:
+                if not isinstance(entry, Mapping):
+                    continue
+                ep_norm = _normalized_endpoint(str(entry.get("endpoint") or ""))
+                if not ep_norm:
+                    continue
+                if str(entry.get("state") or "") not in {
+                    mobile_runtime.STAGE_PLANNED,
+                    mobile_runtime.STAGE_SERVING,
+                }:
+                    continue
+                if ep_norm in {_normalized_endpoint(str(e)) for e in active_ctx.get("endpoints") or []} and ep_norm not in initial_probed_rpc_endpoints:
+                    mobile_runtime.mark_drained(
+                        ep_norm,
+                        reason=(
+                            "mobile worker disconnected from active placement "
+                            "(missing from fresh RPC probe); fresh evidence required"
+                        ),
+                        code="worker_disconnected",
+                        phase="serving",
+                    )
+        if active_ctx.get("active") and rpc_probe_failures:
+            failure_keys = {
+                _normalized_endpoint(str(key))
+                for key in (rpc_probe_failures or {})
+                if str(key or "").strip()
+            }
+            for active_ep in active_ctx.get("endpoints") or []:
+                norm = _normalized_endpoint(str(active_ep))
+                if not norm or norm not in failure_keys:
+                    continue
+                source_row = next(
+                    (
+                        row
+                        for row in rpc
+                        if _normalized_endpoint(str(row.get("endpoint") or "")) == norm
+                        and mobile_rpc_policy.is_mobile_row(row)
+                    ),
+                    None,
+                )
+                if source_row is not None:
+                    mobile_runtime.mark_drained(
+                        norm,
+                        reason="worker handshake/TCP probe failed during active placement",
+                        code="worker_handshake_failed",
+                        phase="serving",
+                    )
+    except Exception:  # noqa: BLE001 - monitor must never break state
+        pass
 
     fresh_probe_rows = [
         row for row in rpc if row.get("observation_source") == "rpc_probe"
@@ -9813,6 +10374,14 @@ def build_state(*, refresh_scope: str = "all") -> dict:
             "offline": device_state_name == "offline",
             "memory_source": item.get("memory_source"),
             "resource_provenance": item.get("resource_provenance"),
+            "telemetry_quality": item.get("telemetry_quality"),
+            "observed_at": item.get("observed_at"),
+            "allocatable_memory": item.get("allocatable_memory"),
+            "physical_memory": item.get("physical_memory"),
+            "system_available_memory": item.get("system_available_memory"),
+            "worker_rss": item.get("worker_rss"),
+            "worker_native_allocations": item.get("worker_native_allocations"),
+            "worker_backend_cache": item.get("worker_backend_cache"),
             "lifecycle_stage": lifecycle.get("lifecycle_stage"),
             "qualified": lifecycle.get("qualified"),
             "participation": lifecycle.get("participation"),
@@ -9883,6 +10452,23 @@ def build_state(*, refresh_scope: str = "all") -> dict:
                     unified["allocatable_mib_source"] = item.get("allocatable_mib_source")
             if item.get("resource_observed_at") and not unified.get("observed_at"):
                 unified["observed_at"] = item.get("resource_observed_at")
+            if isinstance(item.get("memory_contract"), Mapping):
+                unified["memory_contract"] = dict(item.get("memory_contract") or {})
+            for contract_key in _MOBILE_CONTRACT_ROW_KEYS + (
+                "physical_memory_mib",
+                "system_available_memory_mib",
+                "worker_rss_mib",
+                "worker_native_allocations_mib",
+                "worker_backend_cache_mib",
+                "allocatable_memory_mib",
+            ):
+                if item.get(contract_key) is not None:
+                    unified[contract_key] = item.get(contract_key)
+            if item.get("telemetry_quality") is not None:
+                unified["telemetry_quality"] = item.get("telemetry_quality")
+            if item.get("observed_at") is not None and unified.get("observed_at") is None:
+                unified["observed_at"] = item.get("observed_at")
+            item["telemetry_quality"] = item.get("telemetry_quality")
             item["devices"] = [unified]
             if item.get("worker") == "up":
                 item["gpus"] = [{
@@ -10163,7 +10749,7 @@ def build_state(*, refresh_scope: str = "all") -> dict:
             for row in rpc
         ],
     }
-    return {
+    result = {
         "updated": time.strftime("%H:%M:%S"),
         "memory_observed_at": memory_observed_at,
         "device_state": device_state_projection,
@@ -10190,6 +10776,12 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         "excluded_devices": excluded_devices,
         "schedule_plan": schedule_plan,
         "placement_preview": placement_preview,
+        "mobile_policy": mobile_policy.policy_metadata(),
+        "mobile_runtime_monitor": mobile_runtime.runtime_snapshot(),
+        "mobile_worker_profiles": {
+            **mobile_worker_profiles.profiles_api_payload(),
+            "overhead_margin_mib": mobile_rpc_policy.mobile_overhead_margin_mib(),
+        },
         "rpc": rpc,
         "mdns_services": mdns_rows,
         "workers_status": workers_status,
@@ -10212,6 +10804,8 @@ def build_state(*, refresh_scope: str = "all") -> dict:
         "scan_message": scan_message_text,
         "error": None if srv.get("ok") or srv.get("total") or server_rpc else srv.get("error"),
     }
+    result["operations"] = dashboard_presentation.build_operations(result)
+    return result
 
 def _past_deadline(deadline: float) -> None:
     if time.monotonic() > deadline:
@@ -11424,6 +12018,14 @@ def _clear_runtime_failure_evidence(*, clear_placement: bool = True, endpoints: 
             _cache["state"] = scrubbed
     if clear_placement:
         _clear_cached_runtime_placement_evidence()
+        # Failed deployments invalidate the previously cached plan so the UI
+        # cannot present stale placement as current.
+        with _lock:
+            _cache["schedule_plan"] = None
+            if isinstance(_cache.get("state"), dict):
+                _cache["state"] = dict(_cache["state"])
+                _cache["state"]["schedule_plan"] = None
+                _cache["state"]["placement_preview"] = None
     _invalidate_state_cache()
 
 
@@ -11522,6 +12124,7 @@ def run_job(
                 "stage_observer": _update_job_stage,
                 "cancel_check": CANCEL_LOAD.is_set,
                 "canary_runner": run_inference_canary,
+                "mobile_canary_runner": mobile_canary.run_mobile_model_canary,
                 "deployment_id": active_request_id,
                 "coordinator_memory": _current_coordinator_memory(),
             }
@@ -11538,6 +12141,7 @@ def run_job(
                     "stage_observer",
                     "cancel_check",
                     "canary_runner",
+                    "mobile_canary_runner",
                     "deployment_id",
                     "coordinator_memory",
                 )
@@ -11619,6 +12223,13 @@ def run_job(
                         actual_layers = rows
             success_diag = _load_diagnostics_for_history(active_request_id)
             success_extra: dict = {}
+            if isinstance(status_snapshot, Mapping):
+                log_tail = status_snapshot.get("log_tail")
+                allocation_log = status_snapshot.get("allocation_log")
+                if isinstance(log_tail, list) and log_tail:
+                    success_extra["log_tail"] = list(log_tail)
+                if isinstance(allocation_log, list) and allocation_log:
+                    success_extra["allocation_log"] = list(allocation_log)
             if success_diag.get("attempts") and any(
                 item.get("status") in {"failed", "cancelled"}
                 for item in success_diag["attempts"]
@@ -12224,6 +12835,108 @@ class Handler(BaseHTTPRequestHandler):
                 "application/json",
             )
             return
+        if path == "/api/deployment-history":
+            params = _query_params(self.path)
+            try:
+                payload = _deployment_history_list_payload(params)
+            except ValueError as exc:
+                self._send(400, {"ok": False, "error": str(exc)}, "application/json")
+                return
+            except Exception as exc:  # noqa: BLE001 - history reads should degrade cleanly
+                self._send(500, {"ok": False, "error": str(exc)}, "application/json")
+                return
+            self._send(200, payload, "application/json")
+            return
+        if path == "/api/deployment-history/export":
+            params = _query_params(self.path)
+            try:
+                payload = _deployment_history_export_payload(params)
+            except ValueError as exc:
+                self._send(400, {"ok": False, "error": str(exc)}, "application/json")
+                return
+            except Exception as exc:  # noqa: BLE001
+                self._send(500, {"ok": False, "error": str(exc)}, "application/json")
+                return
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            filename = f"deployment-history-{stamp}.json"
+            self._send(
+                200,
+                payload,
+                "application/json; charset=utf-8",
+                {"Content-Disposition": f'attachment; filename="{filename}"'},
+            )
+            return
+        if path.startswith("/api/deployment-history/"):
+            request_id = _deployment_history_detail_id(path)
+            if request_id is None:
+                self._send(400, {"ok": False, "error": "invalid deployment id"}, "application/json")
+                return
+            record = DEPLOYMENT_HISTORY.get(request_id)
+            if record is None:
+                self._send(404, {"ok": False, "error": "deployment not found"}, "application/json")
+                return
+            detail = dashboard_presentation.history_detail(record)
+            payload = {"ok": True, "schema_version": 1, "item": detail}
+            for key, value in detail.items():
+                payload.setdefault(key, value)
+            self._send(200, payload, "application/json")
+            return
+        if path == "/api/mobile/policy":
+            payload = mobile_policy.settings_api_payload()
+            payload.update(
+                {
+                    "effective_policy": mobile_rpc_policy.policy_metadata(),
+                    "runtime_monitor": mobile_runtime.runtime_snapshot(),
+                }
+            )
+            self._send(200, payload, "application/json")
+            return
+        if path in ("/api/mobile/status", "/api/mobile/runtime"):
+            policy_payload = mobile_policy.settings_api_payload()
+            policy_payload.update(
+                {
+                    "schema_version": 1,
+                    "ok": True,
+                    "policy": policy_payload.get("settings"),
+                    "settings": policy_payload.get("settings"),
+                    "effective_policy": mobile_rpc_policy.policy_metadata(),
+                    "runtime_monitor": mobile_runtime.runtime_snapshot(),
+                    "monitor": mobile_runtime.runtime_snapshot(),
+                    "worker_profiles": {
+                        **mobile_worker_profiles.profiles_api_payload(),
+                        "overhead_margin_mib": mobile_rpc_policy.mobile_overhead_margin_mib(),
+                    },
+                }
+            )
+            self._send(200, policy_payload, "application/json")
+            return
+        if path in ("/api/workers/mobile-profiles", "/api/mobile/profiles"):
+            payload = mobile_worker_profiles.profiles_api_payload()
+            payload["overhead_margin_mib"] = mobile_rpc_policy.mobile_overhead_margin_mib()
+            payload["policy"] = mobile_policy.settings_api_payload()
+            effective_devices: list[dict] = []
+            try:
+                worker_rows = _worker_registry_view()
+            except Exception:  # noqa: BLE001
+                worker_rows = []
+            for row in worker_rows:
+                if not isinstance(row, Mapping) or not mobile_rpc_policy.is_mobile_row(row):
+                    continue
+                effective = mobile_worker_profiles.effective_worker_overhead(
+                    row,
+                    overhead_margin_mib=mobile_rpc_policy.mobile_overhead_margin_mib(),
+                )
+                effective_devices.append(
+                    {
+                        "device_id": row.get("device_id") or row.get("worker_id"),
+                        "endpoint": _registry_row_endpoints(row)[0] if _registry_row_endpoints(row) else None,
+                        "effective": effective,
+                    }
+                )
+            payload["effective_devices"] = effective_devices
+            payload["defaults"] = mobile_worker_profiles.profiles_api_payload().get("default_profile")
+            self._send(200, payload, "application/json")
+            return
         if path == "/api/workers/qualifications":
             store = mobile_qualification.load_store()
             records = {}
@@ -12311,6 +13024,10 @@ class Handler(BaseHTTPRequestHandler):
                 state["backend_info"] = backend_info_payload()
                 state["auth"] = _auth_status(headers, client_ip)
                 state["deployment_history"] = _history_recent(50)
+                # Always derive the compact Operations presentation from the
+                # final response state (including latest history) so existing
+                # raw state keys remain unchanged for older clients.
+                state["operations"] = dashboard_presentation.build_operations(state)
                 self._send(200, state, "application/json")
             except Exception as exc:  # noqa: BLE001
                 self._send(500, {"error": str(exc)}, "application/json")
@@ -12501,9 +13218,124 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send(401, {"error": "dashboard authorization required"}, "application/json")
             return
+        if self.path.split("?", 1)[0] == "/api/deployment-history/clear":
+            try:
+                result = DEPLOYMENT_HISTORY.clear()
+                cleared = int(result.get("cleared") or 0)
+                remaining = int(result.get("remaining") or 0)
+            except Exception as exc:  # noqa: BLE001 - write failure must be explicit
+                self._send(500, {"ok": False, "error": str(exc)}, "application/json")
+                return
+            self._send(
+                200,
+                {
+                    "ok": True,
+                    "schema_version": 1,
+                    "cleared": cleared,
+                    "remaining": remaining,
+                    "message": f"Cleared {cleared} deployment history record(s).",
+                },
+                "application/json",
+            )
+            return
         if self.path.split("?", 1)[0] == "/api/workers/qualify":
             status_code, payload = mobile_qualification_post_response(data)
             self._send(status_code, payload, "application/json")
+            return
+        route_path = self.path.split("?", 1)[0]
+        if route_path in ("/api/workers/qualification-evidence", "/api/mobile/qualification-evidence"):
+            raw_endpoint = data.get("endpoint")
+            evidence = data.get("evidence")
+            if not isinstance(evidence, Mapping):
+                evidence = {
+                    key: data.get(key)
+                    for key in (
+                        "canary",
+                        "small_model_canary",
+                        "canary_evidence",
+                        "latency",
+                        "latency_bandwidth",
+                        "bandwidth",
+                    )
+                    if data.get(key) is not None
+                }
+            try:
+                record, ok = mobile_qualification.record_gate_evidence(
+                    raw_endpoint, evidence
+                )
+            except (ValueError, TypeError) as exc:
+                self._send(400, {"ok": False, "error": str(exc)}, "application/json")
+                return
+            _invalidate_state_cache()
+            self._send(
+                200,
+                {
+                    "ok": bool(ok),
+                    "persisted": bool(ok),
+                    "endpoint": mobile_qualification.normalize_endpoint(raw_endpoint),
+                    "pending_gate_evidence": record.get("pending_gate_evidence"),
+                    "note": (
+                        "Raw canary/latency evidence stored; POST /api/workers/qualify "
+                        "still probes the endpoint and validates all gates."
+                    ),
+                },
+                "application/json",
+            )
+            return
+        if route_path == "/api/mobile/policy":
+            if isinstance(data.get("settings"), Mapping):
+                updates = data.get("settings")
+            else:
+                wrapper_keys = {"ok", "policy", "fingerprint", "effective_policy", "runtime_monitor"}
+                updates = {
+                    key: value
+                    for key, value in data.items()
+                    if key not in wrapper_keys
+                }
+            try:
+                settings, ok = mobile_policy.update_policy_settings(updates)
+            except (ValueError, TypeError) as exc:
+                self._send(400, {"ok": False, "error": str(exc)}, "application/json")
+                return
+            with _lock:
+                _cache["schedule_plan"] = None
+            _invalidate_state_cache()
+            payload = mobile_policy.settings_api_payload()
+            payload.update(
+                {
+                    "ok": bool(ok),
+                    "persisted": bool(ok),
+                    "updated": sorted(updates.keys()),
+                    "effective_policy": mobile_rpc_policy.policy_metadata(),
+                    "runtime_monitor": mobile_runtime.runtime_snapshot(),
+                    "fingerprint": mobile_policy.policy_fingerprint(),
+                }
+            )
+            self._send(200, payload, "application/json")
+            return
+        if route_path in ("/api/workers/mobile-profiles", "/api/mobile/profiles"):
+            profile_payload = (
+                data.get("profile") if isinstance(data.get("profile"), Mapping) else data
+            )
+            try:
+                profile, ok = mobile_worker_profiles.upsert_profile(profile_payload)
+            except (ValueError, TypeError) as exc:
+                self._send(400, {"ok": False, "error": str(exc)}, "application/json")
+                return
+            with _lock:
+                _cache["schedule_plan"] = None
+            _invalidate_state_cache()
+            payload = mobile_worker_profiles.profiles_api_payload()
+            payload.update(
+                {
+                    "ok": bool(ok),
+                    "persisted": bool(ok),
+                    "profile": profile,
+                    "recorded": profile,
+                    "effective_policy": mobile_rpc_policy.policy_metadata(),
+                }
+            )
+            self._send(200 if ok else 500, payload, "application/json")
             return
         if self.path.startswith("/api/v1/workers/"):
             self._worker_route(data)

@@ -13,10 +13,11 @@ import json
 import logging
 import math
 import os
+import re
 import sqlite3
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -251,6 +252,30 @@ def _parse_extra_json(raw: Any) -> dict[str, Any]:
             raise ValueError("extra_json must decode to a JSON object")
         return dict(_json_safe(dict(parsed)))
     raise ValueError("extra_json must be a JSON object or JSON string")
+
+
+def _parse_filter_bound(value: Any, *, end: bool = False) -> str | None:
+    """Validate/convert a history date filter into an ISO-8601 UTC bound.
+
+    Accepts ``YYYY-MM-DD`` dates (expanded to start/end of that UTC day) or
+    full ISO-8601 / epoch values via :func:`_coerce_timestamp`.  Invalid input
+    raises ``ValueError`` so HTTP handlers can return a clear 400 response.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("date filter must not be a boolean")
+    text = str(value).strip()
+    if not text:
+        return None
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        try:
+            date.fromisoformat(text)
+        except ValueError as exc:
+            raise ValueError(f"invalid date filter: {value!r}") from exc
+        suffix = "23:59:59.999999" if end else "00:00:00.000000"
+        return f"{text}T{suffix}Z"
+    return _coerce_timestamp(text)
 
 
 class DeploymentHistory:
@@ -768,6 +793,171 @@ class DeploymentHistory:
             except Exception as exc:  # noqa: BLE001 - reads degrade gracefully
                 logger.warning("deployment history recent failed: %s", exc)
                 return []
+
+    def query(
+        self,
+        *,
+        limit: int = 25,
+        offset: int = 0,
+        model: str | None = None,
+        status: str | None = None,
+        date_from: Any = None,
+        date_to: Any = None,
+    ) -> dict[str, Any]:
+        """Return one filtered, newest-first page of full records.
+
+        Validation errors raise ``ValueError``; SQLite/path failures degrade to
+        an empty page (matching :meth:`recent`/`get`) so state reads never crash.
+        """
+        try:
+            limit_value = int(limit)
+            offset_value = int(offset)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("limit and offset must be integers") from exc
+        if limit_value < 1:
+            raise ValueError("limit must be at least 1")
+        if offset_value < 0:
+            raise ValueError("offset must be non-negative")
+        limit_value = min(100, limit_value)
+        model_text = None if model is None else str(model).strip()
+        status_text = None if status is None else str(status).strip()
+        if model_text == "":
+            model_text = None
+        if status_text == "":
+            status_text = None
+        date_from_iso = _parse_filter_bound(date_from, end=False)
+        date_to_iso = _parse_filter_bound(date_to, end=True)
+        if date_from_iso and date_to_iso and date_from_iso > date_to_iso:
+            raise ValueError("date_from must not be after date_to")
+        where: list[str] = []
+        params: list[Any] = []
+        if model_text is not None:
+            where.append("LOWER(COALESCE(model, '')) = LOWER(?)")
+            params.append(model_text)
+        if status_text is not None:
+            where.append("LOWER(COALESCE(status, '')) = LOWER(?)")
+            params.append(status_text)
+        if date_from_iso is not None:
+            where.append("COALESCE(started_at, created_at) >= ?")
+            params.append(date_from_iso)
+        if date_to_iso is not None:
+            where.append("COALESCE(started_at, created_at) <= ?")
+            params.append(date_to_iso)
+        where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+        with self._lock:
+            try:
+                if not self.path.exists():
+                    return {
+                        "items": [],
+                        "total": 0,
+                        "limit": limit_value,
+                        "offset": offset_value,
+                        "has_more": False,
+                    }
+                conn = self._connect()
+                total_row = conn.execute(
+                    f"SELECT COUNT(*) AS total FROM deployments{where_sql}",
+                    tuple(params),
+                ).fetchone()
+                total = int(total_row["total"]) if total_row is not None else 0
+                rows = conn.execute(
+                    "SELECT * FROM deployments"
+                    f"{where_sql} ORDER BY started_at DESC, rowid DESC LIMIT ? OFFSET ?",
+                    tuple(params) + (limit_value, offset_value),
+                ).fetchall()
+                items = [self._row_to_record(row) for row in rows]
+                return {
+                    "items": items,
+                    "total": total,
+                    "limit": limit_value,
+                    "offset": offset_value,
+                    "has_more": offset_value + len(items) < total,
+                }
+            except Exception as exc:  # noqa: BLE001 - reads degrade gracefully
+                logger.warning("deployment history query failed: %s", exc)
+                return {
+                    "items": [],
+                    "total": 0,
+                    "limit": limit_value,
+                    "offset": offset_value,
+                    "has_more": False,
+                }
+
+    def export_records(
+        self,
+        *,
+        model: str | None = None,
+        status: str | None = None,
+        date_from: Any = None,
+        date_to: Any = None,
+    ) -> list[dict[str, Any]]:
+        """Return all full records matching filters, newest first (no logs trim)."""
+        model_text = None if model is None else str(model).strip() or None
+        status_text = None if status is None else str(status).strip() or None
+        date_from_iso = _parse_filter_bound(date_from, end=False)
+        date_to_iso = _parse_filter_bound(date_to, end=True)
+        if date_from_iso and date_to_iso and date_from_iso > date_to_iso:
+            raise ValueError("date_from must not be after date_to")
+        where: list[str] = []
+        params: list[Any] = []
+        if model_text is not None:
+            where.append("LOWER(COALESCE(model, '')) = LOWER(?)")
+            params.append(model_text)
+        if status_text is not None:
+            where.append("LOWER(COALESCE(status, '')) = LOWER(?)")
+            params.append(status_text)
+        if date_from_iso is not None:
+            where.append("COALESCE(started_at, created_at) >= ?")
+            params.append(date_from_iso)
+        if date_to_iso is not None:
+            where.append("COALESCE(started_at, created_at) <= ?")
+            params.append(date_to_iso)
+        where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+        with self._lock:
+            try:
+                if not self.path.exists():
+                    return []
+                conn = self._connect()
+                rows = conn.execute(
+                    f"SELECT * FROM deployments{where_sql} "
+                    "ORDER BY started_at DESC, rowid DESC",
+                    tuple(params),
+                ).fetchall()
+                return [self._row_to_record(row) for row in rows]
+            except Exception as exc:  # noqa: BLE001 - reads degrade gracefully
+                logger.warning("deployment history export failed: %s", exc)
+                return []
+
+    def clear(self) -> dict[str, int]:
+        """Delete all deployment history rows; report removed/remaining counts.
+
+        Missing databases are treated as already empty without creating files.
+        Database/path write errors propagate so callers can report failure.
+        """
+        with self._lock:
+            if not self.path.exists():
+                return {"cleared": 0, "remaining": 0}
+            self._ensure_initialized_locked()
+            conn = self._connect()
+            try:
+                existing = conn.execute(
+                    "SELECT COUNT(*) AS total FROM deployments"
+                ).fetchone()
+                removed = int(existing["total"]) if existing is not None else 0
+                with conn:
+                    conn.execute("DELETE FROM deployments")
+                remaining_row = conn.execute(
+                    "SELECT COUNT(*) AS total FROM deployments"
+                ).fetchone()
+                remaining = int(remaining_row["total"]) if remaining_row is not None else 0
+                return {"cleared": removed, "remaining": remaining}
+            except Exception:
+                self._conn = None
+                try:
+                    conn.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                raise
 
 
 __all__ = ["DeploymentHistory", "default_history_path"]

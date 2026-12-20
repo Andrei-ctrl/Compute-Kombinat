@@ -449,6 +449,13 @@ def qualification_metadata(record: Mapping[str, Any]) -> dict[str, Any]:
         metadata["network"] = dict(record["network"])
     if isinstance(record.get("device_memory"), Mapping):
         metadata["device_memory"] = dict(record["device_memory"])
+    for key in (
+        "sustained_qualification",
+        "qualified_sustained",
+        "sustained_since",
+    ):
+        if record.get(key) is not None:
+            metadata[key] = record.get(key)
     return metadata
 
 
@@ -484,6 +491,22 @@ def resources_from_record(record: Mapping[str, Any]) -> dict[str, Any]:
         allocatable = record.get("allocatable_mib")
     if isinstance(allocatable, (int, float)) and not isinstance(allocatable, bool):
         resources["allocatable_mib"] = allocatable
+    contract = memory.get("memory_contract")
+    if isinstance(contract, Mapping):
+        for key in (
+            "physical_memory",
+            "system_available_memory",
+            "worker_rss",
+            "worker_native_allocations",
+            "worker_backend_cache",
+            "allocatable_memory",
+            "observed_at",
+            "telemetry_quality",
+            "allocatable_basis",
+            "allocatable_basis_source",
+        ):
+            if contract.get(key) is not None:
+                resources[key] = contract.get(key)
     vram_total = memory.get("vram_total_mib")
     vram_free = memory.get("vram_available_mib")
     if isinstance(vram_total, (int, float)) and not isinstance(vram_total, bool):
@@ -583,6 +606,89 @@ def apply_persisted_qualifications(
     return applied
 
 
+def get_pending_gate_evidence(
+    endpoint: object,
+    path: str | os.PathLike[str] | None = None,
+) -> dict[str, Any] | None:
+    """Return previously recorded raw canary/latency evidence for an endpoint."""
+    key = normalize_endpoint(endpoint)
+    if not key:
+        return None
+    record = load_qualifications(path).get(key)
+    if not isinstance(record, Mapping):
+        return None
+    evidence = record.get("pending_gate_evidence")
+    if isinstance(evidence, Mapping):
+        return dict(evidence)
+    return None
+
+
+def record_gate_evidence(
+    endpoint: object,
+    evidence: Mapping[str, Any],
+    path: str | os.PathLike[str] | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """Persist operator-supplied raw canary/latency evidence without passing gates.
+
+    The stored record is marked ``qualified: false`` / ``pending_gate_evidence``
+    so it can never qualify a worker by itself.  Values are stored verbatim;
+    callers/qualification validation decide whether they are sufficient.
+    """
+    key = normalize_endpoint(endpoint)
+    if not key:
+        raise ValueError("endpoint required")
+    if not isinstance(evidence, Mapping) or not evidence:
+        raise ValueError("evidence must be a non-empty object")
+    with _store_lock:
+        records = load_qualifications(path)
+        existing = dict(records.get(key) or {})
+        pending = (
+            dict(existing.get("pending_gate_evidence") or {})
+            if isinstance(existing.get("pending_gate_evidence"), Mapping)
+            else {}
+        )
+        for subkey, value in evidence.items():
+            if isinstance(value, Mapping) and isinstance(pending.get(subkey), Mapping):
+                merged = dict(pending[subkey])
+                merged.update(dict(value))
+                pending[str(subkey)] = merged
+            else:
+                pending[str(subkey)] = value
+        record = {
+            **existing,
+            "endpoint": key,
+            "qualified": False,
+            "revoked": True,
+            "pending_gate_evidence": pending,
+            "gate_evidence_updated_at": time.time(),
+        }
+        records[key] = record
+        _doc, ok = _write_document(records, path=path)
+    return record, ok
+
+
+def clear_pending_gate_evidence(
+    endpoint: object,
+    path: str | os.PathLike[str] | None = None,
+) -> bool:
+    key = normalize_endpoint(endpoint)
+    if not key:
+        return False
+    with _store_lock:
+        records = load_qualification(path)
+        record = records.get(key)
+        if not isinstance(record, Mapping):
+            return True
+        if "pending_gate_evidence" not in record:
+            return True
+        updated = dict(record)
+        updated.pop("pending_gate_evidence", None)
+        updated.pop("gate_evidence_updated_at", None)
+        records[key] = updated
+        _doc, ok = _write_document(records, path=path)
+        return ok
+
+
 class QualificationStore:
     """Optional object wrapper around the module-level store helpers."""
 
@@ -651,6 +757,9 @@ __all__ = [
     "apply_record_to_worker_states",
     "atomic_write_json",
     "empty_store",
+    "clear_pending_gate_evidence",
+    "get_pending_gate_evidence",
+    "record_gate_evidence",
     "get_qualification",
     "load_qualifications",
     "load_records",

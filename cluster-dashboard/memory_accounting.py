@@ -204,9 +204,18 @@ def _exclusion_kind(reason: str) -> ExclusionKind:
         return "mobile_candidate"
     if reason == mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON:
         return mobile_rpc_policy.MOBILE_RPC_DISABLED_CODE  # type: ignore[return-value]
-    if "usable memory" in reason.lower():
+    lowered = reason.lower()
+    if "stale telemetry" in lowered:
+        return mobile_rpc_policy.MOBILE_STALE_TELEMETRY_CODE  # type: ignore[return-value]
+    if "unavailable telemetry" in lowered:
+        return mobile_rpc_policy.MOBILE_TELEMETRY_UNAVAILABLE_CODE  # type: ignore[return-value]
+    if "insufficient allocatable memory" in lowered:
+        return mobile_rpc_policy.MOBILE_INSUFFICIENT_MEMORY_CODE  # type: ignore[return-value]
+    if "mobile_worker_drained" in lowered or "mobile worker drained" in lowered:
+        return "mobile_worker_drained"  # type: ignore[return-value]
+    if "usable memory" in lowered:
         return "no_usable_memory"
-    if "shared" in reason.lower():
+    if "shared" in lowered:
         return "shared_pool_exhausted"
     return ""
 
@@ -985,6 +994,26 @@ class EndpointMemoryAccount:
     memory_basis_mib: float | None = None
     memory_basis_source: str = ""
     mobile_worker_overhead_source: str = ""
+    telemetry_quality: str = ""
+    telemetry_observed_at: str | None = None
+    telemetry_quality_reason: str = ""
+    physical_memory_mib: float | None = None
+    system_available_memory_mib: float | None = None
+    worker_rss_mib: float | None = None
+    worker_native_allocations_mib: float | None = None
+    worker_backend_cache_mib: float | None = None
+    allocatable_memory_mib: float | None = None
+    allocatable_basis: str = ""
+    allocatable_basis_source: str = ""
+    peak_worker_overhead_mib: float = 0.0
+    overhead_margin_mib: float = 0.0
+    mobile_min_reserve_mib: float = 0.0
+    overhead_profile_measured: bool = False
+    overhead_profile_device_id: str | None = None
+    overhead_profile_confidence: float | None = None
+    overhead_profile_sample_count: int | None = None
+    deficit_mib: float = 0.0
+    sustained_qualified: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         row: dict[str, Any] = {
@@ -1020,6 +1049,48 @@ class EndpointMemoryAccount:
             row["memory_basis_source"] = self.memory_basis_source
         if self.mobile_worker_overhead_source:
             row["mobile_worker_overhead_source"] = self.mobile_worker_overhead_source
+        if self.peak_worker_overhead_mib:
+            row["peak_worker_overhead_mib"] = round(float(self.peak_worker_overhead_mib), 2)
+        if self.overhead_margin_mib:
+            row["overhead_margin_mib"] = round(float(self.overhead_margin_mib), 2)
+        if self.mobile_min_reserve_mib:
+            row["mobile_min_reserve_mib"] = round(float(self.mobile_min_reserve_mib), 2)
+        if self.deficit_mib:
+            row["deficit_mib"] = round(float(self.deficit_mib), 2)
+        if self.sustained_qualified:
+            row["sustained_qualified"] = True
+        if self.telemetry_quality:
+            row["telemetry_quality"] = self.telemetry_quality
+            row["telemetry_observed_at"] = self.telemetry_observed_at
+            if self.telemetry_quality_reason:
+                row["telemetry_quality_reason"] = self.telemetry_quality_reason
+        for key, value in (
+            ("physical_memory_mib", self.physical_memory_mib),
+            ("system_available_memory_mib", self.system_available_memory_mib),
+            ("worker_rss_mib", self.worker_rss_mib),
+            ("worker_native_allocations_mib", self.worker_native_allocations_mib),
+            ("worker_backend_cache_mib", self.worker_backend_cache_mib),
+            ("allocatable_memory_mib", self.allocatable_memory_mib),
+            ("physical_memory", self.physical_memory_mib),
+            ("system_available_memory", self.system_available_memory_mib),
+            ("worker_rss", self.worker_rss_mib),
+            ("worker_native_allocations", self.worker_native_allocations_mib),
+            ("worker_backend_cache", self.worker_backend_cache_mib),
+            ("allocatable_memory", self.allocatable_memory_mib),
+        ):
+            if value is not None:
+                row[key] = value
+        if self.telemetry_quality:
+            row["observed_at"] = self.telemetry_observed_at
+        if self.allocatable_basis:
+            row["allocatable_basis"] = self.allocatable_basis
+        if self.allocatable_basis_source:
+            row["allocatable_basis_source"] = self.allocatable_basis_source
+        if self.overhead_profile_measured:
+            row["overhead_profile_measured"] = True
+            row["overhead_profile_device_id"] = self.overhead_profile_device_id
+            row["overhead_profile_confidence"] = self.overhead_profile_confidence
+            row["overhead_profile_sample_count"] = self.overhead_profile_sample_count
         return row
 
 
@@ -1076,6 +1147,40 @@ def _memory_metadata_for_row(row: Mapping[str, Any]) -> dict[str, Any]:
         "memory_observed_at": observed_at,
         "memory_fresh": fresh,
         "memory_cap": cap,
+    }
+
+
+def _mobile_evidence_kwargs(dev: Mapping[str, Any], *, kv_mib: float = 0.0) -> dict[str, Any]:
+    """Contract/admission fields for an EndpointMemoryAccount from one row."""
+    admission = mobile_rpc_policy.mobile_admission_budget(
+        dev,
+        kv_mib=kv_mib,
+        compute_buffers_mib=float(COMPUTE_BUFFER_MIB),
+        rpc_overhead_mib=float(RPC_OVERHEAD_MIB),
+        safety_margin_mib=float(safety_margin_mib(str(dev.get("kind") or "phone"))),
+    )
+    reserves = admission.get("reserves") or {}
+    return {
+        "telemetry_quality": str(admission.get("telemetry_quality") or ""),
+        "telemetry_observed_at": admission.get("observed_at"),
+        "telemetry_quality_reason": str(admission.get("telemetry_quality_reason") or ""),
+        "physical_memory_mib": admission.get("physical_memory"),
+        "system_available_memory_mib": admission.get("system_available_memory"),
+        "worker_rss_mib": admission.get("worker_rss"),
+        "worker_native_allocations_mib": admission.get("worker_native_allocations"),
+        "worker_backend_cache_mib": admission.get("worker_backend_cache"),
+        "allocatable_memory_mib": admission.get("allocatable_memory"),
+        "allocatable_basis": str(admission.get("allocatable_basis") or ""),
+        "allocatable_basis_source": str(admission.get("allocatable_basis_source") or ""),
+        "peak_worker_overhead_mib": float(admission.get("peak_worker_overhead_mib") or 0.0),
+        "overhead_margin_mib": float(admission.get("overhead_margin_mib") or 0.0),
+        "mobile_min_reserve_mib": float(reserves.get("mobile_min_reserve_mib") or 0.0),
+        "overhead_profile_measured": bool(admission.get("profile_measured")),
+        "overhead_profile_device_id": admission.get("profile_device_id"),
+        "overhead_profile_confidence": admission.get("profile_confidence"),
+        "overhead_profile_sample_count": admission.get("profile_sample_count"),
+        "deficit_mib": float(admission.get("deficit_mib") or 0.0),
+        "sustained_qualified": bool(admission.get("sustained_qualified")),
     }
 
 
@@ -1160,12 +1265,14 @@ def _account_endpoints_impl(
             elif not qualified_mobile:
                 reason = MOBILE_CANDIDATE_REASON
             else:
-                reason = mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON
+                _dcode, disabled_reason = mobile_rpc_policy.mobile_placement_disabled_reason()
+                reason = disabled_reason or mobile_rpc_policy.MOBILE_RPC_DISABLED_REASON
             basis_mib, basis_source = mobile_rpc_policy.mobile_memory_basis_mib(
                 dev,
                 fallback_free_mib=free,
             )
             meta = _memory_metadata_for_row(dev)
+            mobile_evidence = _mobile_evidence_kwargs(dev)
             accounts.append(
                 EndpointMemoryAccount(
                     endpoint=endpoint,
@@ -1188,6 +1295,7 @@ def _account_endpoints_impl(
                         if qualified_mobile and not hs and worker_up
                         else ""
                     ),
+                    **mobile_evidence,
                     **meta,
                 )
             )
@@ -1224,6 +1332,26 @@ def _account_endpoints_impl(
                     memory_basis_mib=budget.memory_basis_mib,
                     memory_basis_source=budget.memory_basis_source,
                     mobile_worker_overhead_source=budget.mobile_worker_overhead_source,
+                    telemetry_quality=budget.telemetry_quality,
+                    telemetry_observed_at=budget.telemetry_observed_at,
+                    telemetry_quality_reason=budget.telemetry_quality_reason,
+                    physical_memory_mib=budget.physical_memory_mib,
+                    system_available_memory_mib=budget.system_available_memory_mib,
+                    worker_rss_mib=budget.worker_rss_mib,
+                    worker_native_allocations_mib=budget.worker_native_allocations_mib,
+                    worker_backend_cache_mib=budget.worker_backend_cache_mib,
+                    allocatable_memory_mib=budget.allocatable_memory_mib,
+                    allocatable_basis=budget.allocatable_basis,
+                    allocatable_basis_source=budget.allocatable_basis_source,
+                    peak_worker_overhead_mib=budget.peak_worker_overhead_mib,
+                    overhead_margin_mib=budget.overhead_margin_mib,
+                    mobile_min_reserve_mib=budget.mobile_min_reserve_mib,
+                    overhead_profile_measured=budget.overhead_profile_measured,
+                    overhead_profile_device_id=budget.overhead_profile_device_id,
+                    overhead_profile_confidence=budget.overhead_profile_confidence,
+                    overhead_profile_sample_count=budget.overhead_profile_sample_count,
+                    deficit_mib=budget.deficit_mib,
+                    sustained_qualified=budget.sustained_qualified,
                     **meta,
                 )
             )
