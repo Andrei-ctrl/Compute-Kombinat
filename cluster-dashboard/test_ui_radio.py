@@ -267,6 +267,44 @@ class UiRadioRoomContractTests(unittest.TestCase):
         self.assertIn("chat.length=0;", new_chat)
         self.assertIn("currentConversationId=''", new_chat)
 
+    def test_reasoning_is_separate_collapsible_thought_disclosure(self):
+        event = self._function_body("applyChatEvent")
+        self.assertIn("message.thinking", event)
+        self.assertIn("message.reasoning_content", event)
+        self.assertIn("reply.thinking=String(reply.thinking||'')+thinking;", event)
+        self.assertIn("reply.content+=piece;", event)
+        render = self._function_body("renderChat")
+        self.assertIn("chatThoughtText(msg)", render)
+        self.assertIn("thought-disclosure", render)
+        self.assertIn("data-thought-toggle=", render)
+        self.assertIn("${esc(thinking.trim())}", render)
+        live = self._function_body("chatThoughtIsLive")
+        self.assertIn("!String(msg.content||'').trim()", live)
+        label = self._function_body("chatThoughtLabel")
+        self.assertIn("Thinking…", label)
+        self.assertIn("Thought for ${seconds}s", label)
+        stream = self._function_body("streamChatReply")
+        self.assertIn("reply.thinking='';", stream)
+        self.assertIn("reply.thoughtDurationSeconds=null;", stream)
+        save = self._function_body("saveRadioHistory")
+        self.assertIn("thinking:m.thinking", save)
+        self.assertIn("thoughtDurationSeconds:m.thoughtDurationSeconds", save)
+        load = self._function_body("loadConversation")
+        self.assertIn("thinking:m.thinking!=null?String(m.thinking):''", load)
+        self.assertIn(
+            "thoughtDurationSeconds:Number.isFinite(Number(m.thoughtDurationSeconds))",
+            load,
+        )
+        handler = self._handler_body(
+            "chatTranscriptEl.addEventListener('click',async ev=>{"
+        )
+        self.assertIn("[data-thought-toggle]", handler)
+        self.assertIn("msg.thoughtOpen=!chatThoughtOpen(msg", handler)
+        self.assertIn("renderChat(false);", handler)
+        css = self._css()
+        self.assertIn(".thought-disclosure{", css)
+        self.assertIn(".thought-disclosure .thought-body{", css)
+
     def test_responsive_mobile_layout_hooks_and_safe_areas(self):
         css = self._css()
         self.assertIn("viewport-fit=cover", self.html)

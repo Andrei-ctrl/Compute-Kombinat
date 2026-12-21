@@ -103,92 +103,99 @@ class _ThoughtDisclosureState extends State<ThoughtDisclosure>
     final accentColor =
         isDark ? const Color(0xFF0A84FF) : const Color(0xFF007AFF);
 
-    // Inline disclosure: a quiet "Thought for 6s ›" line; expanded reasoning
-    // sits behind a thin left rule, like a quote.
+    // DeepSeek-style collapsible reasoning panel: expands live while the
+    // model is thinking, then quietly folds into a "Thought for Ns" header.
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Header
-          InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: _toggle,
-            splashFactory: NoSplash.splashFactory,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (widget.isThinking)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: SizedBox(
-                        width: 12,
-                        height: 12,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 1.5,
-                          color: accentColor,
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Container(
+        decoration: BoxDecoration(
+          color: isDark ? const Color(0xFF151517) : const Color(0xFFF7F7F8),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.08)
+                : Colors.black.withValues(alpha: 0.08),
+            width: 0.75,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: _toggle,
+                splashFactory: NoSplash.splashFactory,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 9,
+                  ),
+                  child: Row(
+                    children: [
+                      if (widget.isThinking)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: SizedBox(
+                            width: 12,
+                            height: 12,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.5,
+                              color: accentColor,
+                            ),
+                          ),
+                        )
+                      else
+                        Padding(
+                          padding: const EdgeInsets.only(right: 7),
+                          child: Icon(
+                            Icons.lightbulb_outline_rounded,
+                            size: 15,
+                            color: muted,
+                          ),
+                        ),
+                      Expanded(
+                        child: Text(
+                          _label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.inter(
+                            fontSize: 13,
+                            color: widget.isThinking ? accentColor : muted,
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
                       ),
-                    ),
-                  if (!widget.isThinking)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: Icon(
-                        Icons.lightbulb_outline_rounded,
-                        size: 14,
-                        color: muted,
+                      const SizedBox(width: 6),
+                      AnimatedRotation(
+                        turns: _expanded ? 0.5 : 0.0,
+                        duration: const Duration(milliseconds: 200),
+                        child: Icon(
+                          Icons.expand_more_rounded,
+                          size: 18,
+                          color: muted,
+                        ),
                       ),
-                    ),
-                  Text(
-                    _label,
-                    style: GoogleFonts.inter(
-                      fontSize: 13,
-                      color: widget.isThinking ? accentColor : muted,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  AnimatedRotation(
-                    turns: _expanded ? 0.25 : 0.0,
-                    duration: const Duration(milliseconds: 200),
-                    child: Icon(
-                      Icons.chevron_right_rounded,
-                      size: 16,
-                      color: muted,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          // Content
-          SizeTransition(
-            sizeFactor: _expandAnimation,
-            // Top-start; `alignment:` needs a newer Flutter than 3.38.
-            axisAlignment: -1.0,
-            child: Container(
-              margin: const EdgeInsets.only(top: 2, bottom: 6, left: 2),
-              padding: const EdgeInsets.only(left: 12),
-              decoration: BoxDecoration(
-                border: Border(
-                  left: BorderSide(
-                    color: isDark
-                        ? Colors.white.withValues(alpha: 0.14)
-                        : Colors.black.withValues(alpha: 0.12),
-                    width: 2,
+                    ],
                   ),
                 ),
               ),
-              child: MarkdownBody(
-                data: widget.thought.trim(),
-                selectable: true,
-                styleSheet: widget.styleSheet,
+            ),
+            SizeTransition(
+              sizeFactor: _expandAnimation,
+              axisAlignment: -1.0,
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 11),
+                child: MarkdownBody(
+                  data: widget.thought.trim(),
+                  selectable: true,
+                  styleSheet: widget.styleSheet,
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

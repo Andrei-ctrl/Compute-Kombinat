@@ -375,7 +375,40 @@ class DistributedTests(unittest.TestCase):
         self.assertEqual(len(lines), 2)
         first = json.loads(lines[0])
         self.assertEqual(first["message"]["content"], "Hi")
+        self.assertNotIn("thinking", first["message"])
         self.assertFalse(first["done"])
+
+    def test_openai_sse_to_ndjson_keeps_reasoning_out_of_content(self):
+        sse = (
+            b'data: {"choices":[{"delta":{"reasoning_content":"Check date."}}]}\n\n'
+            b'data: {"choices":[{"delta":{"content":"\xd0\x9f\xd1\x80\xd0\xb8\xd0\xb2\xd0\xb5\xd1\x82!"}}]}\n\n'
+            b'data: {"choices":[{"delta":{"reasoning_content":"more","content":" world"}}]}\n\n'
+            b"data: [DONE]\n\n"
+        )
+        lines = list(distributed.openai_sse_to_ndjson_lines([sse]))
+        self.assertEqual(len(lines), 4)
+        events = [json.loads(line) for line in lines[:-1]]
+        self.assertEqual(events[0]["message"], {
+            "role": "assistant",
+            "content": "",
+            "thinking": "Check date.",
+        })
+        self.assertEqual(events[1]["message"], {
+            "role": "assistant",
+            "content": "Привет!",
+        })
+        self.assertEqual(events[2]["message"], {
+            "role": "assistant",
+            "content": " world",
+            "thinking": "more",
+        })
+        content = "".join(event["message"]["content"] for event in events)
+        thinking = "".join(event["message"].get("thinking", "") for event in events)
+        self.assertEqual(content, "Привет! world")
+        self.assertEqual(thinking, "Check date.more")
+        self.assertNotIn("Check date.", content)
+        self.assertNotIn("more", content)
+        self.assertTrue(json.loads(lines[-1])["done"])
 
     def test_load_model_accepts_schedule_mode_kwarg(self):
         """load_model exposes schedule_mode; failure path needs no real llama-server."""

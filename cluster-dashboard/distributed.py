@@ -7598,8 +7598,23 @@ def start_download(model_id: str) -> None:
     _model_manager.start(model_id)
 
 
+def _sse_delta_text(delta: Mapping, keys: tuple[str, ...]) -> str:
+    """Return one string-valued delta field without coercing arbitrary objects."""
+    for key in keys:
+        value = delta.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
 def openai_sse_to_ndjson_lines(chunks: Iterable[bytes]) -> Iterator[bytes]:
-    """Convert OpenAI chat completion SSE into dashboard NDJSON (Ollama-shaped)."""
+    """Convert OpenAI chat completion SSE into dashboard NDJSON (Ollama-shaped).
+
+    Reasoning is kept out of ``message.content``.  It is forwarded under the
+    separate ``message.thinking`` field so clients can render it in a
+    collapsible thought disclosure (DeepSeek-style), while normal chat answers
+    stay in ``message.content`` only.
+    """
     buffer = ""
     eval_count = 0
     prompt_tokens = 0
@@ -7633,14 +7648,21 @@ def openai_sse_to_ndjson_lines(chunks: Iterable[bytes]) -> Iterator[bytes]:
             if not choices:
                 continue
             delta = choices[0].get("delta") or {}
-            text = delta.get("content") or ""
-            if delta.get("reasoning_content"):
-                text += delta["reasoning_content"]
-            if text:
+            if not isinstance(delta, Mapping):
+                continue
+            text = _sse_delta_text(delta, ("content",))
+            reasoning = _sse_delta_text(
+                delta,
+                ("reasoning_content", "reasoning", "thinking"),
+            )
+            if text or reasoning:
                 eval_count += 1
+                message = {"role": "assistant", "content": text}
+                if reasoning:
+                    message["thinking"] = reasoning
                 out = {
                     "done": False,
-                    "message": {"role": "assistant", "content": text},
+                    "message": message,
                 }
                 yield (json.dumps(out) + "\n").encode()
     final = {

@@ -20,6 +20,14 @@ String _chunk(String token, {String? finish}) => 'data: ${jsonEncode({
       ]
     })}\n\n';
 
+String _reasoningChunk(String token) => 'data: ${jsonEncode({
+      'choices': [
+        {
+          'delta': {'reasoning_content': token},
+        }
+      ]
+    })}\n\n';
+
 void main() {
   late Directory dir;
   late HttpServer server;
@@ -77,6 +85,42 @@ void main() {
     final tokens = <String>[];
     expect(await send(tokens), 'Hello world');
     expect(tokens.join(), 'Hello world');
+  });
+
+  test('reasoning_content streams separately inside think tags', () async {
+    respond = (res) async {
+      res.write(_reasoningChunk('Check date. '));
+      res.write(_reasoningChunk('Then answer.'));
+      res.write(_chunk('Hello!'));
+      res.write('data: [DONE]\n\n');
+      await res.close();
+    };
+    final tokens = <String>[];
+    expect(await send(tokens), '<think>Check date. Then answer.</think>Hello!');
+    expect(tokens.join(), '<think>Check date. Then answer.</think>Hello!');
+  });
+
+  test('non-streaming reasoning_content is kept in think tags', () async {
+    respond = (res) async {
+      res.write(jsonEncode({
+        'choices': [
+          {
+            'message': {
+              'role': 'assistant',
+              'content': 'Hello!',
+              'reasoning_content': 'Check date.',
+            }
+          }
+        ]
+      }));
+      await res.close();
+    };
+    expect(
+      await cloud.sendMessage(messages: [
+        {'role': 'user', 'content': 'hi'}
+      ]),
+      '<think>Check date.</think>Hello!',
+    );
   });
 
   test('an error event mid-stream is reported, not shown as a reply',

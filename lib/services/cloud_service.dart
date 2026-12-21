@@ -250,6 +250,30 @@ class CloudService extends GetxService {
     return const {};
   }
 
+  /// Extract assistant text from an OpenAI-compatible response while keeping
+  /// reasoning in the `<think>...</think>` convention that the chat UI parses
+  /// into a collapsible DeepSeek-style thought disclosure.
+  String _openAIAssistantText(Map<String, dynamic> data) {
+    final choices = data['choices'];
+    if (choices is! List || choices.isEmpty) return '';
+    final choice = choices.first;
+    if (choice is! Map) return '';
+    final message = choice['message'];
+    if (message is! Map) return '';
+    final contentValue = message['content'];
+    final content = contentValue is String
+        ? contentValue
+        : (contentValue == null ? '' : contentValue.toString());
+    final reasoningValue = message['reasoning_content'] ??
+        message['reasoning'] ??
+        message['thinking'];
+    final reasoning = reasoningValue is String
+        ? reasoningValue
+        : (reasoningValue == null ? '' : reasoningValue.toString());
+    if (reasoning.trim().isEmpty) return content;
+    return '<think>$reasoning</think>$content';
+  }
+
   // ─── OpenAI ─────────────────────────────────────
 
   Future<String> _sendOpenAI(
@@ -298,7 +322,7 @@ class CloudService extends GetxService {
     }
 
     final data = jsonDecode(response.body);
-    return data['choices'][0]['message']['content'] ?? '';
+    return _openAIAssistantText(data);
   }
 
   // ─── Anthropic ──────────────────────────────────
@@ -463,7 +487,7 @@ class CloudService extends GetxService {
     }
 
     final data = jsonDecode(response.body);
-    return data['choices'][0]['message']['content'] ?? '';
+    return _openAIAssistantText(data);
   }
 
   Future<String> _sendNvidia(
@@ -512,7 +536,7 @@ class CloudService extends GetxService {
     }
 
     final data = jsonDecode(response.body);
-    return data['choices'][0]['message']['content'] ?? '';
+    return _openAIAssistantText(data);
   }
 
   Future<String> _sendOpenRouter(
@@ -604,7 +628,7 @@ class CloudService extends GetxService {
     }
 
     final data = jsonDecode(response.body);
-    return data['choices'][0]['message']['content'] ?? '';
+    return _openAIAssistantText(data);
   }
 
   Future<String> _streamOpenAICompatible({
@@ -651,6 +675,13 @@ class CloudService extends GetxService {
       // both so they aren't shown as a normal, complete reply.
       var finished = false;
       String? streamError;
+      var reasoningOpen = false;
+
+      void emitToken(String token) {
+        if (token.isEmpty) return;
+        buffer.write(token);
+        onToken(token);
+      }
 
       await for (final line in lines) {
         final trimmed = line.trim();
@@ -685,13 +716,37 @@ class CloudService extends GetxService {
         if (choice is! Map) continue;
         if (choice['finish_reason'] != null) finished = true;
         final delta = choice['delta'];
-        final token = delta is Map ? delta['content']?.toString() : null;
+        if (delta is! Map) continue;
+
+        // DeepSeek/llama.cpp stream reasoning separately from the answer.
+        // Forward it inside <think> tags so the chat UI can keep it in the
+        // collapsed thought disclosure instead of mixing it into the answer.
+        final reasoningValue =
+            delta['reasoning_content'] ?? delta['reasoning'] ?? delta['thinking'];
+        final reasoning = reasoningValue?.toString();
+        if (reasoning != null && reasoning.isNotEmpty) {
+          if (!reasoningOpen) {
+            reasoningOpen = true;
+            emitToken('<think>');
+          }
+          emitToken(reasoning);
+        }
+
+        final contentValue = delta['content'];
+        final token = contentValue?.toString();
         if (token != null && token.isNotEmpty) {
-          buffer.write(token);
-          onToken(token);
+          if (reasoningOpen) {
+            reasoningOpen = false;
+            emitToken('</think>');
+          }
+          emitToken(token);
         }
       }
 
+      if (reasoningOpen) {
+        reasoningOpen = false;
+        emitToken('</think>');
+      }
       final text = buffer.toString();
       if (streamError != null) {
         return text.isEmpty

@@ -224,6 +224,16 @@ body.radio-mode .radio-room{flex:1;min-height:0;height:auto;display:flex;flex-di
 .bubble-sig{color:#e6b96c}
 .radio-room .bubble .msg-content{font-size:15px;line-height:1.62;white-space:pre-wrap}
 .radio-room .bubble .meta{margin-top:9px;font-size:10px;color:var(--muted);letter-spacing:.3px}
+.thought-disclosure{margin:0 0 11px;max-width:min(760px,100%);border:1px solid rgba(213,197,148,.22);border-radius:10px;background:rgba(255,255,255,.035);overflow:hidden}
+.thought-disclosure>summary{display:flex;align-items:center;gap:6px;padding:7px 10px;cursor:pointer;list-style:none;font-size:11px;letter-spacing:.35px;color:#c7bf9f;user-select:none}
+.thought-disclosure>summary::-webkit-details-marker{display:none}
+.thought-disclosure>summary::before{content:'✦';font-size:11px;color:#bca76f}
+.thought-disclosure>summary::after{content:'⌄';margin-left:auto;font-size:15px;line-height:1;color:#9e987d;transition:transform .15s ease}
+.thought-disclosure[open]>summary::after{transform:rotate(180deg)}
+.thought-disclosure>summary:hover{background:rgba(255,255,255,.045);color:#e5dab4}
+.thought-disclosure .thought-body{margin:0 10px 10px;padding:2px 0 0 10px;border-left:2px solid rgba(213,197,148,.25);color:#b8b59d;font-size:13px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;max-height:340px;overflow:auto}
+.thought-disclosure.thinking>summary{color:var(--gold)}
+.thought-disclosure.thinking>summary::before{content:'◌';animation:radio-blink 1s steps(2,start) infinite}
 .msg-content code.inline-code{background:#10140d;border:1px solid #4e5438;padding:1px 4px;font-size:13px;color:#f0dfae}
 .code-block{margin:10px 0;border:1px solid #4e5234;background:#0f130c;white-space:normal;overflow:hidden}
 .code-head{display:flex;justify-content:space-between;align-items:center;gap:8px;background:#272c1d;border-bottom:1px solid #454a31;padding:4px 8px;font-size:9px;color:var(--gold);letter-spacing:.6px;text-transform:uppercase}
@@ -7734,6 +7744,31 @@ function conversationCopyText(){
     return `[${role}]\n${String(text||'')}`;
   }).join('\n\n').trim();
 }
+function chatThoughtText(msg){
+  if(!msg||typeof msg!=='object') return '';
+  const value=msg.thinking!=null?msg.thinking:msg.reasoning_content;
+  return value==null?'':String(value);
+}
+function chatThoughtDurationSeconds(msg){
+  if(!msg||typeof msg!=='object') return null;
+  const raw=msg.thoughtDurationSeconds!=null?msg.thoughtDurationSeconds:msg.thoughtSeconds;
+  if(raw==null||raw==='') return null;
+  const n=Number(raw);
+  return Number.isFinite(n)&&n>=0?Math.max(0,Math.round(n)):null;
+}
+function chatThoughtIsLive(msg,isLastAssistant){
+  return !!(chatBusy&&isLastAssistant&&msg&&chatThoughtText(msg)&&!String(msg.content||'').trim());
+}
+function chatThoughtOpen(msg,isLastAssistant){
+  if(!msg||typeof msg!=='object') return false;
+  if(typeof msg.thoughtOpen==='boolean') return msg.thoughtOpen;
+  return chatThoughtIsLive(msg,isLastAssistant);
+}
+function chatThoughtLabel(msg,isLastAssistant){
+  if(chatThoughtIsLive(msg,isLastAssistant)) return 'Thinking…';
+  const seconds=chatThoughtDurationSeconds(msg);
+  return seconds!=null&&seconds>0?`Thought for ${seconds}s`:'Thought';
+}
 function renderChat(forceScroll){
   const box=$('transcript');
   if(!box) return;
@@ -7759,11 +7794,17 @@ function renderChat(forceScroll){
       const stamp=chatMessageTimestamp(msg);
       const timeHtml=stamp?`<time class="bubble-time" datetime="${esc(stamp.iso)}" title="Response timestamp">${esc(stamp.text)}</time>`:'';
       const isLastAssistant=!isUser&&i===chat.length-1;
+      const thinking=chatThoughtText(msg);
+      const thoughtLive=chatThoughtIsLive(msg,isLastAssistant);
+      const thoughtOpen=chatThoughtOpen(msg,isLastAssistant);
+      const thoughtHtml=thinking
+        ?`<details class="thought-disclosure${thoughtLive?' thinking':''}"${thoughtOpen?' open':''}><summary data-thought-toggle="${i}">${esc(chatThoughtLabel(msg,isLastAssistant))}</summary><div class="thought-body">${esc(thinking.trim())}</div></details>`
+        :'';
       const actions=isUser
         ?`<div class="msg-actions"><button type="button" class="msg-btn" data-copy-msg="${i}" title="Copy message">Copy</button></div>`
         :`<div class="msg-actions assistant-actions"><button type="button" class="msg-btn" data-copy-msg="${i}" title="Copy response">Copy</button><button type="button" class="msg-btn" data-copy-markdown="${i}" title="Copy response as markdown">Copy markdown</button><button type="button" class="msg-btn" data-regenerate="${i}" title="Regenerate response">Regenerate</button></div>`;
-      const typing=chatBusy&&isLastAssistant&&!body?'<span class="typing">Generating response… ▮</span>':'';
-      return `<article class="bubble ${isUser?'user':'assistant'}${msg.error?' error':''}" data-role="${isUser?'user':'assistant'}" data-index="${i}"><div class="bubble-head"><span class="bubble-role">${roleLabel}</span><span class="bubble-sig">${isUser?'▸':'◉'}${timeHtml?' · '+timeHtml:''}</span></div>${attachments}<div class="msg-content">${body||typing}</div>${meta}${actions}</article>`;
+      const typing=chatBusy&&isLastAssistant&&!body&&!thinking?'<span class="typing">Generating response… ▮</span>':'';
+      return `<article class="bubble ${isUser?'user':'assistant'}${msg.error?' error':''}" data-role="${isUser?'user':'assistant'}" data-index="${i}"><div class="bubble-head"><span class="bubble-role">${roleLabel}</span><span class="bubble-sig">${isUser?'▸':'◉'}${timeHtml?' · '+timeHtml:''}</span></div>${attachments}${thoughtHtml}<div class="msg-content">${body||typing}</div>${meta}${actions}</article>`;
     }).join('');
   }
   if(shouldStick) box.scrollTop=box.scrollHeight;
@@ -7927,7 +7968,7 @@ function saveRadioHistory(){
   }
   entry.title=title;
   entry.updated=Date.now();
-  entry.messages=chat.map(m=>({role:m.role,content:m.content,display:m.display,meta:m.meta,model:m.model,stopped:m.stopped,error:m.error,attachments:m.attachments,createdAt:m.createdAt,startedAt:m.startedAt,finishedAt:m.finishedAt,updatedAt:m.updatedAt,timestamp:m.timestamp}));
+  entry.messages=chat.map(m=>({role:m.role,content:m.content,thinking:m.thinking,thoughtDurationSeconds:m.thoughtDurationSeconds,display:m.display,meta:m.meta,model:m.model,stopped:m.stopped,error:m.error,attachments:m.attachments,createdAt:m.createdAt,startedAt:m.startedAt,finishedAt:m.finishedAt,updatedAt:m.updatedAt,timestamp:m.timestamp}));
   radioHistory=radioHistory.filter(c=>c&&c.id!==currentConversationId);
   radioHistory.unshift(entry);
   if(radioHistory.length>CHAT_HISTORY_LIMIT) radioHistory=radioHistory.slice(0,CHAT_HISTORY_LIMIT);
@@ -7969,6 +8010,8 @@ function loadConversation(id){
     chat.push({
       role:role,
       content:String(m.content||''),
+      thinking:m.thinking!=null?String(m.thinking):'',
+      thoughtDurationSeconds:Number.isFinite(Number(m.thoughtDurationSeconds))?Math.max(0,Math.round(Number(m.thoughtDurationSeconds))):undefined,
       display:m.display!=null?String(m.display):String(m.content||''),
       meta:m.meta!=null?String(m.meta):'',
       model:m.model!=null?String(m.model):'',
@@ -8010,8 +8053,18 @@ function applyChatEvent(event,reply){
   if(!event||typeof event!=='object') return;
   if(event.error) throw new Error(String(event.error));
   const message=event.message&&typeof event.message==='object'?event.message:{};
+  const thinking=typeof message.thinking==='string'?message.thinking:(typeof message.reasoning_content==='string'?message.reasoning_content:'');
+  if(thinking){
+    if(!reply.thinkingStartedAt) reply.thinkingStartedAt=Date.now();
+    reply.thinking=String(reply.thinking||'')+thinking;
+  }
   const piece=typeof message.content==='string'?message.content:(typeof event.response==='string'?event.response:'');
-  if(piece) reply.content+=piece;
+  if(piece){
+    if(reply.thinking&&reply.thoughtDurationSeconds==null&&reply.thinkingStartedAt){
+      reply.thoughtDurationSeconds=Math.max(0,Math.round((Date.now()-reply.thinkingStartedAt)/1000));
+    }
+    reply.content+=piece;
+  }
   if(event.eval_count){
     const count=Number(event.eval_count);
     const duration=Number(event.eval_duration);
@@ -8045,6 +8098,10 @@ async function streamChatReply(reply,requestMessages){
   chatPinned=true;
   radioLiveReply=reply;
   reply.content='';
+  reply.thinking='';
+  reply.thoughtOpen=undefined;
+  reply.thinkingStartedAt=null;
+  reply.thoughtDurationSeconds=null;
   reply.meta='';
   reply.stopped=false;
   reply.error=false;
@@ -8112,6 +8169,9 @@ async function streamChatReply(reply,requestMessages){
     chatController=null;
     reply.finishedAt=Date.now();
     reply.updatedAt=reply.finishedAt;
+    if(reply.thinking&&reply.thoughtDurationSeconds==null&&reply.thinkingStartedAt){
+      reply.thoughtDurationSeconds=Math.max(0,Math.round((reply.finishedAt-reply.thinkingStartedAt)/1000));
+    }
     if(reply.stopped) reply.meta=[reply.meta,'stopped'].filter(Boolean).join(' · ');
     renderChat(false);
     saveRadioHistory();
@@ -8925,6 +8985,17 @@ if(chatTranscriptEl){
     updateChatJump();
   });
   chatTranscriptEl.addEventListener('click',async ev=>{
+    const thoughtToggle=ev.target&&ev.target.closest?ev.target.closest('[data-thought-toggle]'):null;
+    if(thoughtToggle){
+      ev.preventDefault();
+      const idx=Number(thoughtToggle.getAttribute('data-thought-toggle'));
+      const msg=Number.isInteger(idx)?chat[idx]:null;
+      if(msg){
+        msg.thoughtOpen=!chatThoughtOpen(msg,idx===chat.length-1);
+        renderChat(false);
+      }
+      return;
+    }
     const target=ev.target&&ev.target.closest?ev.target.closest('button'):null;
     if(!target) return;
     if(target.hasAttribute('data-copy-markdown')){
