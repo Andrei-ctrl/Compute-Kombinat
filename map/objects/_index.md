@@ -2,9 +2,13 @@
 # Objects
 
 - [Cluster dashboard](cluster-dashboard.md) (verified)
+- [Distributed computing research](distributed-computing-research.md) (verified)
 - [Flutter application](flutter-app.md) (verified)
 - [GitHub Pages demo](github-demo.md) (verified)
 - [Inference validation](inference-validation.md) (verified)
+- [Load lifecycle and stall diagnostics](load-lifecycle.md) (verified)
+- [Mobile worker policy](mobile-worker-policy.md) (verified)
 - [Native runtimes](native-runtimes.md) (verified)
 - [Placement evidence](placement-evidence.md) (verified)
 - [Platform targets](platform-targets.md) (verified)
+- [Reasoning disclosure](reasoning-disclosure.md) (verified)

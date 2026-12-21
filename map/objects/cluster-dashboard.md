@@ -3,7 +3,7 @@ type: object
 cluster: cluster
 universe: live
 status: verified
-verified_at: 5f49cb5
+verified_at: 2026-12-21
 entity: ../../cluster-dashboard/server.py
 ---
 
@@ -32,6 +32,26 @@ The dashboard is the coordination boundary: it turns worker observations into sa
   for the adaptive scheduler.
 - `role_assignment.py` ranks coordinator, target, draft and standby roles from a measured
   resource snapshot without changing a live deployment.
+- `dashboard_presentation.py` builds the compact Operations presentation
+  (`operations.summary` / `details` / `diagnostics`) from the final state and provides
+  deployment-history summary/detail/export serializers. `/api/state` attaches
+  `operations`, `backend_info` and recent `deployment_history`;
+  `/api/deployments/history` serves persistent history.
+- `load_lifecycle.py`, `load_progress.py` and `load_stall.py` own explicit load
+  stages, observed-only progress telemetry and stall classification/bounded
+  quarantine-replan recovery; see [load lifecycle](load-lifecycle.md).
+- Dynamic per-device mobile policy, memory contracts, measured overhead profiles,
+  qualification/canary preflight and runtime lifecycle live in `mobile_policy.py`,
+  `mobile_rpc_policy.py`, `mobile_telemetry.py`, `mobile_worker_profiles.py`,
+  `mobile_qualification.py`, `mobile_canary.py` and `mobile_runtime.py`; see
+  [mobile worker policy](mobile-worker-policy.md).
+- `envfile.py` loads an optional staged `runtime.env` and then `.env`; non-empty
+  process environment values remain authoritative. Release identity is resolved from
+  environment, `release_metadata.json`, `RELEASE_VERSION` and source metadata through
+  `release_metadata()` and exposed by `/api/backend_info`.
+- Chat streaming uses `distributed.openai_sse_to_ndjson_lines()` to keep model
+  reasoning in a separate `message.thinking` field; see
+  [reasoning disclosure](reasoning-disclosure.md).
 - `transport.py` keeps stable device identity separate from LAN/Tailscale endpoint
   selection; its resolver is pure and does not change an active deployment.
 - `device_profiles.py` persists measured backend identity and exposes endpoint-level and
@@ -46,10 +66,10 @@ The dashboard is the coordination boundary: it turns worker observations into sa
   fresh registry memory telemetry into matching machine rows without changing
   RPC membership.
 - `mdns_discovery.py` performs dependency-free DNS-SD discovery of
-  `_privatelm._tcp.local`. The dashboard attaches the phone worker's advertised
-  `ram` (measured available MiB) and optional `total` to the matching mobile
-  machine row; it does not synthesize a missing total or admit the phone into
-  RPC placement.
+  `_privatelm._tcp.local` and exposes advertised phone identity/memory fields to
+  the mobile policy; it does not synthesize missing memory totals or admit the
+  phone into RPC placement. Mobile memory contract details live in
+  [mobile worker policy](mobile-worker-policy.md).
 - `security.py` requires a dashboard bearer token before a non-loopback bind is
   allowed to serve API requests and requires a TLS certificate pair for LAN
   binds. Browser sessions are issued through the login endpoint.
@@ -125,19 +145,19 @@ The dashboard is the coordination boundary: it turns worker observations into sa
   PC endpoints so CPU/GPU pool kinds stay consistent between preview,
   accounting, and launch admission.
 
-Citations: `README.md:65`, `cluster-dashboard/server.py:1600`, `cluster-dashboard/distributed.py:2139`
+Citations: `README.md:29`, `cluster-dashboard/server.py:13289`, `cluster-dashboard/distributed.py:4286`, `cluster-dashboard/distributed.py:7610`
 
 ## Connected to
 
 - **owns:** operator API and cluster state presentation
 - **owned-by:** RPC workers and runtime observations
-- **joins:** native runtimes and inference validation
+- **joins:** native runtimes, inference validation, reasoning disclosure, load lifecycle and mobile worker policy
 - **looks-like-but-is-not:** the simulated GitHub Pages demo
 
 ## If you change this
 
-- **Hits:** dashboard API tests, runtime evidence gates and operator workflows.
-- **Does not hit:** Flutter rendering unless a public API schema changes.
+- **Hits:** dashboard API tests, runtime evidence gates, chat streaming/history, load/recovery presentation, mobile policy routes and operator workflows.
+- **Does not hit:** Flutter rendering unless a public API schema or chat/reasoning contract changes.
 
 ## Surfaces
 
@@ -148,6 +168,10 @@ Citations: `README.md:65`, `cluster-dashboard/server.py:1600`, `cluster-dashboar
 | `cluster-dashboard/layer_split.py` | computes memory-aware plans from per-device costs |
 | `cluster-dashboard/scheduler_policy.py` | evaluates reload cost and rebalance policy |
 | `cluster-dashboard/role_assignment.py` | plans measured device roles offline |
+| `cluster-dashboard/dashboard_presentation.py` | builds Operations and Deployment History presentation models |
+| `cluster-dashboard/load_lifecycle.py`, `load_progress.py`, `load_stall.py` | explicit load stages, observed progress, stall diagnostics/recovery |
+| `cluster-dashboard/mobile_policy.py`, `mobile_rpc_policy.py`, `mobile_worker_profiles.py`, `mobile_runtime.py` | per-device mobile policy, memory budget, profiles and runtime monitor |
+| `cluster-dashboard/envfile.py` | loads optional staged runtime environment without overriding process env |
 | `cluster-dashboard/transport.py` | resolves LAN/Tailscale endpoints by stable device identity |
 | `cluster-dashboard/device_profiles.py` | persists measured backend and network costs |
 | `cluster-dashboard/worker_states.py` | tracks qualification and device metadata |
