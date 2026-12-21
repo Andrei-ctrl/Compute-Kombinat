@@ -4,7 +4,9 @@ Forked from [PrivateLM by orailnoor](https://github.com/orailnoor/cross-platform
 
 **Put the computers and phones you already own to work as one inference cluster.**
 
-Demo https://andrei-ctrl.github.io/cross-platform-llm-client/ 
+[Open the simulated dashboard](https://andrei-ctrl.github.io/Compute-Kombinat/) · [System map](map/AGENTS.md) · [Research roadmap](#research-roadmap)
+
+`master` uses the stable runtime from `stable-production-63930c7`. The reference deployment runs the dashboard and coordinator on Linux. Windows and qualified phones contribute compute over the private LAN. The public demo uses simulated data and has no connection to your machines.
 
 ## Why Compute Kombinat?
 
@@ -35,19 +37,19 @@ Capacity and speed are separate questions. Layer splitting introduces network tr
 
 ## Application architecture
 
-The updated UML component and deployment overview below shows the Flutter client, dashboard control path, RPC execution path, runtime placement evidence, telemetry freshness and offline performance evidence. Component groups summarize related modules; they are not a class-by-class API reference.
+The [system map](map/AGENTS.md) traces three separate paths. Flutter runs local inference or calls a chosen provider. The browser operates the Linux cluster. GitHub Pages runs the simulation independently.
 
 ![UML component and deployment diagram of Compute Kombinat](docs/architecture.svg)
 
 [Open the full-size SVG](docs/architecture.svg). The diagram is a self-contained, editable SVG with no external fonts or scripts.
 
-The desktop cluster operates as follows:
+### From discovery to a response
 
-1. The dashboard discovers workers and reads device memory. The default **core** profile starts with the configured PC and server endpoints; qualified Android and iOS workers can be promoted into the active profile.
-2. A joint device probe checks that exact endpoint set. The scheduler chooses a device subset and layer split using the selected mode: `fastest`, `balanced`, `max_capacity`, or `all_workers`.
-3. `distributed.py` launches and owns `llama-server`, preserving the joint probe's device IDs and the matching tensor split. An endpoint can expose both GPU and CPU devices.
-4. Dashboard chat streams through the coordinator's OpenAI-compatible API. The coordinator executes the model through the selected RPC backends.
-5. Watchdog, recovery, diagnostics, and benchmark modules track deployment behavior. Ollama is available as an explicitly selected dashboard backend; cluster errors do not automatically switch inference engines.
+1. **Discover machines.** Operations groups LAN and Tailscale addresses under one physical identity. A Windows telemetry agent and mobile mDNS records supply observations. Reachability alone does not establish RPC compatibility.
+2. **Admit workers.** The [mobile policy](map/objects/mobile-worker-policy.md) checks fresh memory, qualification and canary evidence. Android can report a post-reserve `alloc` budget. Recognized iOS workers report usable process memory. The planner applies remaining safety margins without charging worker overhead twice.
+3. **Plan the model.** [Placement](map/processes/load-and-place.md) budgets GGUF weights, KV cache and compute buffers. A CPU and GPU on one machine can occupy two RPC slots. The planner assigns contiguous layer ranges and maps the selected endpoints to launch-local RPC IDs.
+4. **Load and observe.** The dashboard starts `llama-server` and records the [load lifecycle](map/objects/load-lifecycle.md). A stage estimate can remain constant during a transfer. Diagnostics use process, socket and memory observations to distinguish a slow load from a stall.
+5. **Serve and verify.** Radio Room streams answers through the dashboard. The proxy separates [reasoning](map/objects/reasoning-disclosure.md) from answer text. [Placement evidence](map/objects/placement-evidence.md) distinguishes planned layers, observed buffers and verified layer assignments.
 
 The native phone-cluster flow uses Flutter's `ClusterService` and native llama.cpp plugin, with Android able to act as a master for paired workers. There is no implicit Flutter-to-dashboard control connection. A phone becomes eligible for active placement after its device, memory, inference, and recovery checks pass.
 
@@ -71,27 +73,16 @@ The native phone-cluster flow uses Flutter's `ClusterService` and native llama.c
 
 ## Run the dashboard and cluster
 
-The reference setup is a Windows coordinator with a local CPU/CUDA worker and a Linux CPU/Vulkan worker. Android and iOS workers are supported members of the same architecture. Device backends depend on the llama.cpp build and the hardware, so each mobile device must pass qualification before it is promoted into a serving profile.
-
-The server-centric migration is being delivered incrementally. Linux systemd
-templates, a transport-independent endpoint registry, authenticated worker
-registration, a Windows worker agent and mobile lifecycle policy are available
-under `deploy/systemd/`, `cluster-dashboard/` and `tools/`. Linux can now run
-the native llama.cpp coordinator and local RPC worker through systemd. LAN
-endpoints are explicit, while Tailscale remains available for rollback and
-remote management. Mobile devices stay outside serving placement until their
-worker, thermal and recovery gates pass. See the
-[LAN migration audit](docs/LAN_MIGRATION_AUDIT_2026-12-17.md) and the
-[migration runbook](deploy/systemd/LAN_MIGRATION_RUNBOOK.md).
+On the Linux host, `compute-kombinat.target` starts the dashboard and local RPC service. The dashboard owns the coordinator process for each deployment. The Windows PC runs a remote RPC worker. Android and iOS workers can join the collective profile individually. Keep LAN endpoints explicit and retain Tailscale for management and rollback. See the [systemd templates](deploy/systemd) and [migration runbook](deploy/systemd/LAN_MIGRATION_RUNBOOK.md).
 
 You will need Python (CI uses 3.12), compatible RPC-enabled llama.cpp binaries, a local GGUF model, and connectivity between the coordinator and workers. For the supplied remote-management flow, configure SSH key access and Tailscale. Keep RPC endpoints on a trusted private network.
 
 ### 1. Configure your machines
 
-From the repository root, copy the example if you do not already have a `.env`:
+For systemd installations, review `/etc/compute-kombinat/compute-kombinat.env`. For a development checkout on Windows, copy the example only if `.env` is absent.
 
 ```powershell
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
 Edit the values for your installation. In particular:
@@ -187,11 +178,15 @@ mandatory model RPC list.
 
 ### 3. Launch and deploy
 
+On a configured Linux installation, open the dashboard at `https://<server-hostname>:8787` using the hostname covered by its certificate. Check the existing services with `systemctl is-active compute-kombinat.target compute-kombinat-dashboard.service compute-kombinat-rpc.service`. Run only one dashboard per installation.
+
+For a standalone development session, start the dashboard from the repository root.
+
 ```powershell
 python cluster-dashboard/server.py
 ```
 
-Open [http://127.0.0.1:8787](http://127.0.0.1:8787). Inspect the workers, choose a local model and placement mode in Model Factory, and deploy it. The coordinator uses `127.0.0.1:8080` by default; its port is separate from the dashboard and the RPC worker ports.
+For local development, open [http://127.0.0.1:8787](http://127.0.0.1:8787). Inspect the workers, choose a local model and placement mode in Model Factory, and deploy it. The coordinator uses `127.0.0.1:8080` by default; its port is separate from the dashboard and the RPC worker ports.
 
 The dashboard exposes backend metadata and telemetry freshness through `/api/state`. If it displays **BACKEND RELEASE CHECK FAILED**, check that the running process serves the current source and API schema v2. Dashboard chat uses the loaded cluster model; vision and other multimodal features depend on the selected model and backend.
 
@@ -241,13 +236,18 @@ The snapshot exporter validates observation age and pool identity. The preflight
 
 ### Current evidence and limits
 
-Repository validation on **2026-12-17** passes 412 dashboard/tools/systemd tests and 26 subtests. The current implementation also validates the ICM System Map and rejects benchmark records without fresh `runtime_verified` placement evidence.
+The reported Qwen3.5-35B-A3B Q3_K_M integration run used five machines and seven RPC slots. The Linux and Windows hosts each contributed CPU and GPU slots. Two Android phones and one iPhone contributed one slot each. Loading took about 845 seconds and a two-token canary succeeded. The run used a deployment-specific 1,800-second timeout and a 5% minimum mobile layer share. Check those settings before reproducing it.
 
-As of **2026-12-16**, recorded Qwen2.5-14B-Instruct Q4_K_M runs demonstrate working RPC inference and an [integration smoke](audit_current/stage_a_plus_smoke_20261216-193621_21df4186.md). Earlier Stage A measurements reported approximately **1.5–1.7 decode tokens/s** on the tested mixed CPU/GPU setup. Those results are specific to that hardware and workload; they are not a measured speedup over a matched single-host baseline.
+The runtime reported model buffers on all seven slots (`runtime_memory_observed`). Exact layer counts remain unverified. Benchmark promotion requires fresh `runtime_verified` evidence matching the plan. See the [validation plan](INFERENCE_PLAN.md) for sustained runs and worker-loss tests and the locally archived 14B smoke report for a separate baseline.
 
-Placement evidence is now classified explicitly. `runtime_verified` requires observed device allocation from runtime logs and a matching prediction. Tensor-split-only logs are insufficient, and `launch_verified` is not eligible for benchmark promotion. Current diagnostics can also report a healthy coordinator while a fresh TCP connection to a worker fails; investigate that disagreement before treating a profile as restart-ready.
+## Research roadmap
 
-The remaining qualification work includes sustained 30/60-minute runs, the live B1–B10 comparison matrix, controlled peer-loss recovery, individual mobile joins, and larger-model tests. A successful discovery probe or short smoke does not clear those gates. See the [implementation and validation plan](INFERENCE_PLAN.md).
+The next two experiments address different costs. Keep the model, context, prompts and worker set fixed when comparing network links. Then hold the network fixed when comparing engines.
+
+1. **Move the PCs from Wi-Fi to wired Ethernet on the same LAN.** Connect the Linux server and Windows PC over Gigabit Ethernet, update endpoint reservations and confirm that RPC traffic uses the wired interfaces. Keep phones on Wi-Fi. Measure round-trip latency, throughput, cold load time, time to first token and sustained decode separately. Test 2.5 GbE if the wired link still limits performance.
+2. **Stage the migration from llama.cpp to [Strata](https://github.com/Niko1221/Strata).** Check model-pack support and host RAM/VRAM requirements first. Compatibility with the current 35B quantization and mobile workers remains open. Compare equivalent workloads on an eligible host, including cold and warm starts, output quality, streaming, peak memory and recovery. Introduce a separate engine adapter only after a measurable win. Keep llama.cpp RPC available for phones and rollback until those paths are validated.
+
+Further [distributed computing research](docs/DISTRIBUTED_COMPUTING_RESEARCH.md) starts with a hardware inventory of PCIe lanes, M.2 slots and cooling. If network overhead remains significant, compare RDMA remote buffers with wired TCP. Explore task scheduling with Ray or MPI and shared memory with UCX in isolated trials. Reserve Popcorn Linux, Stretch and PCIe NTB for lab experiments measuring migration cost and remote memory latency. The [research map](map/objects/distributed-computing-research.md) separates these proposals from deployed components.
 
 ## Build the Flutter client
 
