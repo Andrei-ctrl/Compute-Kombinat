@@ -118,6 +118,7 @@ compute-kombinat-ca.crt
 *.jks
 *.keystore
 *.bundle
+/android/build/
 *.apk
 tools/*_cluster_lockdown.json
 tools/*_cluster_lockdown.packages.txt

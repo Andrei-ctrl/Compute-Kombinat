@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-scanner=$(git rev-parse --git-path gitleaks.exe)
+scanner=$(git rev-parse --git-common-dir)/gitleaks.exe
 if ! test -x "$scanner"; then scanner=gitleaks; fi
 zero=0000000000000000000000000000000000000000
 while read -r local_ref tip remote_ref base; do
@@ -15,5 +15,6 @@ while read -r local_ref tip remote_ref base; do
   if [ "$base" != "$zero" ] && git cat-file -e "$base" 2>/dev/null; then
     range="$base..$tip"
   fi
+  python tools/check_private_ips.py "$range" </dev/null
   "$scanner" git --redact --log-opts="$range" . </dev/null
 done
