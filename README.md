@@ -79,6 +79,10 @@ You will need Python (CI uses 3.12), compatible RPC-enabled llama.cpp binaries, 
 
 ### 1. Configure your machines
 
+Addresses, machine names and paths in this repository are examples. Keep the real inventory in the ignored `.env` or the Linux service environment. Set `PC_ENDPOINT`, `SERVER_ENDPOINT`, `LAN_RPC_ENDPOINTS`, `RPC_ENDPOINTS` and `LAN_PEERS` before starting workers. The deployment templates use the example service operator `ckoperator`. Adapt the user, source directory and sudoers entry together before installing them. Keep existing installations on their configured account.
+
+The secure-access installer requires `CK_LAN_IP`, `CK_LAN_CIDR`, `CK_LAN_INTERFACE`, `CK_TAILSCALE_IP`, `CK_HOSTNAME_SHORT` and `CK_HOSTNAME_FQDN` in its environment. Pass the trusted subnet explicitly with `-LanNetworks` to the Windows firewall helper. PowerShell helpers read process environment variables. Set `SSH_HOST` for the legacy launcher and the relevant `CK_S10_HOST`, `CK_S23_HOST`, `CK_IPHONE_HOST` or `CK_SERVER_HOST` for mobile probes.
+
 For systemd installations, review `/etc/compute-kombinat/compute-kombinat.env`. For a development checkout on Windows, copy the example only if `.env` is absent.
 
 ```powershell
@@ -269,6 +273,8 @@ For iOS, install pods in `ios/`, return to the repository root, and run `flutter
 Chats and settings use Hive. Provider credentials use the OS secure-storage backend on native platforms and memory-only storage in a web tab. Cloud requests go to the selected provider; diagnostics reporting is opt-in.
 
 ## Development checks
+
+Install Gitleaks 8.30.1 and enable the repository hook with `git config --local core.hooksPath .githooks` in new clones. Use a GitHub noreply email. Keep live diagnostics outside version control. The checked-in Gitleaks exceptions identify individual historical findings in vendored C++ and a synthetic redaction test.
 
 Run the Python unit suites from the repository root:
 

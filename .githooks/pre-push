@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+scanner=$(git rev-parse --git-path gitleaks.exe)
+if ! test -x "$scanner"; then scanner=gitleaks; fi
+zero=0000000000000000000000000000000000000000
+while read -r local_ref tip remote_ref base; do
+  [ "$tip" != "$zero" ] || continue
+  for old in d48be3b78ddda3964a30483d9562b51215348013 127a0589ab88de373ce070ebcb75c68cf8f0a428 ce948601a38bb1e86f249a3cca3261010ec85be1; do
+    if git cat-file -e "$old" 2>/dev/null && git merge-base --is-ancestor "$old" "$tip"; then
+      echo "Refusing to republish the pre-cleanup history" >&2
+      exit 1
+    fi
+  done
+  range=$tip
+  if [ "$base" != "$zero" ] && git cat-file -e "$base" 2>/dev/null; then
+    range="$base..$tip"
+  fi
+  "$scanner" git --redact --log-opts="$range" . </dev/null
+done

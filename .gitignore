@@ -113,3 +113,16 @@ compute-kombinat-ca.crt
 *.key
 *.pem
 *.auth
+*.pfx
+*.p12
+*.jks
+*.keystore
+*.bundle
+*.apk
+tools/*_cluster_lockdown.json
+tools/*_cluster_lockdown.packages.txt
+.ai-work/reports/storage-track3-benchmark.md
+**/runtime.env
+**/dashboard.auth
+**/id_ed25519
+**/id_rsa
